@@ -7,6 +7,7 @@ import type { ApplicationInterfaceLease } from './application-lifecycle.js'
 import { createApplicationInterfaceLifecycle } from './application-lifecycle.js'
 import { applicationHash, closeApplicationView, completedRemovedApplicationIds, parseApplicationHash, readApplicationWorkspace, removeApplicationViews, workspaceStorageKey } from './application-workspace.js'
 import { setupFloatingApplicationMenu } from './floating-application-menu.js'
+import { setupDesktopChrome } from './desktop-chrome.js'
 import { createHostLocale, localePreferenceStorageKey } from './locale.js'
 import type { HostLocalePreference } from './locale.js'
 import { createHostI18n } from './i18n.js'
@@ -46,7 +47,7 @@ const language = createHostLocale({ storage: localeStorage,
 const t = createHostI18n(() => language.context.current().preferredLocale === 'en' ? 'en' : 'zh-CN')
 const languageSelect = document.getElementById('application-language') as HTMLSelectElement | null
 let noticeKey: HostPlainMessageKey | '' = ''
-setupFloatingApplicationMenu(showApplicationMenu, applicationMenu, { signal: lifetime.signal })
+setupFloatingApplicationMenu(showApplicationMenu, applicationMenu, { signal: lifetime.signal, ...setupDesktopChrome(lifetime.signal) })
 let applications: readonly ProductView[] = [], activeId: string | null = null, closed = false, requestRevision = 0, refreshTask: Promise<boolean> | undefined
 let catalogAvailable = false, workspaceInitialized = false
 let lifecycleFrozen = true, interfaceFrozen = false, pageRegistrationBlocked = true, reloading = false

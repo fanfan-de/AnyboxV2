@@ -8,7 +8,9 @@ interface Drag {
 const clamp = (value: number, minimum: number, maximum: number) => Math.min(Math.max(value, minimum), Math.max(minimum, maximum))
 
 /** Owns only the launcher position and menu geometry, never application controls or workspace state. */
-export function setupFloatingApplicationMenu(button: HTMLButtonElement, menu: HTMLElement, options: { signal: AbortSignal }): void {
+export function setupFloatingApplicationMenu(button: HTMLButtonElement, menu: HTMLElement, options: {
+  signal: AbortSignal; reservedArea?: () => { readonly width: number; readonly height: number }; geometryChanges?: EventTarget
+}): void {
   if (options.signal.aborted) return
   let closed = false, drag: Drag | undefined, suppressClick: number | undefined, observer: ResizeObserver | undefined
   const listeners: { target: EventTarget; type: string; listener: EventListener; options?: AddEventListenerOptions | boolean }[] = []
@@ -23,12 +25,16 @@ export function setupFloatingApplicationMenu(button: HTMLButtonElement, menu: HT
     const rect = button.getBoundingClientRect(), width = Math.max(0, window.innerWidth), height = Math.max(0, window.innerHeight)
     const marginX = Math.min(edgeMargin, Math.max(0, (width - rect.width) / 2)), marginY = Math.min(edgeMargin, Math.max(0, (height - rect.height) / 2))
     const next = { left: clamp(left, marginX, width - marginX - rect.width), top: clamp(top, marginY, height - marginY - rect.height) }
+    const reserved = options.reservedArea?.()
+    if (reserved && reserved.width > 0 && reserved.height > 0 && next.left < reserved.width + marginX && next.top < reserved.height + marginY) {
+      next.top = clamp(reserved.height + marginY, marginY, height - marginY - rect.height)
+    }
     if (force || next.left !== rect.left || next.top !== rect.top) { button.style.left = `${next.left}px`; button.style.top = `${next.top}px` }
   }
   function reposition() {
     if (closed || !menu.matches(':popover-open')) return
     const width = Math.max(0, window.innerWidth), height = Math.max(0, window.innerHeight)
-    const marginX = Math.min(edgeMargin, width / 2), marginY = Math.min(edgeMargin, height / 2)
+    const marginX = Math.min(edgeMargin, width / 2), marginY = Math.min(edgeMargin + (options.reservedArea?.().height ?? 0), height / 2)
     menu.style.maxWidth = `${Math.max(0, width - 2 * marginX)}px`; menu.style.maxHeight = `${Math.max(0, height - 2 * marginY)}px`
     const anchor = button.getBoundingClientRect(), initial = menu.getBoundingClientRect()
     const below = Math.max(0, height - marginY - anchor.bottom - menuGap), above = Math.max(0, anchor.top - menuGap - marginY)
@@ -92,6 +98,7 @@ export function setupFloatingApplicationMenu(button: HTMLButtonElement, menu: HT
   }, true)
   listen(window, 'blur', () => { finish(false); suppressClick = undefined })
   listen(window, 'resize', resize)
+  if (options.geometryChanges) listen(options.geometryChanges, 'geometrychange', resize)
   listen(menu, 'toggle', reposition)
   if (typeof ResizeObserver === 'function') {
     observer = new ResizeObserver(resize); observer.observe(button); observer.observe(menu)

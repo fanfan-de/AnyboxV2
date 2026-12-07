@@ -16,6 +16,8 @@ Host/Origin/CSP、租约、断连与 Effect 退出见[通用监听器](web-front
 
 宿主菜单和应用管理采用纯文字名称及动作，不为相同文案叠加装饰图标或首字母图块；悬浮菜单入口保留纯图标及 `title`、`aria-label`。应用选中、运行状态和真正的展开指示保留独立标记。自有应用沿用同一表达原则，详见[界面规则](../../web-client-design.md#页面流程)。
 
+macOS 桌面使用融合式原生窗口按钮。浏览器辅助器 `web/desktop-chrome.ts` 仅在 `anybox-app:` 且存在 Window Controls Overlay 时读取几何信息，公开 `--anybox-window-controls-width` 和 `--anybox-window-controls-height`，不增加宿主顶栏或移动应用挂载区域。悬浮入口默认位于原生按钮右侧；已保存位置、拖动和全屏切换均避让左上按钮区域，菜单自身也保持可用。透明顶部窄区及应用显式标记的 `data-window-drag-region` 用于拖动窗口，按钮、输入和链接保持可操作。安全区、可拖动元素与全屏状态约定见[应用接入](../../application-development.md#桌面窗口安全区)，窗口配置见[桌面运行](../../desktop-runtime.md)。
+
 全部宿主功能从悬浮图标展开的菜单进入；菜单按注册目录提供全部可用应用入口，可直接切换多个已挂载界面，应用管理与安装从同一入口进入独立 dialog。切换已有挂载使用 select，不重复执行 open；隐藏的 panel 保持挂载并设 inert，保留草稿、滚动和数据。工作区 views/tabs 记录已打开界面，不控制任何宿主侧栏的显示；打开或关闭应用不重置悬浮图标的拖动位置。应用挂载容器继续由应用自己的界面组件呈现。
 
 Anybox 菜单中的“语言”提供跟随系统、简体中文、English，对应 `system | zh-CN | en`。浏览器辅助器 [`web/locale.ts`](../../../packages/host/src/web/locale.ts) 持有所选偏好、不可变的 `{ preferredLocale, revision }` 快照与来源订阅；当前 origin 的 `localStorage: anybox.preferences.locale.v1` 保存所选值。`system` 按浏览器语言顺序匹配受支持语言，未知语言默认简体中文，不声明提供繁体翻译。同页直接通知，同源其他页面通过 storage 事件接收且不反写；languagechange 只更新跟随系统的偏好。存储不可用时保留页面内选择，系统探测或外部订阅失败不关闭语言选择，保留最后语言或首次默认值。页面退出注销来源监听。

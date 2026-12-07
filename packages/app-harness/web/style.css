@@ -7,7 +7,7 @@
 .icon-button { display: inline-flex; align-items: center; justify-content: center; padding: 0; border: 0; border-radius: 6px; width: 30px; height: 30px; color: var(--secondary); background: transparent; flex-shrink: 0; }
 .icon-button:hover { background: var(--hover); color: var(--text); }
 .sidebar { display: flex; flex-direction: column; min-height: 0; min-width: 0; background: var(--sidebar); overflow: hidden; }
-.sidebar-actions { height: 40px; flex-shrink: 0; display: flex; align-items: center; justify-content: flex-end; gap: 8px; padding: 0 12px 0 16px; border-bottom: 1px solid var(--line); }
+.sidebar-actions { height: 40px; flex-shrink: 0; display: flex; align-items: center; justify-content: flex-end; gap: 8px; padding: 0 12px 0 max(16px, var(--anybox-window-controls-width, 0px)); border-bottom: 1px solid var(--line); }
 .sidebar-close { display: none; }
 .sidebar-settings-button { width: 32px; height: 32px; }
 .sidebar-settings-button:hover { background: var(--hover); color: var(--text); }
@@ -69,6 +69,7 @@
 .file-sidebar-heading strong { font-size: 12px; font-weight: 500; }
 .file-sidebar-content { flex: 1; min-width: 0; min-height: 0; display: flex; overflow: hidden; }
 .session-workspace { min-width: 0; min-height: 0; display: flex; flex-direction: column; background: var(--sidebar); overflow: hidden; }
+.workspace:has(>.sidebar[hidden])>.session-workspace, .workspace[data-left-mode="drawer"]>.session-workspace { padding-top: var(--anybox-window-controls-height, 0px); }
 .workspace-controls { display: flex; align-items: center; gap: 4px; flex-shrink: 0; }
 .session-workspace>.workspace-controls { align-self: flex-end; height: 40px; padding: 0 14px; }
 .local-badge { display: flex; align-items: center; gap: 7px; font-size: 10px; color: var(--secondary); white-space: nowrap; }

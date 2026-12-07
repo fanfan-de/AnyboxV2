@@ -138,7 +138,7 @@ export async function mount(container: HTMLElement, input: ApplicationWebContext
   const backdrop = el('div', { class: 'ca-backdrop', hidden: true })
   const root = el('section', { class: 'claude-agent-app' },
     el('aside', { class: 'ca-sidebar' },
-      el('header', { class: 'ca-sidebar-head' }, el('h1', { text: 'Claude Agent' }), el('span', { class: 'ca-sidebar-caption', text: () => t('app.tagline') })),
+      el('header', { class: 'ca-sidebar-head', 'data-window-drag-region': '' }, el('h1', { text: 'Claude Agent' }), el('span', { class: 'ca-sidebar-caption', text: () => t('app.tagline') })),
       panel.element, el('div', { class: 'ca-search-wrap' }, search), el('div', { class: 'ca-list-heading' }, el('span', { text: () => t('app.projectsAndThreads') }), threadCount, archivedButton), el('nav', { class: 'ca-threads', 'aria-label': () => t('app.threads') }, threadList),
       el('footer', { class: 'ca-sidebar-foot' }, draftsButton, deviceField, deviceLine, deviceStatus, startButton, accountButton, manageConnections, el('span', { class: 'ca-powered', text: 'Powered by Claude' }))),
     backdrop,

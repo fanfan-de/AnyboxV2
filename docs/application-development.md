@@ -192,6 +192,14 @@ export async function mount(container, context): Promise<MountedApplication> {
 
 每个应用最多一个已打开界面，悬浮菜单切换已有挂载使用 select。后台页面继续挂载和持有数据订阅，容器 hidden 且 inert，仍可从悬浮菜单切回已有挂载。不要直接修改 location/history、调用 location.reload 或在后台抢焦点。setActive(false) 退出 modal 顶层、菜单和拖拽，保留编辑值；尺寸为零时不要写入布局。仅明确 open 激活可执行“打开业务目标”，select/restore/navigate 只恢复界面。canClose 同步返回能否关闭，不启动后台操作，外壳用于关闭、停止与浏览器离开保护。悬浮菜单及应用管理行详情收纳“关闭界面”和“停止应用”；关闭只等待前端 dispose，不停止后台，显式停止成功后再关闭界面。控件的文字、title 和 aria-label 说明对应动作及应用名称。“管理应用”打开独立原生 dialog，承载宿主列表、状态、通知、加载失败、界面重载及安装管理，保留当前应用挂载及草稿；长管理内容不放在应用切换 popover 内。安装来源默认收起，点击“安装应用”才展开文件夹与应用包选择入口，选择本身不提交安装。
 
+### 桌面窗口安全区
+
+macOS 桌面保留原生红黄绿按钮并隐藏独立标题栏底色，应用挂载区域仍从 top 0 开始。宿主仅提供呈现信息：继承的 `--anybox-window-controls-width` 与 `--anybox-window-controls-height` 表示左上原生按钮占用区域，来源为 Window Controls Overlay 的实际几何信息；全屏时随系统隐藏而归零。普通 Web、其他桌面平台和旧宿主使用 `var(--anybox-window-controls-width, 0px)` / `var(--anybox-window-controls-height, 0px)` 后备。
+
+应用保持背景延伸到顶部，由自己的布局避让原生按钮：顶部横排可增大左内边距，左上标题可增加上内边距；侧栏折叠后也需避让。不要在宿主新增固定底色顶栏，也不要依据应用 ID 由宿主修改业务 DOM。应用可在顶部非交互空白标记 `data-window-drag-region`；宿主仅在覆盖启用时赋予原生拖动，内部按钮、链接、输入、选择器及 editable/draggable 元素保持可交互。承接会话拖拽的标题不能同时标记为窗口拖动区。
+
+宿主悬浮菜单默认避开左上原生按钮，已保存坐标、拖动与全屏几何变化都会重新校准。这些信息不授予 Electron、文件系统或业务权限，没有新增 preload 或 renderer IPC。详见[桌面运行](desktop-runtime.md#共享页面协议)。
+
 ### 界面语言与应用归属
 
 [`ApplicationWebContext`](../packages/application-api/src/web.ts) 可选提供只读的 `locale` 端口：

@@ -9,6 +9,7 @@ import { adaptManagedDesktopUtility } from './managed-utility.js'
 import { createDesktopProtocolBridge, desktopOrigin, isDesktopUrl } from './protocol.js'
 import { installDesktopSessionProtocol } from './session-protocol.js'
 import { desktopBeforeUnloadProbe, prepareDesktopQuit } from './quit.js'
+import { desktopWindowAppearance } from './appearance.js'
 
 // This fixed main owns the window, stable transport and role process lifetimes.
 app.setName('Anybox')
@@ -108,6 +109,7 @@ else {
     partition.setPermissionCheckHandler((contents, permission) => allowClipboard(contents, permission))
     sessionProtocol = installDesktopSessionProtocol(partition, () => window?.webContents.id, request => bridge!.handle(request))
     window = new BrowserWindow({ title: 'Anybox', width: 1440, height: 960, minWidth: 900, minHeight: 600, show: false,
+      ...desktopWindowAppearance(),
       webPreferences: { session: partition, sandbox: true, contextIsolation: true, nodeIntegration: false, webSecurity: true } })
     window.on('close', event => { if (!quitAllowed) { event.preventDefault(); if (process.platform === 'darwin') window?.hide(); else app.quit() } })
     window.webContents.on('will-prevent-unload', event => { if (quitAllowed) event.preventDefault() })

@@ -33,7 +33,7 @@ function fixture(t, input = {}) {
     observe(target) { this.targets.push(target) }
     disconnect() { this.disconnected = true }
   } })
-  setupFloatingApplicationMenu(button, menu, { signal: controller.signal })
+  setupFloatingApplicationMenu(button, menu, { signal: controller.signal, reservedArea: input.reservedArea, geometryChanges: input.geometryChanges })
   t.after(() => { controller.abort(); for (const [key, descriptor] of previous) { if (descriptor) Object.defineProperty(globalThis, key, descriptor); else delete globalThis[key] } })
   const pointer = (type, x, y, extra = {}) => { const value = event(type, { pointerId: 1, clientX: x, clientY: y, isPrimary: true, button: 0, ...extra }); button.dispatchEvent(value); return value }
   const click = (detail = 1) => { const value = event('click', { detail }); button.dispatchEvent(value); return value }
@@ -145,4 +145,22 @@ test('very small windows clamp to nonnegative positions instead of generating ne
   assert.equal(f.button.style.left, '0px'); assert.equal(f.button.style.top, '0px')
   f.open()
   for (const property of ['left', 'top', 'maxWidth', 'maxHeight']) assert.ok(Number.parseFloat(f.menu.style[property]) >= 0)
+})
+
+test('restored and dragged launchers avoid native controls and respond to fullscreen geometry changes', t => {
+  let reserved = { width: 84, height: 40 }
+  const changes = new EventTarget()
+  const f = fixture(t, { saved: JSON.stringify({ left: 8, top: 8 }), reservedArea: () => reserved, geometryChanges: changes })
+  assert.equal(f.button.style.left, '8px'); assert.equal(f.button.style.top, '48px')
+  f.pointer('pointerdown', 20, 60); f.pointer('pointermove', 20, 0); f.pointer('pointerup', 20, 0)
+  assert.equal(f.button.style.top, '48px')
+  f.open(); assert.ok(f.menu.getBoundingClientRect().top >= 48)
+  reserved = { width: 0, height: 0 }; changes.dispatchEvent(new Event('geometrychange'))
+  f.pointer('pointerdown', 20, 60); f.pointer('pointermove', 20, 0); f.pointer('pointerup', 20, 0)
+  assert.equal(f.button.style.top, '8px')
+  reserved = { width: 84, height: 40 }; changes.dispatchEvent(new Event('geometrychange'))
+  assert.equal(f.button.style.top, '48px')
+  f.controller.abort()
+  reserved = { width: 84, height: 80 }; changes.dispatchEvent(new Event('geometrychange'))
+  assert.equal(f.button.style.top, '48px', 'disposed pages stop reacting to native geometry')
 })

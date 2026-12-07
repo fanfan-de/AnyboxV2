@@ -12,6 +12,7 @@ import { rpcFailure } from '@anybox/host/desktop/rpc'
 import { installDesktopSessionProtocol } from '@anybox/host/desktop/session-protocol'
 import { prepareDirectoryPanelCancellation } from '@anybox/directory-picker/desktop'
 import { prepareDesktopQuit, desktopBeforeUnloadProbe } from '@anybox/host/desktop/quit'
+import { desktopWindowAppearance } from '@anybox/host/desktop/appearance'
 
 const smoke = process.env.ANYBOX_DESKTOP_SMOKE === '1' || process.argv.includes('--desktop-smoke')
 const smokeKeyring = process.env.ANYBOX_KEYRING_TESTS === '1' || process.argv.includes('--desktop-smoke-keyring')
@@ -220,6 +221,7 @@ else {
     partition.setPermissionCheckHandler((contents, permission) => allowClipboard(contents, permission))
     sessionProtocol = installDesktopSessionProtocol(partition, () => window?.webContents.id, request => bridge!.handle(request))
     window = new BrowserWindow({ title: 'Anybox', width: 1440, height: 960, minWidth: 900, minHeight: 600, show: false,
+      ...desktopWindowAppearance(),
       webPreferences: { session: partition, sandbox: true, contextIsolation: true, nodeIntegration: false, webSecurity: true } })
     window.on('close', event => { if (!quitAllowed) { event.preventDefault(); window?.hide() } })
     window.webContents.on('will-prevent-unload', event => {

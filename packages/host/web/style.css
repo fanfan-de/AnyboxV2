@@ -20,8 +20,13 @@ button { touch-action: manipulation; }
 :focus-visible { outline: 1px solid var(--focus); outline-offset: -1px; }
 [hidden] { display: none !important; }
 
+#desktop-window-drag { display: none; }
+:root[data-window-controls-overlay] #desktop-window-drag { display: block; position: fixed; inset: 0 0 auto; height: 6px; z-index: 99; -webkit-app-region: drag; }
+:root[data-window-controls-overlay] [data-window-drag-region] { -webkit-app-region: drag; user-select: none; }
+:root[data-window-controls-overlay] [data-window-drag-region] :is(button, a, input, select, textarea, [role="button"], [contenteditable], [draggable="true"]) { -webkit-app-region: no-drag; }
+
 .workbench { position: relative; display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); height: 100vh; height: 100dvh; }
-#show-application-menu { position: fixed; z-index: 100; top: 8px; left: 8px; display: grid; place-items: center; width: 34px; height: 34px; padding: 0; border: 1px solid var(--line); border-radius: 9px; background: var(--panel); color: var(--secondary); box-shadow: 0 2px 8px #00000012; cursor: grab; touch-action: none; user-select: none; }
+#show-application-menu { position: fixed; z-index: 100; top: 8px; left: calc(8px + var(--anybox-window-controls-width, 0px)); display: grid; place-items: center; width: 34px; height: 34px; padding: 0; border: 1px solid var(--line); border-radius: 9px; background: var(--panel); color: var(--secondary); box-shadow: 0 2px 8px #00000012; cursor: grab; touch-action: none; user-select: none; -webkit-app-region: no-drag; }
 #show-application-menu[data-dragging="true"] { cursor: grabbing; }
 #show-application-menu:hover, #show-application-menu[aria-expanded="true"] { background: var(--sidebar); color: var(--text); }
 #show-application-menu svg { flex-shrink: 0; width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }

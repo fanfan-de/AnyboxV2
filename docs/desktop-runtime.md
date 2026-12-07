@@ -14,6 +14,8 @@ Electron 主进程持有窗口、原生菜单、目录对话框、固定页面�
 
 ## 共享页面协议
 
+macOS 的默认桌面与最小宿主共用 `desktop/appearance.ts`：`hiddenInset` 保留原生红黄绿按钮，应用背景直接延伸到窗口顶部，没有单独绘制的标题栏底色或分隔线。Window Controls Overlay 提供按钮实际占用的几何区域；宿主的 `web/desktop-chrome.ts` 将其变为 CSS 安全区，跟随全屏变化并在页面退出时注销监听。宿主提供透明顶部拖动区域，应用可在自己的顶部空白声明 `data-window-drag-region`，交互控件排除原生拖动；悬浮应用菜单在恢复和拖动时避让窗口按钮。应用继续从 top 0 挂载，顶部控件按[应用接入契约](application-development.md#桌面窗口安全区)避让。普通 Web 和 Windows/Linux 保持原有窗口与页面行为；没有新增 renderer 原生权限或业务 IPC。
+
 窗口使用 `persist:anybox-desktop` session 和 `anybox-app://app/`。注册 standard、secure、Fetch 与 streaming 支持，保持 CSP，不开放 Service Worker。窗口使用 sandbox、contextIsolation、webSecurity，关闭 Node 集成；没有面向 renderer 的业务 IPC 或 preload。剪贴板写入只允许本窗口的受信页面，其他权限默认拒绝。
 
 协议桥精确检查 scheme、hostname、port、userinfo 与浏览器控制的 initiator，然后仅转发到当前 client worker 的 `127.0.0.1` 随机端口。路径或重定向不能选择其他上游。主进程归一化 Host、Origin 和 Fetch 元数据，并保留内容类型及现有连接绑定头。请求和响应流保留原字节、MIME、状态码与 CSP；取消和关闭等待上传及响应实际退出。
