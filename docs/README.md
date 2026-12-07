@@ -47,6 +47,7 @@ Anybox 是 NyaCore 应用的宿主产品，Anybox Harness 是其中的 Agent 产
 | [Anybox Harness 架构快照（2026-10-15，D2）](./architecture/anybox-harness-architecture-2026-10-15.md) | U0/U1 的进程、资源与拨出传输总览，含可编辑 D2、SVG 和 PNG；尚未反映 D0a/D0a.1 拆包及独立业务服务，当前装配以组件手册为准 |
 | [架构评估与调整建议（2026-10-15）](./harness-architecture-review-2026-10-15.md) | 对当前 harness server 结构的静态评估：应保持的设计、七项结构性代价、按优先级排列并附验收条件的调整建议、实施顺序与待决定事项；评估稿，未采纳为计划 |
 | [Claude Agent 设计](claude-agent-design.md) | 第二个正式应用：共享一个 Claude 环境、流式输入模式与取消、HTTP/SSE 契约、应用私有连接管理与打包要求 |
+| [开发工作台应用实施计划](coding-workbench-plan.md) | 参照 T3 Code，逐步替代 Claude Agent；已开始 P0：[原生探针与实际证据](coding-workbench-p0.md)、[旧能力与迁入对照](coding-workbench-capability-audit.md)。P0 尚未通过，正式应用未接入 |
 | [Claude Agent 界面审计与改进](claude-agent-ui-audit.md) | 任务流程审计、成熟桌面端参考、0.1.3 交互改进、桌面与窄窗口截图及验证边界 |
 | [Claude Agent SDK API 接入审计（2026-10-18）](claude-agent-sdk-api-audit-2026-10-18.md) | SDK 0.3.301 的完整 Query/函数/选项清单、当前接入范围、可增加的产品能力与生命周期限制 |
 | [Claude Agent 应用 SDK 架构（2026-10-18）](./architecture/claude-agent-architecture-2026-10-18.md) | 直接消费 Claude Agent SDK 的应用：四个业务组件、SDK 调用、Claude 执行与历史读取子进程、数据归属，含 D2、SVG 和 PNG |

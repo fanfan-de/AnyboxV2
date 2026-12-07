@@ -7,6 +7,8 @@
     "node": ">=22.13.0"
   },
   "scripts": {
+    "coding-workbench:probe": "node scripts/coding-workbench/run-probes.mjs",
+    "coding-workbench:test": "node --test --test-timeout=15000 tests/coding-workbench*.test.mjs",
     "build": "node scripts/build-workspaces.mjs",
     "anybox": "npm run build && node packages/distribution/dist/entrypoints/anybox-main.js",
     "web": "npm run client",
