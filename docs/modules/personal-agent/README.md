@@ -2,7 +2,7 @@
 
 [返回组件清单](../README.md) · [启动与配置](../../../packages/app-personal-agent/README.md)
 
-Personal Agent 0.2 起以 Anybox Harness 的客户端、执行端和 Computer worker 为演化起点。`@anybox/app-personal-agent` 持有自己的实现和构建产物，稳定应用 ID 为 `personal-agent`。左侧头像打开当前执行设备上所选 Agent 的唯一 Session。执行端为每个 Agent 自动准备工作目录，工作区分页读取原始轮次，并显示工作文件和 Run 实时记录。
+Personal Agent 0.2 起以 Anybox Harness 的客户端、执行端和 Computer worker 为演化起点，0.2.0 的源码基线是 Anybox Harness `ab04844`（见[基线记录](../../../.agents/notes/implemented/architecture/2026-11-19-personal-agent-harness-baseline.md)）。`@anybox/app-personal-agent` 持有自己的实现和构建产物，稳定应用 ID 为 `personal-agent`。左侧头像打开当前执行设备上所选 Agent 的唯一 Session。执行端为每个 Agent 自动准备工作目录，工作区分页读取原始轮次，并显示工作文件和 Run 实时记录。
 
 ## 组件文档
 

@@ -106,7 +106,7 @@ Harness CLI 目前是预开发 v1，见 [CLI 文档](cli.md#验证与后续)。
 - **Run 内部的中途压缩与提供方服务端压缩**：Run 之间的应用层压缩已在 2026-12-16 实施，见[上下文压缩设计与实施](context-compaction-design.md)。长工具循环在一轮之内超窗的处理，以及 Anthropic、Responses 的服务端压缩，在[上下文压缩计划](context-compaction-design.md#范围)中写明不在范围内，没有设计。
 - **Anthropic 提示缓存**：Anthropic 驱动不发送缓存标记，长工具循环每次按全价计入完整历史；没有设计。
 - **加载项目指令文件**（`AGENTS.md`、`CLAUDE.md` 等）：没有设计；现在的指令来自 Prompt 管理中的绑定。
-- **PTY、独立后台作业、PDF、notebook、客户端联网搜索、子 Agent、通用脚本编排**：[工具库](tools-library-design.md#产品与来源契约)只写“尚未接入”，[架构评估](harness-architecture-review-2026-10-15.md#待决定事项)把是否转向这些产品能力列为待决定事项。
+- **PTY、独立后台作业、PDF、notebook、客户端联网搜索、子 Agent、通用脚本编排**：[工具库](tools-library-design.md#产品与来源契约)只写“尚未接入”，[架构评估](https://github.com/fanfan-de/AnyboxV2/blob/5e3abcd7c980d8ed1d099e071c75a967e8120d16/docs/harness-architecture-review-2026-10-15.md#待决定事项)把是否转向这些产品能力列为待决定事项。
 - **Git 集成与 commit、PR 文本生成**：[内容生成设计](content-generation-design.md)只说在这些功能实际实现时接入，Git 和 PR 功能本身没有计划。
-- **架构评估的七条建议**：Run 持久化拆出 Session、Run 生命周期显式状态机、栅栏标识显式化、门面合并与路由表、`computer` 目录按进程侧拆分、读兼容清理、固定 NyaCore 版本。[评估](harness-architecture-review-2026-10-15.md)是评估稿，未采纳为计划。
+- **架构评估的七条建议**：Run 持久化拆出 Session、Run 生命周期显式状态机、栅栏标识显式化、门面合并与路由表、`computer` 目录按进程侧拆分、读兼容清理、固定 NyaCore 版本。[评估](https://github.com/fanfan-de/AnyboxV2/blob/5e3abcd7c980d8ed1d099e071c75a967e8120d16/docs/harness-architecture-review-2026-10-15.md)是评估稿，未采纳为计划，2026-12-17 已从文档树移除，链接指向最后一版。
 - **把两个应用的相同代码下沉为共享包**：与“应用间不设共享业务层”的现行约定相反，需要用户决定。

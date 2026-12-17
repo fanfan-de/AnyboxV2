@@ -80,7 +80,7 @@ Linux systemd、macOS launchd 与 Windows 服务的配置分别验收独立启�
 
 桌面负责宿主及应用安装后的默认组合、本机角色选择、状态展示和有归属的启停；后台角色也提供无界面入口。包安装、版本激活与业务启停分别管理，更新需协调受影响进程的实际退出；技术方案见[应用包设计](application-packages-design.md)。面向用户统一使用 Anybox、Anybox Harness、harness server 与 Computer 等现有名称，不因为拆包或多进程另建产品品牌。当前 CLI 命令见[部署说明](harness-server-deployment.md)，桌面默认纯客户端，本机服务经明确操作启用。
 
-这次确定四种运行角色，不采纳独立 Models 服务、拨入传输、节点发现或额外节点应用等扩展。Models 远端与共用仍按[可组合部署单元设计](composable-units-design.md)后续阶段另行推进；[节点程序设计](anybox-node-program-design.md)中独立于本次决定的提议继续保留为未采纳草案。
+这次确定四种运行角色，不采纳独立 Models 服务、拨入传输、节点发现或额外节点应用等扩展。Models 远端与共用仍按[可组合部署单元设计](composable-units-design.md)后续阶段另行推进；[节点程序设计](https://github.com/fanfan-de/AnyboxV2/blob/5e3abcd7c980d8ed1d099e071c75a967e8120d16/docs/anybox-node-program-design.md)中独立于本次决定的提议未被采纳，该草案已于 2026-12-17 从文档树移除，链接指向最后一版。
 
 ## 6. 当前实现与差距
 

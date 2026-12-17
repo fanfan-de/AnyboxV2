@@ -43,8 +43,6 @@ Anybox 是 NyaCore 应用的宿主产品，Anybox Harness 是其中的 Agent 产
 | [多语言治理与接入方案](i18n-governance-design.md) | 已接入宿主与 Claude Agent 的中英文 Web 主流程：应用自有资源、只读语言建议、原位切换及剩余范围；复用评估后保留局部实现，没有共享包或 Nya 组件 |
 | [应用模块化分发与按需安装](application-packages-design.md) | 最小核心、基础能力与应用业务；完整生命周期能力对照、包依赖与契约、本地安装/生效/卸载的实施顺序和验收 |
 | [应用业务服务独立运行（D0a.1）](application-standalone-services.md) | 单应用独立服务及 Anybox 集成共用业务装配；应用 HTTP/认证归属、兼容数据与命令、隔离安装和实际退出验收 |
-| [Anybox Harness 架构快照（2026-10-15，D2）](./architecture/anybox-harness-architecture-2026-10-15.md) | U0/U1 的进程、资源与拨出传输总览，含可编辑 D2、SVG 和 PNG；尚未反映 D0a/D0a.1 拆包及独立业务服务，当前装配以组件手册为准 |
-| [架构评估与调整建议（2026-10-15）](./harness-architecture-review-2026-10-15.md) | 对当前 harness server 结构的静态评估：应保持的设计、七项结构性代价、按优先级排列并附验收条件的调整建议、实施顺序与待决定事项；评估稿，未采纳为计划 |
 | [开发工作台应用实施计划](coding-workbench-plan.md) | 参照 T3 Code 的 Claude + Codex 开发工作台，接续已退役的 Claude Agent；已开始 P0：[原生探针与实际证据](coding-workbench-p0.md)、[旧能力与迁入对照](coding-workbench-capability-audit.md)。P0 尚未通过，正式应用未接入 |
 | [通用应用宿主](products-v1.md) | 下载、安装、生效、打开运行、关闭、卸载的目标状态图；通用生命周期契约、当前启停与界面状态 |
 | [应用开发者接入](application-development.md) | 声明目录、装配运行时、HTTP/Web 入口与退出语义；应用自有业务资源的初始化、取消和实际清理 |
@@ -55,7 +53,6 @@ Anybox 是 NyaCore 应用的宿主产品，Anybox Harness 是其中的 Agent 产
 | [Anybox Harness 原生 Computer 支持](./native-platform-support.md) | Windows worker、Job/Unix 进程组、私有平台适配、工具运行时与宿主包管理边界；历史和本轮验证分开记录 |
 | [Computer 资源设计](./computer-resource-design.md) | 本机按需资源、独立 worker 与工具等待重启接续；跨机器工作区及独立模型 exchange 按后续阶段实施 |
 | [可组合部署单元设计](./composable-units-design.md) | harness server、Models、Computer 三个单元各自独立部署与任意跨机器组合的通用规则、附着与绑定、契约形状及分阶段验收；U0 附着登记与 U1 远端 Computer 已实施，远端 Models 等后续阶段待实施 |
-| [节点程序设计（2026-10-15）](./anybox-node-program-design.md) | Computer、Models 与后续单元控制面的未采纳草案；发行及桌面关系以已确定的统一发行与独立运行角色约定为准，额外节点应用、拨入与 Models 拆分等提议仍未采纳 |
 | [工具库设计](./tools-library-design.md) | 来源工具混选、不可变会话快照、Run 进程清理和原生工具图片 |
 | [环境提供工具](./tool-environments.md) | 受信环境、MCP 多目标、会话快照、Agent 执行与原操作恢复 |
 | [Harness 项目接入多台 Computer](./harness-project-multiple-computers-design.md) | 同一 Run 在开发机改代码、测试，在服务器部署固定版本并查日志，覆盖目标授权、取消与恢复 |
@@ -79,7 +76,7 @@ Anybox 是 NyaCore 应用的宿主产品，Anybox Harness 是其中的 Agent 产
 
 [Anybox Harness 待办清单](./harness-todo.md) 汇总各设计与计划中已写明、但尚未实现或尚未验收的事项及其依据入口；尚未确定的候选单独列出。完成一项即从清单删除并更新所依据的设计。
 
-[变更方向记录（Agent Notes）](../.agents/notes/README.md) 按状态和类别保存每次独立变更的问题、方向、理由、代价与验证入口；沿目录或文件日期查找。当前用法和接口仍在本文档树维护。
+[决策记录（Agent Notes）](../.agents/notes/README.md) 按状态和类别保存有决策的变更的问题、方向、理由、代价与验证入口；沿目录或文件日期查找。当前用法和接口仍在本文档树维护。
 
 验证从根 `npm run check` 开始。应用宿主、模型目录及三栏工作区的隔离浏览器复验入口分别见 [应用开发者接入](application-development.md#验证)、[Web 客户端设计](web-client-design.md#验收) 与 [三栏工作区](harness-three-column-workspace.md#验证)。
 
@@ -93,6 +90,8 @@ Anybox 是 NyaCore 应用的宿主产品，Anybox Harness 是其中的 Agent 产
 
 组件文档至少说明工厂和组件名、提供服务和注入依赖、配置与接口、功能流程、数据及资源归属、初始化/取消/清理、失败与兼容限制、测试及关联源码。一个组件提供多个服务时写在同一篇；同一工厂创建不同协议绑定时分别写出各实例的行为。内部提供方、领域函数、浏览器视图和配置数据在所属组件文档中解释，不伪装成独立 Nya 组件。
 
-每次独立变更同时维护 [Agent Note](../.agents/notes/README.md)，包括纯文档或小型调整；只读调查没有仓库变动时无需建档。记录保存决策理由和验证事实，已替代方向保留替代关系或归档；下述历史快照清理不删除这类方向记录。现有阶段记录和设计内决策表继续维护，新增记录以链接引用，不重复抄写。
+一个事实只写在一处，其他地方用链接。组件手册描述现状；设计文档在实施后只保留理由、范围和未完成项，行为描述移入组件手册。[AGENTS.md](../AGENTS.md) 只写协作规则和硬约束，不写实现状态。
 
-变更服务、依赖、持久格式或退出语义时，同步更新对应组件文档及跨组件设计；删除实现时检查文档链接，删除已停用路径的说明，保留明确标注的迁移和只读兼容记录。已被现行文档替代的历史快照、一次性验收稿和专属图片、视频、原型一并清理，实施进度和未决方案仍保留；需要追溯时查阅 Git 历史。修改完成运行根 `npm run check`，文档中的源码、测试和相邻文档使用可跟随的相对链接。
+有决策的变更写一篇 [Agent Note](../.agents/notes/README.md)，何时需要写见其说明；机械、局部、纯文档和小型界面调整由提交信息说明原因与验证。记录实施后冻结，下述历史快照清理不删除决策记录。现有阶段记录和设计内决策表继续维护，新增记录以链接引用，不重复抄写。
+
+变更服务、依赖、持久格式或退出语义时，同步更新对应组件文档及跨组件设计；删除实现时删除已停用路径的说明，保留明确标注的迁移和只读兼容记录。已被现行文档替代的历史快照、一次性验收稿和专属图片、视频、原型一并清理，实施进度和未决方案仍保留；需要追溯时查阅 Git 历史。文档中的源码、测试和相邻文档使用可跟随的相对链接；仍需引用已删除文件时，使用最后包含它的提交的 GitHub 永久链接。修改完成运行根 `npm run check`，其中的 `npm run docs:check` 检查全部 Markdown 的相对链接与标题锚点，并限制 AGENTS.md 的体积；已实施和已否决的决策记录已冻结，不参与链接检查。
