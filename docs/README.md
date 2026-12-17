@@ -77,6 +77,8 @@ Anybox 是 NyaCore 应用的宿主产品，Anybox Harness 是其中的 Agent 产
 
 [harness server 计划](./harness-server-plan.md) 保留阶段进度与验收边界。当前行为以源码、对应行为测试和组件手册为依据；发现差异应同步修正文档。
 
+[Anybox Harness 待办清单](./harness-todo.md) 汇总各设计与计划中已写明、但尚未实现或尚未验收的事项及其依据入口；尚未确定的候选单独列出。完成一项即从清单删除并更新所依据的设计。
+
 [变更方向记录（Agent Notes）](../.agents/notes/README.md) 按状态和类别保存每次独立变更的问题、方向、理由、代价与验证入口；沿目录或文件日期查找。当前用法和接口仍在本文档树维护。
 
 验证从根 `npm run check` 开始。应用宿主、模型目录及三栏工作区的隔离浏览器复验入口分别见 [应用开发者接入](application-development.md#验证)、[Web 客户端设计](web-client-design.md#验收) 与 [三栏工作区](harness-three-column-workspace.md#验证)。
