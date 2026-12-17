@@ -158,8 +158,8 @@ test('Personal Agent uses an isolated native execution and retains earlier Perso
   assert.equal(personalConnection.instanceId, host.execution.instance.instanceId)
   assert.equal(personalConnection.instanceId, harnessConnection.instanceId)
   assert.notEqual(personalConnection.id, harnessConnection.id)
-  assert.ok([...secrets.keys()].some(key => key.startsWith('anybox.client.personal-agent:')))
-  assert.ok([...secrets.keys()].some(key => key.startsWith('anybox.client.agent:')))
+  // Local connections keep their launcher-issued tokens in memory: neither application stores a client credential.
+  assert.equal([...secrets.keys()].some(key => key.startsWith('anybox.client.')), false)
   assert.equal(host.execution.products.get('personal-agent').state, 'disabled')
 
   const execution = personalExecution(origin, personalConnection)

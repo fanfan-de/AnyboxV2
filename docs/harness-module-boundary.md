@@ -73,7 +73,7 @@ API 监听器及请求由 `host-application-api` 独占，常驻入口只依赖�
 
 ## 身份、请求与状态
 
-执行端业务库 `host-access` v2 保存稳定 instanceId、设备令牌摘要与可空受管 owner 元数据；旧 v1 令牌保持非受管身份。桌面本机配对仅撤销自己 owner 的令牌，公开列表不返回 owner 或秘密。所有设备令牌拥有相同单用户权限，Prompt 使用 `local-web-user`。客户端根上的两个应用分别以 `agent-client-connections` v2 和 `claude-agent-client-connections` v2 复用该根唯一的 SQL 连接，各自拥有私有表和迁移域，并记录桌面本机连接 ID 与 instanceId 的归属，完整凭据由独立系统凭据命名空间保存，修改先登记意图再写凭据再提交引用，失败保留旧配置。
+执行端业务库 `host-access` v2 保存稳定 instanceId、设备令牌摘要与可空受管 owner 元数据；旧 v1 令牌保持非受管身份。桌面本机配对仅撤销自己 owner 的令牌，公开列表不返回 owner 或秘密。所有设备令牌拥有相同单用户权限，Prompt 使用 `local-web-user`。客户端根上的应用分别以 `agent-client-connections` v2 和 `personal-agent-client-connections` v1 等迁移域复用该根唯一的 SQL 连接，各自拥有私有表和迁移域，并记录桌面本机连接 ID 与 instanceId 的归属，远端连接的完整凭据由独立系统凭据命名空间保存，修改先登记意图再写凭据再提交引用，失败保留旧配置；启动器提供的本机连接令牌每代重新发行、只在内存，不进入凭据库。
 
 网关只接受已登记 connectionId 和公开路由白名单。每个请求捕获配置版本、地址、凭据及期望实例，不跟随重定向、不自动重试写入，不传递浏览器认证头。修改地址必须重新验证原 instanceId。客户端 ID 编码为 `h:<instanceId>:<resourceId>`；传输时在资源字段解包，正文与模型原生参数不改写。跨实例输入拒绝发送。
 

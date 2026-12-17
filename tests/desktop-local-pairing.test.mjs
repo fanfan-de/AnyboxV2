@@ -34,7 +34,8 @@ async function fixture() {
     return Response.json(access.instance)
   }
   return {
-    directory, keys, access, pairing, reconciled, get issued() { return issued },
+    directory, keys, access, pairing, reconciled, fetch: fetcher, get issued() { return issued },
+    active: async () => (await access.list()).filter(token => !token.revokedAt),
     setEndpoint(value) { endpoint = value }, failVault(value) { vaultFailure = value },
     async client(overrides = {}) {
       const root = new Context(); roots.push(root)
@@ -46,7 +47,7 @@ async function fixture() {
   }
 }
 
-test('desktop bootstrap retains identity, credentials and name, changing revision only when the local port changes', async () => {
+test('local bootstrap keeps identity and name, issues its token per generation in memory, and changes revision only with the local port', async () => {
   const f = await fixture()
   try {
     let client = await f.client()
@@ -54,57 +55,69 @@ test('desktop bootstrap retains identity, credentials and name, changing revisio
     const initial = (await client.connections.list())[0], token = (await client.connections.acquire(initial.id)).token
     const renamed = await client.connections.save({ ...initial, name: 'My Mac', expectedRevision: initial.revision })
     assert.equal(client.connections.localStatus().connectionRevision, renamed.revision)
+    assert.equal((await client.connections.acquire(initial.id)).token, token, 'renaming keeps the token held by this generation')
+    assert.equal((await client.connections.retryLocal()).state, 'ready')
+    assert.equal(f.issued, 1, 'a held valid token is retained within one generation')
     await client.root.fiber.dispose()
     f.setEndpoint('http://127.0.0.1:54321')
     client = await f.client(); assert.equal((await client.connections.retryLocal()).state, 'ready')
     const updated = (await client.connections.list())[0]
     assert.equal(updated.id, initial.id); assert.equal(updated.instanceId, initial.instanceId)
     assert.equal(updated.name, 'My Mac'); assert.equal(updated.revision, renamed.revision + 1)
-    assert.equal((await client.connections.acquire(updated.id)).token, token)
-    assert.equal(f.issued, 1)
+    const next = (await client.connections.acquire(updated.id)).token
+    assert.notEqual(next, token); assert.equal(f.issued, 2)
+    assert.throws(() => f.access.authenticate(`Bearer ${token}`), { code: 'authentication-failed' }, 'the earlier generation token is revoked')
     await client.root.fiber.dispose()
     client = await f.client(); assert.equal((await client.connections.retryLocal()).state, 'ready')
-    assert.equal((await client.connections.list())[0].revision, updated.revision)
-    assert.equal(f.issued, 1)
-    assert.equal(JSON.stringify(client.connections.localStatus()).includes(token), false)
+    assert.equal((await client.connections.list())[0].revision, updated.revision, 'a new token alone does not change the record')
+    assert.equal(f.issued, 3)
+    assert.equal((await f.access.list()).length, 1, 'tokens of earlier generations do not accumulate in the host ledger')
+    const current = (await client.connections.acquire(updated.id)).token
+    assert.equal(JSON.stringify(client.connections.localStatus()).includes(current), false)
     await client.root.fiber.dispose()
-    assert.equal((await readFile(join(f.directory, 'client.sqlite'))).includes(Buffer.from(token)), false)
+    assert.equal(f.keys.size, 0, 'the local token never reaches the system Vault')
+    for (const value of [token, next, current]) assert.equal((await readFile(join(f.directory, 'client.sqlite'))).includes(Buffer.from(value)), false)
   } finally { await f.close() }
 })
 
-test('Vault unavailability preserves a valid retained token; failure does not prevent metadata reads or explicit retry', async () => {
-  const f = await fixture()
-  try {
-    let client = await f.client(); await client.connections.retryLocal()
-    const saved = (await client.connections.list())[0], token = (await client.connections.acquire(saved.id)).token
-    await client.root.fiber.dispose()
-    const reconciliations = f.reconciled.length
-    f.failVault(true); client = await f.client()
-    const failed = await client.connections.retryLocal()
-    assert.equal(failed.state, 'failed'); assert.equal(failed.error.code, 'credential-unavailable')
-    assert.equal(f.reconciled.length, reconciliations); assert.equal(f.issued, 1)
-    assert.equal(f.access.authenticate(`Bearer ${token}`), token.split('.')[0])
-    assert.equal((await client.connections.list())[0].id, saved.id)
-    f.failVault(false); assert.equal((await client.connections.retryLocal()).state, 'ready')
-    assert.equal(f.issued, 1)
-  } finally { await f.close() }
-})
-
-test('failed first credential save reconciles its managed orphan without exposing or storing the token', async () => {
+test('an unavailable Vault does not affect the local connection; a connection left by another launch is unavailable until paired', async () => {
   const f = await fixture()
   try {
     f.failVault(true)
-    const client = await f.client(), failed = await client.connections.retryLocal()
-    assert.equal(failed.state, 'failed'); assert.equal(failed.error.code, 'credential-unavailable')
-    assert.deepEqual(await client.connections.list(), [])
-    assert.equal((await f.access.list()).filter(token => !token.revokedAt).length, 0)
+    let client = await f.client()
+    assert.equal((await client.connections.retryLocal()).state, 'ready')
+    const saved = (await client.connections.list())[0], token = (await client.connections.acquire(saved.id)).token
+    assert.equal(f.access.authenticate(`Bearer ${token}`), token.split('.')[0])
+    assert.equal((await client.connections.check(saved.id)).instanceId, saved.instanceId)
+    await client.root.fiber.dispose()
+    client = await f.client(); assert.equal((await client.connections.retryLocal()).state, 'ready')
+    assert.equal((await client.connections.list())[0].id, saved.id); assert.equal(f.issued, 2)
+    await client.root.fiber.dispose()
+    // Without the launcher's pairing the record remains listed but holds no credential of its own.
+    client = await f.client({ localPairing: undefined })
+    assert.equal((await client.connections.list())[0].id, saved.id)
+    await assert.rejects(client.connections.acquire(saved.id), { code: 'connection-unavailable' })
+    await assert.rejects(client.connections.check(saved.id), { code: 'connection-unavailable' })
     assert.equal(f.keys.size, 0)
-    f.failVault(false); assert.equal((await client.connections.retryLocal()).state, 'ready')
-    assert.equal((await f.access.list()).filter(token => !token.revokedAt).length, 1)
   } finally { await f.close() }
 })
 
-test('a failed managed reconciliation after commit preserves the saved credential and retry does not issue another token', async () => {
+test('a failed first local save revokes its managed orphan and keeps no token', async () => {
+  const f = await fixture()
+  let offline = true
+  try {
+    const client = await f.client({ fetch: (url, options) => offline ? Promise.reject(new Error('offline')) : f.fetch(url, options) })
+    const failed = await client.connections.retryLocal()
+    assert.equal(failed.state, 'failed'); assert.equal(failed.error.code, 'connection-unavailable')
+    assert.deepEqual(await client.connections.list(), [])
+    assert.equal((await f.active()).length, 0)
+    offline = false; assert.equal((await client.connections.retryLocal()).state, 'ready')
+    assert.equal((await f.active()).length, 1)
+    assert.equal(f.keys.size, 0)
+  } finally { await f.close() }
+})
+
+test('a failed managed reconciliation after commit preserves the held token and retry does not issue another token', async () => {
   const f = await fixture()
   let failRetain = true
   try {
@@ -125,26 +138,25 @@ test('a failed managed reconciliation after commit preserves the saved credentia
   } finally { await f.close() }
 })
 
-test('a failed orphan cleanup is retried durably before issuing the next local credential', async () => {
+test('a failed orphan cleanup is retried durably before issuing the next local token', async () => {
   const f = await fixture()
-  let failOrphanCleanup = true
+  let offline = true, failOrphanCleanup = true
   try {
-    f.failVault(true)
-    let client = await f.client({ localPairing: { ...f.pairing, async reconcile(token, signal) {
-      if (!token && f.issued > 0 && failOrphanCleanup) throw Object.assign(new Error('private host unavailable'), { code: 'local-unavailable' })
-      return f.pairing.reconcile(token, signal)
-    } } })
-    assert.equal((await client.connections.retryLocal()).error.code, 'credential-unavailable')
+    let client = await f.client({ fetch: (url, options) => offline ? Promise.reject(new Error('offline')) : f.fetch(url, options),
+      localPairing: { ...f.pairing, async reconcile(token, signal) {
+        if (!token && f.issued > 0 && failOrphanCleanup) throw Object.assign(new Error('private host unavailable'), { code: 'local-unavailable' })
+        return f.pairing.reconcile(token, signal)
+      } } })
+    assert.equal((await client.connections.retryLocal()).state, 'failed')
     assert.deepEqual(await client.connections.list(), [])
-    const orphan = (await f.access.list()).find(token => !token.revokedAt)
+    const orphan = (await f.active())[0]
     assert.ok(orphan)
     await client.root.fiber.dispose()
-    f.failVault(false); failOrphanCleanup = false
+    offline = false; failOrphanCleanup = false
     client = await f.client()
     assert.equal((await client.connections.retryLocal()).state, 'ready')
-    const tokens = await f.access.list()
-    assert.ok(tokens.find(token => token.id === orphan.id).revokedAt)
-    assert.equal(tokens.filter(token => !token.revokedAt).length, 1)
+    const active = await f.active()
+    assert.equal(active.length, 1); assert.notEqual(active[0].id, orphan.id)
   } finally { await f.close() }
 })
 
@@ -156,7 +168,7 @@ test('revoked credentials recover with the same connection; changed local identi
     await f.access.revoke(old.split('.')[0])
     assert.equal((await client.connections.retryLocal()).state, 'ready')
     const current = (await client.connections.list())[0]
-    assert.equal(current.id, saved.id); assert.equal(current.revision, saved.revision + 1)
+    assert.equal(current.id, saved.id); assert.equal(current.revision, saved.revision, 'replacing the token does not change the record')
     assert.notEqual((await client.connections.acquire(saved.id)).token, old)
     const issued = f.issued, reconciliations = f.reconciled.length
     await f.access.resetIdentity()
@@ -178,6 +190,34 @@ test('unmanaged valid local credentials are replaced by an owned token without r
     assert.equal((await client.connections.list())[0].id, saved.id)
     assert.equal(f.access.authenticate(`Bearer ${manual.token}`), manual.record.id)
     assert.notEqual((await client.connections.acquire(saved.id)).token, manual.token)
+    assert.equal(f.keys.size, 0, 'the adopted connection retires its stored credential')
+    const entered = await client.connections.save({ ...(await client.connections.list())[0], token: manual.token, expectedRevision: (await client.connections.list())[0].revision })
+    assert.equal((await client.connections.acquire(entered.id)).token, manual.token, 'an explicitly entered token is honoured and stored')
+    assert.equal(f.keys.size, 1)
+    assert.equal((await client.connections.retryLocal()).state, 'ready')
+    assert.notEqual((await client.connections.acquire(entered.id)).token, manual.token); assert.equal(f.keys.size, 0)
+  } finally { await f.close() }
+})
+
+test('a local connection stored by an earlier version is adopted without reading its Vault credential, which is then retired', async () => {
+  const f = await fixture()
+  try {
+    // Earlier versions kept the managed token in the Vault and recorded the connection as the local owner.
+    let client = await f.client({ localPairing: undefined })
+    const old = (await f.access.issueManaged('desktop-local', 'Desktop')).token
+    const stored = await client.connections.save({ name: 'My Mac', endpoint: 'http://127.0.0.1:12345', token: old })
+    await client.root.get('local-storage').transaction(tx => { tx.execute('INSERT INTO harness_client_local_connection VALUES(1,?,?)', [stored.id, stored.instanceId]) })
+    assert.equal(f.keys.size, 1)
+    await client.root.fiber.dispose()
+    f.failVault(true)
+    client = await f.client(); assert.equal((await client.connections.retryLocal()).state, 'ready')
+    const adopted = (await client.connections.list())[0]
+    assert.equal(adopted.id, stored.id); assert.equal(adopted.name, 'My Mac'); assert.equal(adopted.revision, stored.revision, 'retiring the stored credential does not change the public record')
+    assert.throws(() => f.access.authenticate(`Bearer ${old}`), { code: 'authentication-failed' })
+    assert.equal((await f.active()).length, 1); assert.equal(f.keys.size, 0)
+    await client.root.fiber.dispose()
+    client = await f.client(); assert.equal((await client.connections.retryLocal()).state, 'ready')
+    assert.equal((await client.connections.list())[0].revision, adopted.revision)
   } finally { await f.close() }
 })
 
@@ -207,7 +247,7 @@ test('bootstrap is deduplicated, does not block readiness and shutdown waits for
   } finally { release.resolve(); await f.close() }
 })
 
-test('shutdown after local credential commit joins reconciliation without revoking the accepted credential', async () => {
+test('shutdown after the local token is accepted joins reconciliation without revoking it; the next generation replaces it', async () => {
   const f = await fixture(), entered = deferred(), release = deferred()
   let signal
   try {
@@ -224,10 +264,11 @@ test('shutdown after local credential commit joins reconciliation without revoki
     assert.equal(signal.aborted, true); assert.equal(closed, false)
     release.resolve(); await closing
     assert.equal((await operation).error.code, 'cancelled')
-    assert.equal((await f.access.list()).filter(token => !token.revokedAt).length, 1)
+    assert.equal((await f.active()).length, 1)
     assert.equal(f.issued, 1)
     client = await f.client(); assert.equal((await client.connections.retryLocal()).state, 'ready')
-    assert.equal(f.issued, 1); assert.equal((await client.connections.list())[0].revision, 1)
+    assert.equal(f.issued, 2); assert.equal((await client.connections.list())[0].revision, 1)
+    assert.equal((await f.active()).length, 1)
   } finally { release.resolve(); await f.close() }
 })
 

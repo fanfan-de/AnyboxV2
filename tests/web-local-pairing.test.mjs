@@ -22,13 +22,14 @@ async function until(read, accept) {
 }
 async function vaultFixture() {
   const values = new Map(), entered = deferred(), release = deferred(), startupEntered = deferred(), startupRelease = deferred()
-  const state = { values, unavailable: false, block: false, writes: 0, entered, release, startupGate: false, startupEntered, startupRelease }
+  const state = { values, unavailable: false, block: false, writes: 0, calls: 0, entered, release, startupGate: false, startupEntered, startupRelease }
   const server = createServer(async (request, response) => {
     if (request.url === '/client-start') {
       startupEntered.resolve(); await startupRelease.promise; response.end('{}'); return
     }
     const chunks = []; for await (const part of request) chunks.push(part)
     const input = JSON.parse(Buffer.concat(chunks).toString()), key = `${input.namespace}:${input.id}`
+    state.calls++
     if (state.block) { entered.resolve(); await release.promise }
     if (state.unavailable) { response.writeHead(503); response.end('{}'); return }
     let value
@@ -92,8 +93,19 @@ async function request(url, path, body) {
 const base = app => `/api/client/v1/apps/${app}`
 const open = (url, app) => request(url, `/api/client/v1/products/${app}/open`, {})
 const readyLocal = (url, app) => until(() => request(url, base(app) + '/local'), state => state.status?.state === 'ready')
+const accessToken = /[0-9a-f-]{36}\.[A-Za-z0-9_-]{43}/
+/** A separately deployed instance: unlike the local one, its connection keeps a credential in the Vault. */
+async function remoteInstance() {
+  const server = createServer((_request, response) => {
+    response.setHeader('Content-Type', 'application/json')
+    response.end(JSON.stringify({ instanceId: '5f0c2c5e-7b1d-4b62-9a53-1f6d3f2a9c10', name: 'Remote', apiVersion: 1, capabilities: [] }))
+  })
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
+  return { url: `http://127.0.0.1:${server.address().port}`, token: `5f0c2c5e-7b1d-4b62-9a53-1f6d3f2a9c11.${'a'.repeat(43)}`,
+    async close() { server.closeAllConnections(); await new Promise(resolve => server.close(resolve)) } }
+}
 
-test('web:local automatically pairs both applications and retains their independent credentials across restart', { timeout: 30000 }, async t => {
+test('web:local automatically pairs both applications on every launch without storing a credential', { timeout: 30000 }, async t => {
   const directory = await mkdtemp(join(tmpdir(), 'anybox-web-local-')), vault = await vaultFixture()
   let process
   t.after(() => cleanup(process, directory, vault))
@@ -113,41 +125,37 @@ test('web:local automatically pairs both applications and retains their independ
       if (pass === 0) saved.set(app, connection)
       else { assert.equal(connection.id, saved.get(app).id); assert.equal(connection.instanceId, saved.get(app).instanceId) }
     }
-    assert.equal(vault.values.size, 2, 'applications each own a Vault entry')
-    assert.equal(vault.writes, 2, 'restarting reuses retained credentials')
-    const credentials = [...vault.values.values()]
-    assert.notEqual(credentials[0], credentials[1])
-    assert.ok([...vault.values.keys()].some(key => key.startsWith('anybox.client.agent:')))
-    assert.ok([...vault.values.keys()].some(key => key.startsWith('anybox.client.personal-agent:')))
-    for (const token of credentials) assert.equal(process.output().includes(token), false)
+    assert.equal(vault.calls, 0, 'the local connection never reads or writes the system Vault')
     if (pass === 1) {
       const harness = (await request(url, base('agent') + '/connections'))[0]
       await request(url, `${base('agent')}/connections/${harness.id}/delete`, { expectedRevision: harness.revision })
       const personal = saved.get('personal-agent')
       assert.equal((await request(url, `${base('personal-agent')}/connections/${personal.id}/check`, {})).instanceId, personal.instanceId)
-      assert.equal(vault.values.size, 1, 'removing Harness leaves Personal Agent credentials intact')
     }
+    assert.equal(accessToken.test(process.output()), false)
     assert.equal((await process.stop()).code, 0, process.output())
     await assert.rejects(fetch(url))
-    for (const token of credentials) assert.equal((await readFile(join(directory, 'client.sqlite'))).includes(Buffer.from(token)), false)
+    assert.equal(accessToken.test((await readFile(join(directory, 'client.sqlite'))).toString('latin1')), false)
   }
 })
 
-test('web:local reports a locked Vault, permits explicit retry and waits for an accepted pairing write during close', { timeout: 30000 }, async t => {
-  const directory = await mkdtemp(join(tmpdir(), 'anybox-web-local-vault-')), vault = await vaultFixture()
+test('web:local connects with an unavailable Vault; only a remote connection needs it, and close waits for its accepted write', { timeout: 30000 }, async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'anybox-web-local-vault-')), vault = await vaultFixture(), remote = await remoteInstance()
   let process
-  t.after(() => cleanup(process, directory, vault))
+  t.after(async () => { try { await cleanup(process, directory, vault) } finally { await remote.close() } })
   vault.unavailable = true
   process = launch(directory, vault); const url = await process.ready
   await open(url, 'agent')
-  const failed = await until(() => request(url, base('agent') + '/local'), state => state.status?.state === 'failed')
-  assert.equal(failed.status.error.code, 'credential-unavailable')
-  assert.deepEqual(await request(url, base('agent') + '/connections'), [])
-  vault.unavailable = false
-  assert.equal((await request(url, base('agent') + '/local/retry', {})).state, 'ready')
+  const local = await readyLocal(url, 'agent')
   assert.equal((await request(url, base('agent') + '/connections')).length, 1)
-  vault.block = true
-  await open(url, 'personal-agent')
+  const save = () => fetch(url + base('agent') + '/connections', { method: 'POST', headers: { Origin: url, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ name: 'Remote', endpoint: remote.url, token: remote.token }) })
+  const rejected = await save()
+  assert.equal(rejected.status, 503); assert.equal((await rejected.json()).error.code, 'credential-unavailable')
+  assert.equal((await request(url, `${base('agent')}/connections/${local.status.connectionId}/check`, {})).instanceId, local.instanceId)
+  assert.equal((await request(url, base('agent') + '/connections')).length, 1)
+  vault.unavailable = false; vault.block = true
+  const saving = save().then(response => response.status, () => undefined)
   await vault.entered.promise
   let stopped = false
   const stopping = process.stop().then(result => { stopped = true; return result })
@@ -155,6 +163,7 @@ test('web:local reports a locked Vault, permits explicit retry and waits for an 
   assert.equal(stopped, false, 'shutdown joins the accepted Vault operation rather than abandoning it')
   vault.release.resolve()
   assert.equal((await stopping).code, 0, process.output())
+  await saving
   await assert.rejects(fetch(url))
 })
 

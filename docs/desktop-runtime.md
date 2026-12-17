@@ -30,7 +30,7 @@ Electron 44.5.1 不把 renderer 取消传给自定义协议的 `Request.signal`�
 
 各应用自己的 Connections 组件每次 `apply` 拥有本代配对任务、取消控制与非秘密状态。初始化只查询已运行的本机服务：不存在时返回 `enabled: true, state: disabled`，不启动服务、不发行凭据；存在时继续既有配对。显式 `retryLocal` 才通过私有 `local.start` 请求启动本机服务，再配对；并发请求复用任务，自动观察期间到达的启动请求不会丢失。初始化不等待配对；失败仍可使用远端连接。主进程转发固定的本机描述、managed token 发行及对账请求到当前执行端；worker 每次通过根的 `get()` 捕获当前服务，单次操作不跨服务代重试。
 
-各应用客户端连接迁移域分别记录本机连接 ID 和 instanceId 的归属，连接表与凭据隔离。首次配对保存连接及 Vault 引用，重启复用 ID、名称与密钥，仅地址变化时更新 revision；身份变化拒绝静默替换。执行端 `host-access` v2 保存 managed owner，回收异常配对的孤立 token，只修改本 owner 的条目。Vault 不可用时不撤销旧有效凭据。模型密钥继续使用既有 Models Vault。
+各应用客户端连接迁移域分别记录本机连接 ID 和 instanceId 的归属，连接表与凭据隔离。首次配对保存连接，重启复用 ID 与名称，仅地址变化时更新 revision；身份变化拒绝静默替换。本机令牌由主进程转发的私有发行请求在客户端连接组件每代重新取得，只保存在该组件内存，不写系统 Vault，以前各代的令牌在发行前撤销；Vault 锁定或不可用不影响本机连接。执行端 `host-access` v2 保存 managed owner，回收异常配对的孤立 token 并清理该 owner 已撤销的旧行，只修改本 owner 的条目。远端连接令牌和模型密钥继续使用各自的系统 Vault。
 
 现有 `/local` 返回白名单状态；桌面启用精确 `/local/retry`，不接受任意地址或 token。各应用连接管理界面在 disabled 时提供“启动本机服务”，pending 时显示连接中，failed 时提供重试，并在活动时低频观察状态；未保存表单或忙碌工作区会阻止启动并延迟刷新。只读取状态、恢复页面或选择设备不会启动执行目标。取消配对只取消并等待私有操作，不把已经显式启用的服务当作请求临时资源停止；桌面退出仍关闭自己托管的服务。
 
@@ -54,7 +54,7 @@ macOS 取消由主进程私有 Node-API/Cocoa 适配器处理：只接收本次�
 
 `tests/runtime-roles.test.mjs` 在真实 Node 子进程中拒绝执行端/Models 模块导入和任何子进程创建，覆盖纯客户端首次启动、应用打开与重启恢复；`desktop-role-entrypoints.test.mjs` 覆盖桌面客户端文件归属、角色校验和启动/关闭等待。`desktop-main-startup.test.mjs` 只替换原生 Electron 平台与系统 Vault，实际运行桌面主入口、独立子进程、角色入口、RPC 与宿主，验证默认纯客户端、显式启动、并发去重、`--local` 和退出；不代替真实 Electron 验收。
 
-`tests/desktop-host-boundaries.test.mjs` 验证 managed token、监听器保护和根关闭；`desktop-local-pairing*.test.mjs` 验证配对恢复、Vault 失败与共享 UI；`packages/host/tests/desktop-protocol.test.mjs`、`desktop-session-protocol.test.mjs`、`desktop-rpc.test.mjs` 验证流、精确请求取消、窗口归属和私有控制边界；`tests/desktop-application-lifecycle.test.mjs` 验证跨应用 guard、当前代服务读取、忙碌探测/退出冻结与清理错误保留。`npm run check` 包含这些行为测试。
+`tests/desktop-host-boundaries.test.mjs` 验证 managed token、监听器保护和根关闭；`desktop-local-pairing*.test.mjs` 验证配对恢复、每代签发且不依赖 Vault 与共享 UI；`packages/host/tests/desktop-protocol.test.mjs`、`desktop-session-protocol.test.mjs`、`desktop-rpc.test.mjs` 验证流、精确请求取消、窗口归属和私有控制边界；`tests/desktop-application-lifecycle.test.mjs` 验证跨应用 guard、当前代服务读取、忙碌探测/退出冻结与清理错误保留。`npm run check` 包含这些行为测试。
 
 共享构建后运行 `node tests/helpers/desktop-quit-electron.mjs`，可在独立临时 userData 和隔离窗口中验证真实 Electron 的 dirty-page 退出阻止：拒绝放弃草稿保留窗口与模拟资源；确认放弃后拒绝取消本机任务则释放活动冻结并保留资源；全部确认后先关闭模拟资源，再允许真实 `app.quit()`。重复退出请求不叠加确认。该测试只加载本地静态页，不安装业务宿主、不访问凭据或用户正在运行的桌面实例。
 

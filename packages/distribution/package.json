@@ -25,8 +25,8 @@
   "dependencies": {
     "@anybox/host": "0.1.0",
     "@anybox/application-api": "0.1.0",
-    "@anybox/app-harness": "0.1.14",
-    "@anybox/app-personal-agent": "0.2.6",
+    "@anybox/app-harness": "0.1.15",
+    "@anybox/app-personal-agent": "0.2.7",
     "@anybox/storage-sqlite": "0.1.0",
     "@anybox/directory-picker": "0.1.0",
     "@anybox/api-key-manager": "0.1.0",

@@ -74,7 +74,7 @@ Linux systemd、macOS launchd 与 Windows 服务的配置分别验收独立启�
 
 单机 `web:local` 直接装配两侧组件，不再创建客户端或执行端子进程。SIGINT/SIGTERM 与继承 IPC 的关闭请求在初始化前登记；关闭先停止两侧产品控制、业务及监听器准入，再由唯一根取消并等待全部组件和 HTTP 保留操作退出。Computer worker 仍由独立设备服务拥有，单机服务关闭不停止 idle worker。
 
-单机共根时通过 Nya 安装 `bindings` 为执行端存储、Products/Activity 及 Harness Models 指定独立服务名；框架继续负责真实依赖快照及撤销，根查询须使用确切服务名。应用本机配对使用进程内私有回调，保留原 managed owner、实例和凭据；不新增公开配对端口，不自动打开执行端 Agent。独立 `client`/`web` 与 `harness:server` 入口继续可单独部署；客户端不接管其他进程已打开的数据文件。
+单机共根时通过 Nya 安装 `bindings` 为执行端存储、Products/Activity 及 Harness Models 指定独立服务名；框架继续负责真实依赖快照及撤销，根查询须使用确切服务名。应用本机配对使用进程内私有回调，保留原 managed owner 与实例；本机令牌每次启动重新发行并只保存在内存，不依赖系统 Vault；不新增公开配对端口，不自动打开执行端 Agent。独立 `client`/`web` 与 `harness:server` 入口继续可单独部署；客户端不接管其他进程已打开的数据文件。
 
 ## 5. 产品组合与实现范围
 

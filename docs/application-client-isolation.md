@@ -19,7 +19,7 @@ SQL、系统凭据库、Nya 与原生目录窗口仍是基础库或平台适配�
 
 Harness 保持既有连接管理路由与界面。Personal Agent 的 `/api/client/v1/apps/personal-agent/connections` 提供读取与保存，`/:id/check|delete|pick` 提供检查、删除与目录选择，`/local/retry` 只由显式操作调用，不要求安装或打开 Harness。
 
-正式安装的 Claude Agent 本机客户端/执行端通过应用内部协议使用同包角色通道；本机目标独立于 connections，不经过设备令牌、配对或 Vault，见[本机执行组件](modules/claude-agent/local-execution.md)。远端连接保留上述私有存储和凭据。旧 distribution 完整默认发行仍集中管理自己启动的本机执行服务进程，但兼容配对凭据按应用分别发行和回收；该旧路径尚未整体迁入 D3。Harness 保留旧 managed owner `anybox.desktop.local`，Claude Agent 使用 `anybox.desktop.local.claude-agent`。一个应用的 reconcile 不撤销另一个应用的令牌。自动观察不启动执行服务。
+正式安装的应用可以让本机客户端/执行端经同包角色通道衔接，不经过设备令牌、配对或 Vault；已退役的 Claude Agent 曾是唯一这样做的应用（[历史实现](https://github.com/fanfan-de/AnyboxV2/blob/5e3abcd7c980d8ed1d099e071c75a967e8120d16/docs/modules/claude-agent/local-execution.md)）。旧 distribution 完整默认发行仍集中管理自己启动的本机执行服务进程，但兼容配对凭据按应用分别发行和回收，且只保存在各应用连接组件的内存中、每代重新发行，不写入系统凭据库；该旧路径尚未整体迁入 D3。Harness 保留旧 managed owner `anybox.desktop.local`，Personal Agent 使用 `anybox.desktop.local.personal-agent`。一个应用的 reconcile 不撤销另一个应用的令牌。自动观察不启动执行服务。
 
 ## 旧数据迁入
 
