@@ -39,6 +39,27 @@ export interface ProjectView {
   /** Present on current project responses; older servers and unavailable workspace placeholders may omit it. */
   readonly computerAttachmentId?: string
 }
+/** A stored summary. `summary` is present only when read through the compaction's own route. */
+export interface ContextCompactionView {
+  readonly id: string
+  readonly sessionId: string
+  readonly coveredNodeId: string
+  readonly instructionVersion: number
+  readonly modelId: string
+  readonly modelRevision: number
+  readonly protocolId: string
+  readonly tokensBefore: number
+  readonly tokensAfter: number
+  readonly createdAt: string
+  readonly summary?: string
+}
+/** Only `completed` is durable; `running` and `failed` describe the serving process. */
+export type ContextCompactionStatusView =
+  | { readonly state: 'none' }
+  | { readonly state: 'running'; readonly startedAt: string }
+  | { readonly state: 'completed'; readonly compaction: ContextCompactionView }
+  | { readonly state: 'failed'; readonly code: 'context-compaction-failed'; readonly category: string; readonly failedAt: string }
+
 export interface RunView {
   readonly modelId: string | null
   readonly requestedModelId: string | null
@@ -47,6 +68,8 @@ export interface RunView {
   readonly modelSnapshot: LegacyExecutionSnapshot | NativeModelSnapshot | null
   readonly protocolBinding?: { readonly protocolId: string; readonly viewSchemaVersion: number }
   readonly estimatedInputTokens?: number
+  /** The Run started from this compaction's summary. The summary text is read through its own route. */
+  readonly compactionId?: string
   readonly id: string
   readonly sessionId: string
   readonly input: string

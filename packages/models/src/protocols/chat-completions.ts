@@ -3,7 +3,7 @@ import { nativeDiagnostic, withNativeDiagnostic } from '../diagnostics.js';
 import { assert } from '../domain.js';
 import type { NativeObject, NativeProtocol } from '../native-types.js';
 import type { JsonValue } from '../types.js';
-import { array, captureOptions, connectionFields, conversation, effectiveCapabilities, effortOption, index, native, nonempty, numberOption, object, optionKeys, parseJson, protocolComponent, reasoningEfforts, requireLocalTools, restoreRecords, string, validateProvider, type ProtocolOptions } from './shared.js';
+import { array, captureOptions, connectionFields, contextWindowExceeded, contextWindowRequestOptions, conversation, effectiveCapabilities, effortOption, index, native, nonempty, numberOption, object, optionKeys, parseJson, protocolComponent, reasoningEfforts, requireLocalTools, restoreRecords, string, validateProvider, type ProtocolOptions } from './shared.js';
 import { check, discover, request } from './transport.js';
 import { parseNativeImageResourceUri } from '../resources.js';
 import { chatImages, withImages } from './images.js';
@@ -25,7 +25,7 @@ function validateIntent(intent: NativeObject, images = true): void {
 }
 function validateResponse(raw: unknown): NativeObject {
   const response = native(raw);
-  if (response.error !== undefined) throw modelsError('provider-failure');
+  if (response.error !== undefined) throw modelsError(contextWindowExceeded(response.error) ? 'context-window-exceeded' : 'provider-failure');
   const choices = array(response.choices); if (choices.length !== 1) throw modelsError('invalid-response');
   const choice = object(choices[0]), message = object(choice.message);
   if (!['stop', 'tool_calls', 'length', 'content_filter'].includes(string(choice.finish_reason)) || message.role !== 'assistant') throw modelsError('invalid-response');
@@ -117,7 +117,7 @@ export function createChatCompletionsProtocol(options: ProtocolOptions = {}): Na
           await reader.sse(data => {
             if (data === '[DONE]') { if (completed || finish === undefined) throw modelsError('invalid-response'); completed = true; return true; }
             if (completed) throw modelsError('invalid-response');
-            const chunk = native(parseJson(data)); if (chunk.error !== undefined) throw modelsError('provider-failure'); input.onEvent(chunk); received = true;
+            const chunk = native(parseJson(data)); if (chunk.error !== undefined) throw modelsError(contextWindowExceeded(chunk.error) ? 'context-window-exceeded' : 'provider-failure'); input.onEvent(chunk); received = true;
             const { choices: _choices, usage: rawUsage, ...metadata } = chunk; envelope = { ...envelope, ...metadata };
             if (rawUsage != null) usage = rawUsage;
             const choices = array(chunk.choices); if (choices.length > 1) throw modelsError('invalid-response'); if (!choices.length) return;
@@ -143,7 +143,7 @@ export function createChatCompletionsProtocol(options: ProtocolOptions = {}): Na
         } catch (error) {
           throw withNativeDiagnostic(normalizeError(error), nativeDiagnostic(error) ?? (received ? response() : undefined));
         }
-      }));
+      }, contextWindowRequestOptions));
     },
     commit: input => commit(input.state, input.intent, input.response),
     discover: input => discover(options, input), check: input => check(options, input),

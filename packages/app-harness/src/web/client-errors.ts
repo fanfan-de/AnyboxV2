@@ -1,6 +1,7 @@
 import type { ApiError } from './client-types.js'
 export function runFailureHint(category?: string): string | undefined {
   if (category === 'computer-worker-upgrade-required') return '请在该工作区所属设备上升级并重启 Computer worker，然后重新发起运行。'
+  if (category === 'context-window-exceeded') return '本次运行超出了模型的上下文上限，没有生成可继续的节点。可以在上一节点压缩上下文后重发，或从更早的节点继续。'
 }
 
 function apiError(error: unknown): error is ApiError {
@@ -140,5 +141,7 @@ export function messageFor(error: unknown): string {
     'prompt-publication-conflict': '草稿已发布或在发布期间发生变化，请重新读取后再操作。',
     'prompt-forbidden': '当前用户无权管理这个 Prompt 或 Agent。',
     'request-too-large': '内容过长，请缩短后重试。',
+    'context-window-exceeded': '对话已超出所选模型的上下文上限，这条消息没有发送，已保留在输入框中。可以压缩上下文后重发，或从更早的节点继续。',
+    'context-compaction-failed': '上下文压缩未能完成，请稍后重试。',
   }[error.code] ?? '请求未能完成，请重试。'
 }

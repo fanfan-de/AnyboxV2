@@ -43,6 +43,9 @@ import { isTransportError, parseUnitCapabilitiesHeader, unitCapabilitiesHeader, 
 import type { UnitRegistration, UnitReply, UnitRequest } from '../core/unit/transport-domain.js'
 import type { JsonValue } from '@anybox/models'
 import type { ComputerEnvironments } from '../core/computer/environments.js'
+import { isCompactionFailure } from '../core/compaction/port.js'
+import type { CompactionChange, CompactionStatus } from '../core/compaction/port.js'
+import type { ContextCompaction } from '../core/session/domain.js'
 
 export interface HarnessServerApiCommands extends Pick<SessionPort, 'searchProjectFiles' | 'previewProjectFile' | 'prepareProjectFiles' | 'getFileSnapshot' | 'renewProjectFiles' |
   'openProjectFileTree' | 'readProjectFileTreePage' | 'closeProjectFileTree' | 'onProjectFileTreeRetired'> {
@@ -92,6 +95,10 @@ export interface HarnessServerApiCommands extends Pick<SessionPort, 'searchProje
   getRunEnvironmentAccess?: SessionPort['getRunEnvironmentAccess']
   getRunEvents(id: string, afterSeq?: number): Promise<readonly RunEvent[] | undefined>
   cancelRun(id: string): Promise<Run | undefined>
+  startContextCompaction(sessionId: string, nodeId: string): Promise<CompactionStatus>
+  getContextCompactionStatus(sessionId: string, nodeId: string): Promise<CompactionStatus>
+  cancelContextCompaction(sessionId: string, nodeId: string): Promise<CompactionStatus>
+  getContextCompaction(sessionId: string, id: string): Promise<ContextCompaction | undefined>
   readonly modelsSettings: ModelsSettingsService
   readonly modelsCatalog: ModelsCatalogService
   listModels(): readonly RunnableModelSummary[]
@@ -122,12 +129,15 @@ export interface HarnessServerApiCommands extends Pick<SessionPort, 'searchProje
 export interface HarnessServerHttpHandler extends ApplicationHttpPort {
   notifyRunChange(change: RunChange): void
   notifyProtocolView(progress: ProtocolViewFrame): void
+  notifyCompactionChange(change: CompactionChange): void
   close(): Promise<void>
 }
 
 interface HttpFailure extends Error {
   readonly status: number
   readonly code: string
+  /** The fixed model-side reason of a failed context compaction. */
+  readonly category?: string
 }
 
 
@@ -144,11 +154,20 @@ function knownFailure(error: unknown): HttpFailure {
     const status = error.code === 'conflict' || error.code === 'busy' ? 409
       : error.code === 'not-found' ? 404
       : error.code === 'invalid-config' || error.code === 'capability-unsupported' ? 400
+      : error.code === 'context-window-exceeded' ? 413
       : error.code === 'timeout' ? 504 : 503
     return failure(status, error.code)
   }
   if (isModelFailure(error)) return failure(error.category === 'model-unavailable' ? 409
-    : error.category === 'unsupported-request' ? 400 : error.category === 'timeout' ? 504 : 503, error.category)
+    : error.category === 'unsupported-request' ? 400 : error.category === 'context-window-exceeded' ? 413
+    : error.category === 'timeout' ? 504 : 503, error.category)
+  if (isCompactionFailure(error)) {
+    const { category } = error
+    if (category === 'node-not-found') return failure(404, 'node-not-found')
+    if (category === 'session-archived' || category === 'legacy-session-readonly') return failure(409, category)
+    if (category === 'closing') return failure(503, 'service-unavailable')
+    return Object.assign(failure(409, 'context-compaction-failed'), { category })
+  }
   if (isProjectUnavailableError(error)) return failure(409, 'project-unavailable')
   if (error instanceof DirectoryPickerFailure) {
     if (error.code === 'busy') return failure(409, 'picker-busy')
@@ -224,12 +243,26 @@ function runView(run: Run): RunView {
     modelId: run.modelId, requestedModelId: run.requestedModelId, modelSnapshot: run.modelSnapshot,
     ...(run.protocolBinding ? { protocolBinding: run.protocolBinding } : {}),
     ...(run.estimatedInputTokens === undefined ? {} : { estimatedInputTokens: run.estimatedInputTokens }),
+    ...(run.compactionId === undefined ? {} : { compactionId: run.compactionId }),
     ...(run.legacyModelSnapshot ? { legacyModelSnapshot: run.legacyModelSnapshot } : {}),
     ...(run.resultNodeId ? { resultNodeId: run.resultNodeId } : {}),
     ...(run.output === undefined ? {} : { output: run.output }),
     ...(run.error === undefined ? {} : { error: run.error }),
     ...(run.errorCategory === undefined ? {} : { errorCategory: run.errorCategory }),
   }
+}
+
+/** The covered context reference stays internal; the summary text is returned only by its own route. */
+function compactionView(compaction: ContextCompaction, summary = false): object {
+  const { id, sessionId, coveredNodeId, instructionVersion, modelId, modelRevision, protocolId, tokensBefore, tokensAfter, createdAt } = compaction
+  return { id, sessionId, coveredNodeId, instructionVersion, modelId, modelRevision, protocolId, tokensBefore, tokensAfter, createdAt,
+    ...(summary ? { summary: compaction.summary } : {}) }
+}
+
+function compactionStatusView(status: CompactionStatus): object {
+  if (status.state === 'completed') return { state: status.state, compaction: compactionView(status.compaction) }
+  if (status.state === 'failed') return { state: status.state, code: 'context-compaction-failed', category: status.category, failedAt: status.failedAt }
+  return status
 }
 
 function promptView(document: PromptDocument): object {
@@ -862,6 +895,24 @@ export function createHarnessServerHttpHandler(initialCommands: HarnessServerApi
         }))
         return
       }
+      const compactionMatch = /^\/api\/v1\/sessions\/([^/]+)\/nodes\/([^/]+)\/compaction(\/cancel)?$/.exec(path)
+      if (compactionMatch && (method === 'POST' || (method === 'GET' && !compactionMatch[3]))) {
+        const sessionId = decodeURIComponent(compactionMatch[1]), nodeId = decodeURIComponent(compactionMatch[2])
+        if (method === 'GET') { json(response, 200, compactionStatusView(await commands.getContextCompactionStatus(sessionId, nodeId))); return }
+        await requestObject(request, [])
+        if (closing || context.signal.aborted) throw failure(503, 'service-unavailable')
+        // Starting is idempotent and returns at once; cancelling returns after the model call has actually exited.
+        json(response, 200, compactionStatusView(compactionMatch[3] ? await commands.cancelContextCompaction(sessionId, nodeId)
+          : await commands.startContextCompaction(sessionId, nodeId)))
+        return
+      }
+      const compactionReadMatch = /^\/api\/v1\/sessions\/([^/]+)\/compactions\/([^/]+)$/.exec(path)
+      if (method === 'GET' && compactionReadMatch) {
+        const compaction = await commands.getContextCompaction(decodeURIComponent(compactionReadMatch[1]), decodeURIComponent(compactionReadMatch[2]))
+        if (!compaction) throw failure(404, 'not-found')
+        json(response, 200, compactionView(compaction, true))
+        return
+      }
       const nodeMatch = /^\/api\/v1\/sessions\/([^/]+)\/nodes\/([^/]+)(\/path)?$/.exec(path)
       if (method === 'GET' && nodeMatch) {
         const sessionId = decodeURIComponent(nodeMatch[1]), id = decodeURIComponent(nodeMatch[2])
@@ -1089,7 +1140,8 @@ export function createHarnessServerHttpHandler(initialCommands: HarnessServerApi
     })().catch(error => {
       const safe = knownFailure(error)
       const fileIndex = error && typeof error === 'object' && 'fileIndex' in error && Number.isSafeInteger(error.fileIndex) && Number(error.fileIndex) >= 0 && Number(error.fileIndex) < 8 ? Number(error.fileIndex) : undefined
-      if (!response.headersSent) json(response, safe.status, { error: { code: safe.code, ...(fileIndex === undefined ? {} : { fileIndex }) } })
+      if (!response.headersSent) json(response, safe.status, { error: { code: safe.code, ...(fileIndex === undefined ? {} : { fileIndex }),
+        ...(safe.category === undefined ? {} : { category: safe.category }) } })
       else response.destroy()
     })
     handlers.add(handler)
@@ -1110,6 +1162,9 @@ export function createHarnessServerHttpHandler(initialCommands: HarnessServerApi
     },
     notifyProtocolView(progress) {
       if (!closing) for (const stream of changeStreams) stream.publishProtocolView(progress)
+    },
+    notifyCompactionChange(change) {
+      if (!closing) for (const stream of changeStreams) stream.publishCompaction(change)
     },
     close() {
       if (shutdown) return shutdown

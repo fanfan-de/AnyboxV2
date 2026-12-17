@@ -1,10 +1,12 @@
 import type { ServerResponse } from 'node:http'
 import type { RunChange } from '../core/run/notifications.js'
 import type { ProtocolViewFrame } from '../core/view/types.js'
+import type { CompactionChange } from '../core/compaction/port.js'
 
 export interface RunChangeStream {
   publish(change: RunChange): void
   publishProtocolView(progress: ProtocolViewFrame): void
+  publishCompaction(change: CompactionChange): void
   close(): void
   readonly done: Promise<void>
 }
@@ -12,6 +14,7 @@ export interface RunChangeStream {
 /** One SSE response owns its timers/listeners. At most one pending hint per subscribed Session. */
 export function openRunChangeStream(response: ServerResponse, sessionIds: ReadonlySet<string>): RunChangeStream {
   const pending = new Map<string, RunChange>()
+  const compactions = new Map<string, CompactionChange>()
   const progressFrames = new Map<string, string>()
   let progressBytes = 0
   let closed = false, blocked = false
@@ -23,6 +26,7 @@ export function openRunChangeStream(response: ServerResponse, sessionIds: Readon
   const cleanup = () => {
     closed = true
     pending.clear()
+    compactions.clear()
     progressFrames.clear()
     progressBytes = 0
     if (flushTask) clearImmediate(flushTask)
@@ -52,6 +56,11 @@ export function openRunChangeStream(response: ServerResponse, sessionIds: Readon
       pending.delete(sessionId)
       write(`event: run-changed\ndata: ${JSON.stringify(change)}\n\n`)
       if (closed || blocked) break
+    }
+    for (const [key, change] of compactions) {
+      if (closed || blocked) break
+      compactions.delete(key)
+      write(`event: compaction-changed\ndata: ${JSON.stringify(change)}\n\n`)
     }
     for (const [id, frame] of progressFrames) {
       if (closed || blocked) break
@@ -87,6 +96,15 @@ export function openRunChangeStream(response: ServerResponse, sessionIds: Readon
     publish(change) {
       if (closed || !sessionIds.has(change.sessionId)) return
       pending.set(change.sessionId, change)
+      schedule()
+    },
+    publishCompaction(change) {
+      if (closed || !sessionIds.has(change.sessionId)) return
+      // A hint only: the latest state of a node supersedes an unsent one, and readers reconcile through the status route.
+      const key = JSON.stringify([change.sessionId, change.nodeId])
+      if (!compactions.has(key) && compactions.size >= 128) { close(); return }
+      compactions.delete(key)
+      compactions.set(key, change)
       schedule()
     },
     publishProtocolView(progress) {

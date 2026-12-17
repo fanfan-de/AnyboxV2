@@ -132,7 +132,8 @@ function unstartedState(status: RunView['status']): ToolTrace['state'] {
 
 /** Project browser-safe facts only; this ledger is never a native recovery context. */
 export function sessionTrajectory(runs: readonly RunView[], eventsMap: ReadonlyMap<string, readonly RunEventView[]>,
-  viewsMap: ReadonlyMap<string, ProtocolViewSnapshot>, traceStates?: ReadonlyMap<string, string>): readonly TrajectoryRow[] {
+  viewsMap: ReadonlyMap<string, ProtocolViewSnapshot>, traceStates?: ReadonlyMap<string, string>,
+  summaries?: ReadonlyMap<string, string | null>): readonly TrajectoryRow[] {
   const rows: TrajectoryRow[] = []
   for (const [index, run] of [...runs].sort((left, right) => left.createdAt.localeCompare(right.createdAt) || left.id.localeCompare(right.id)).entries()) {
     const turn = index + 1, base = { runId: run.id, turn }
@@ -160,6 +161,13 @@ export function sessionTrajectory(runs: readonly RunView[], eventsMap: ReadonlyM
       }
     }
     if (native) inputRows(firstExchange)
+    if (run.compactionId) {
+      // The summary is the context this Run began from; the request record itself holds only the new input.
+      const summary = summaries?.get(run.compactionId)
+      rows.push({ ...base, id: `${run.id}:compaction:${run.compactionId}`, role: 'context', label: '上下文摘要',
+        input: summary === undefined ? '此前内容已压缩为摘要，正在读取摘要正文…' : summary === null ? '此前内容已压缩为摘要；摘要正文暂时无法读取。' : summary,
+        preview: '此前内容已压缩为摘要', output: '', state: 'recorded' })
+    }
     const actualInputs = native ? [...new Set(view?.exchanges.flatMap(exchange =>
       (exchange.inputs ?? []).filter(input => input.role === 'user' && input.text !== run.input).map(input => input.text)) ?? [])] : []
     rows.push({ ...base, id: `${run.id}:user`, role: 'user', label: '用户', input: [original,

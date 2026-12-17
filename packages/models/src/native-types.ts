@@ -10,6 +10,16 @@ export interface GenerateTextInput {
   readonly modelId: string;
   readonly instruction?: string;
   readonly input: string;
+  /**
+   * Transport only; the result contract is identical. `complete` (default) must finish within the provider
+   * inactivity timeout, while `stream` restarts that timeout on every received event.
+   */
+  readonly responseMode?: NativeResponseMode;
+  /**
+   * Trusted synchronous inspection of the exact snapshot that will serve this call, after its execution
+   * opens and before any request is prepared. Throwing rejects the generation with `unavailable`.
+   */
+  readonly admit?: (snapshot: NativeModelSnapshot) => void;
   readonly signal?: AbortSignal;
 }
 export interface GenerateTextResult {

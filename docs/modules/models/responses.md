@@ -36,9 +36,9 @@
 
 驱动提供 `textGeneration` 纯函数适配器：createIntent 将可选 instruction 映射到 instructions，并把原样 input 放入用户输入；validateParameters 在已保存 tools 实际启用 web_search 时以 capability-unsupported 拒绝，不改写参数或隐式关闭推理，仅声明搜索能力仍可使用。
 
-readText 要求 completed，按 assistant 消息顺序读取 output_text 并以换行连接，保留块内格式；忽略私有 reasoning。拒绝块返回 refused-response，incomplete 等需续轮结果返回 incomplete-response，函数或搜索工具输出返回 capability-unsupported，未知输出或无有效文本返回 invalid-response。该适配仅供 `models.generateText()` 的全新 execution 使用；原生 Agent Loop 继续解释完整 Responses 结果。
+readText 要求 completed，按 assistant 消息顺序读取 output_text 并以换行连接，保留块内格式；忽略私有 reasoning。拒绝块返回 refused-response，incomplete 等需续轮结果返回 incomplete-response，错误码 `context_length_exceeded` 返回 context-window-exceeded，函数或搜索工具输出返回 capability-unsupported，未知输出或无有效文本返回 invalid-response。该适配仅供 `models.generateText()` 的全新 execution 使用；原生 Agent Loop 继续解释完整 Responses 结果。
 
-JSON 与 SSE 最终都返回完整原生 response。允许原生 `completed/incomplete`；failed/cancelled/error 为失败。验证 assistant message、文本/拒绝块、唯一 `call_id`、函数名与参数字符串；完成的函数参数必须是 JSON 对象。保留未知 JSON 字段、reasoning/encrypted content、phase、搜索动作与引用，不压平为统一文本。
+JSON 与 SSE 最终都返回完整原生 response。允许原生 `completed/incomplete`；failed/cancelled/error 为失败。失败的终态响应、流内 `error`/`response.failed` 事件或 4xx 错误体带有错误码 `context_length_exceeded` 时归为 context-window-exceeded，其余保持 provider-failure；5xx 错误体不读取。验证 assistant message、文本/拒绝块、唯一 `call_id`、函数名与参数字符串；完成的函数参数必须是 JSON 对象。保留未知 JSON 字段、reasoning/encrypted content、phase、搜索动作与引用，不压平为统一文本。
 
 SSE 转发原生事件给受信投影器，以 `response.completed` / `response.incomplete` 的完整 response 为权威；输出增量仅用于展示与失败诊断。终态缺失、状态不匹配及提前 `[DONE]` 为 `invalid-response`。失败终态、超时、取消、断连和解析失败都保留已接纳的 output 块及其文本、推理摘要、函数参数等分片，按原生 response 形状形成脱敏 diagnostic；原始失败帧不写入记录。失败诊断供宿主安全投影查看，不能提交候选上下文、恢复执行或执行参数尚未完整校验的工具调用。
 

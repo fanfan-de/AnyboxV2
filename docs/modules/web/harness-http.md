@@ -48,6 +48,10 @@ Effect 停止新业务，取消并等待受管资源请求和 SSE、释放目录
 | `GET /sessions/:id/nodes` | 必填 `parentNodeId`，根用 `root`；可选 `cursor`、`limit`（1..100，默认领域值 50） |
 | `GET /sessions/:id/nodes/:nodeId` | 查询一个完整节点 |
 | `GET /sessions/:id/nodes/:nodeId/path` | 查询该节点成功祖先路径，`nodeId=root` 表示空路径 |
+| `GET /sessions/:id/nodes/:nodeId/compaction` | 该节点的压缩状态：`none`、`running`、`completed`（含不带正文的摘要元数据）或 `failed`（`code: context-compaction-failed` 及固定 `category`） |
+| `POST /sessions/:id/nodes/:nodeId/compaction` | `{}`；幂等启动摘要生成并立即返回状态，已有摘要时返回它，进行中时加入 |
+| `POST /sessions/:id/nodes/:nodeId/compaction/cancel` | `{}`；取消进行中的生成，在模型调用实际退出后返回状态；已完成的摘要不删除 |
+| `GET /sessions/:id/compactions/:compactionId` | 摘要元数据与正文；不属于该会话时 404 |
 | `GET /sessions/:id/runs` | 可选 `status=active`、`parentNodeId`（根用 `root`） |
 | `GET /sessions/:id/runs/by-key/:key` | 按已接受幂等键只读查询 |
 | `POST /sessions/:id/runs` | `{ parentNodeId, input, images?: [{ assetId }], files?: [{ snapshotId }], idempotencyKey, modelId? }`；显式父节点 ID 或 `null`；文本/图片/文件至少一项非空，附件由 Session 校验和原子保留 |
@@ -59,7 +63,7 @@ Effect 停止新业务，取消并等待受管资源请求和 SSE、释放目录
 | `GET /runs/:id/events` | 可选非负安全整数 `afterSeq`，默认 0。多工作区工具轨迹包括原工具名、Run 固定的工作区名称及目录 |
 | `GET /runs/:id/wait` | 可选 `timeoutMs`（0..25000，默认 25000）；返回 `{ done, timedOut, run }` |
 | `POST /runs/:id/cancel` | `{}`；请求取消并返回当前状态，实际结束由 wait/查询确认 |
-| `GET /changes` | 重复 `sessionId` 参数，订阅 1..4 个不同会话的 SSE |
+| `GET /changes` | 重复 `sessionId` 参数，订阅 1..4 个不同会话的 SSE；除 `run-changed` 和协议视图外，还发送压缩状态提示 `compaction-changed` |
 
 目录浏览公开 DTO、分页上限、错误码与生命周期见[项目目录选择](../../project-directory-picker.md)。API v1 的 projects.browse 能力由实际 Projects 配置决定；浏览会话绑定认证令牌，目录操作不写项目表。旧无认证测试宿主保留的原生 pick 路由不属于生产浏览流程。
 
@@ -186,7 +190,7 @@ Run 查询可包含首包估算 `estimatedInputTokens`。协议用量可包含�
 
 单独替换/卸载业务 HTTP 适配器不取消已经接受的 Run；完整服务 `close()` 同步关闭控制与 Run 准入并取消准备，等待已接受装配操作退出，然后由 Nya 卸载组件、取消并等待执行，同时完成 HTTP 排空。模型发现、连通性检查和目录刷新因请求断开而取消；普通等待断开只释放 waiter。目录选择的具体退出保证见 [Directory Picker](directory-picker.md)。
 
-HTTP 只返回安全 `{ error: { code, fileIndex? } }`，fileIndex 仅在有效文件位置错误时返回：非法输入 400，JSON 类型 415，体积上限 413，不存在 404，revision/幂等/协议/历史冲突及归档限制通常 409，超时 504，不可用 503，未知异常 500 `internal-error`。已发头后的异常直接关闭响应，避免追加不匹配的 JSON。原始内部异常不直接发送到浏览器。
+HTTP 只返回安全 `{ error: { code, fileIndex?, category? } }`，fileIndex 仅在有效文件位置错误时返回，category 仅随 `context-compaction-failed` 返回固定失败类别：非法输入 400，JSON 类型 415，体积上限 413，准入估算达到模型上下文上限为 413 `context-window-exceeded`，不存在 404，revision/幂等/协议/历史冲突及归档限制通常 409，超时 504，不可用 503，未知异常 500 `internal-error`。已发头后的异常直接关闭响应，避免追加不匹配的 JSON。原始内部异常不直接发送到浏览器。
 
 ## 测试与替换边界
 

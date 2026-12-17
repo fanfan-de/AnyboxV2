@@ -705,6 +705,16 @@ details[open] > .environment-summary > .environment-chevron { transform: rotate(
 .context-usage-popover dd { margin: 0; font-variant-numeric: tabular-nums; }
 .context-usage-detail { margin: 12px 0 0; padding-top: 10px; border-top: 1px solid var(--line); font-size: 11px; color: var(--secondary); }
 @media (prefers-reduced-motion: reduce) { .context-usage-fill { transition: none; } }
+.context-compaction { margin: 10px 0 0; padding-top: 10px; border-top: 1px solid var(--line); }
+.context-compaction-detail { margin: 0 0 8px; font-size: 11px; color: var(--secondary); }
+.context-compaction[data-state=failed] .context-compaction-detail { color: var(--danger); }
+.context-compaction button { min-height: 28px; padding: 4px 10px; border: 1px solid var(--line-strong); border-radius: 6px; background: transparent; color: var(--text); font: inherit; cursor: pointer; }
+.context-compaction button:hover { background: var(--hover); }
+.context-usage[data-compaction=running] .context-usage-track { stroke-dasharray: 2 3; }
+.compaction-marker { margin-block: 4px 20px; padding: 8px 12px; border: 1px dashed var(--line-strong); border-radius: 6px; color: var(--secondary); font-size: 12px; line-height: 1.6; min-width: 0; }
+.compaction-marker > summary { cursor: pointer; overflow-wrap: anywhere; }
+.compaction-marker > summary:hover { color: var(--text); }
+.compaction-summary { margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--line); color: var(--text); white-space: pre-wrap; overflow-wrap: anywhere; max-height: 320px; overflow: auto; overscroll-behavior: contain; }
 .streaming-label { font-size: 11px; color: var(--secondary); margin-block: -12px 20px; }
 .protocol-turn { min-width: 0; margin-block: 12px 24px; }
 .protocol-turn > .streaming-label { margin: 0 0 10px; }

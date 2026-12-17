@@ -50,6 +50,7 @@ function readGeneratedText(response: NativeObject): string {
     else if (block.type !== 'thinking' && block.type !== 'redacted_thinking') throw modelsError('invalid-response');
   }
   if (message.stop_reason === 'tool_use') throw modelsError('capability-unsupported');
+  if (message.stop_reason === 'model_context_window_exceeded') throw modelsError('context-window-exceeded');
   if (message.stop_reason !== 'end_turn' && message.stop_reason !== 'stop_sequence') throw modelsError('incomplete-response');
   return nonempty(text.join('\n'));
 }

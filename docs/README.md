@@ -66,6 +66,7 @@ Anybox 是 NyaCore 应用的宿主产品，Anybox Harness 是其中的 Agent 产
 | [Session 对话树](./session-conversation-tree.md) | 父节点选择、分支并发、原子成功节点、归档恢复及旧历史读取 |
 | [通用内容生成设计](./content-generation-design.md) | 复用 Models 的单次非流式生成、默认与用途选模、资源退出及标题接入，待实施 |
 | [会话自动命名实施计划](./session-titles-design.md) | 首轮摘要、后台模型命名、持久标题、人工改名保护及列表同步，待实施 |
+| [上下文压缩设计与实施](./context-compaction-design.md) | Run 之间的应用层压缩：摘要边界、阈值触发、摘要调用、取消与历史兼容；已实施，含实施结果与未验证范围 |
 | [Prompt 管理设计](./prompt-management-design.md) | 提示词产品语义、权限与版本固定 |
 | [业务 SQLite 设计](./local-sqlite-storage.md) | 存储契约、领域迁移及已有表归属 |
 | [Web 客户端设计](./web-client-design.md) | 本机协议、分屏、变更通知与交互验收 |

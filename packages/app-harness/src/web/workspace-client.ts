@@ -90,6 +90,7 @@ export function setupWorkspace(api: Api, messageFor: (error: unknown) => string,
     refresh(id) { bundles.get(id)?.controller.notifyChange() },
     view(snapshot) { bundles.get(snapshot.sessionId)?.controller.protocolView(snapshot) },
     incompatibleView(sessionId, runId) { bundles.get(sessionId)?.controller.incompatibleView(runId) },
+    compaction(sessionId, nodeId, state) { bundles.get(sessionId)?.controller.notifyCompaction(nodeId, state) },
     connected(ids, value) { for (const id of ids) bundles.get(id)?.controller.setLive(value) },
   }) : createRunChangeClient({
     open(url, handlers) {
@@ -97,12 +98,14 @@ export function setupWorkspace(api: Api, messageFor: (error: unknown) => string,
       source.addEventListener('ready', () => handlers.ready())
       source.addEventListener('run-changed', event => handlers.change((event as MessageEvent<string>).data))
       source.addEventListener('protocol-view', event => handlers.view((event as MessageEvent<string>).data))
+      source.addEventListener('compaction-changed', event => handlers.compaction?.((event as MessageEvent<string>).data))
       source.addEventListener('error', () => handlers.error())
       return { close: () => source.close() }
     },
     refresh(id) { bundles.get(id)?.controller.notifyChange() },
     view(snapshot) { bundles.get(snapshot.sessionId)?.controller.protocolView(snapshot) },
     incompatibleView(sessionId, runId) { bundles.get(sessionId)?.controller.incompatibleView(runId) },
+    compaction(sessionId, nodeId, state) { bundles.get(sessionId)?.controller.notifyCompaction(nodeId, state) },
     connected(value) { for (const bundle of bundles.values()) bundle.controller.setLive(value) },
   })
   const splitElements = new Map<string, { node: Split; element: HTMLElement; separator: HTMLElement }>()

@@ -29,9 +29,11 @@
 
 prepare 先验证历史的协议、Loop 版本、记录格式和工具契约；checkpoint 必须是对象，其 protocolId、recordFormatVersion 与 modelSnapshot 必须与历史一致。随后获取 Models 协议租约并核对它仍等于绑定保存的驱动代，防止准备中途切到新驱动。
 
-每个 program 合并调用方、绑定代、owner 与驱动的取消信号。兼容父链通过 `NativeRestoreState` 或缓存的 `NativeContinuation` 交给 `models.openNative`。需要重组时，注册表编码应用轮次并传入 `historyPrefix`。用 `models.settings` 核对目标提供方在该路径上的旧版本和本轮实际 execution 版本。相同提供方的连接身份、地址及认证方式须一致。图片与工具能力仍由目标配置和协议校验。
+每个 program 合并调用方、绑定代、owner 与驱动的取消信号。兼容父链通过 `NativeRestoreState` 或缓存的 `NativeContinuation` 交给 `models.openNative`。需要重组时，注册表编码应用轮次并传入 `historyPrefix`。用 `models.settings` 核对目标提供方在该路径上的旧版本和本轮实际 execution 版本。相同提供方的连接身份、地址及认证方式须一致；这条规则是纯函数 [`validateApplicationHistoryScope`](../../../packages/app-harness/src/core/run/history-scope.ts)，[上下文压缩](context-compaction.md)的摘要调用使用同一条。应用前缀可以是完整的应用轮次，也可以是一条压缩摘要消息，注册表对两者同样编码。图片与工具能力仍由目标配置和协议校验。
 
 活跃 Run 恢复使用独立版本化 protocolCursor，由对应 Loop 解释。prepareResume 不重新套模板、不读取当前 Prompt；重建 execution 的完整本 Run 记录后，首次 runner.call 仅回放最后耐久响应。已观察工具按原顺序形成下一增量请求，原请求与工具结果固定后才发出下一模型调用。没有保存响应的 model-pending 不经此接口重发；任意模型阶段接续属于后续独立 exchange owner。
+
+program 的退出报告在新 Run 每次干净退出时给出 `estimatedContinuationTokens`，即下一次 Run 在此上下文上将发送的估算：最近一次模型实测输入加上其后进入上下文的片段。它不依赖是否产生了可复用的进程内续接句柄；恢复接管的 Run 不提供这个估算。
 
 首次执行按协议编码固定 Prompt、当前输入与工具声明；有父历史时只编码新增输入，工具和原生上下文由恢复状态提供。program 的 `execute(host)` 最多调用一次，通过 `createExchangeRunner` 运行协议 Loop。共享管道只负责准备交换、把请求和结果交给 host.perform、串行工具及安全展示，不决定停止语义。
 

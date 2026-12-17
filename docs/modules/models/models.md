@@ -88,9 +88,13 @@ Personal Agent 和 Anybox Harness 使用 `createModelsComponent({ requireManaged
 
 ## 单次纯文本生成
 
-`generateText({ modelId, instruction?, input, signal? })` 同步返回 `ProtocolOperation<GenerateTextResult>`；验证与业务失败通过 result 拒绝，使用固定 ModelsError.code。modelId 必须指向显式配置，不自动选模或替换；input 与提供时的 instruction 必须是非空白字符串，校验不改写文本。
+`generateText({ modelId, instruction?, input, responseMode?, admit?, signal? })` 同步返回 `ProtocolOperation<GenerateTextResult>`；验证与业务失败通过 result 拒绝，使用固定 ModelsError.code。modelId 必须指向显式配置，不自动选模或替换；input 与提供时的 instruction 必须是非空白字符串，校验不改写文本。
 
-生成捕获输入与协议代，开启新 execution，使用其初始化时固定的配置、凭据及原生参数构造意图，以 complete 进行一次请求，提取文本后关闭 execution、释放租约并清理监听器，最后结算 result。公共结果仅有 `text/modelId/modelRevision/protocolId`，不公开原生响应、诊断、记录或恢复状态。每次调用相互独立，不接收历史、工具、图片、资源或参数覆盖，也不持久化临时历史。用途提示词、用途选模设置、标题和结果持久化归宿主。
+生成捕获输入与协议代，开启新 execution，使用其初始化时固定的配置、凭据及原生参数构造意图，以 `responseMode`（缺省 complete）进行一次请求，提取文本后关闭 execution、释放租约并清理监听器，最后结算 result。公共结果仅有 `text/modelId/modelRevision/protocolId`，不公开原生响应、诊断、记录或恢复状态。每次调用相互独立，不接收历史、工具、图片、资源或参数覆盖，也不持久化临时历史。用途提示词、用途选模设置、标题和结果持久化归宿主。
+
+`responseMode` 只改变传输方式，返回契约相同。complete 是一次非流式请求，整个响应必须在提供方的无活动超时内到达；stream 使用流式传输，每收到一个事件就重置该超时，终态响应按与 complete 相同的方式读取。stream 要求协议声明该模式且模型有效支持流式，否则以 capability-unsupported 拒绝；非法取值为 invalid-config。
+
+`admit(snapshot)` 是可选的受信同步回调，在 execution 打开之后、任何请求准备之前被调用一次，参数是将要服务这次调用的确切模型快照。回调抛出时生成以 `unavailable` 拒绝，不发送任何请求，execution 照常关闭；回调自己的原因留在调用方，不进入错误。Anybox Harness 的[上下文压缩](../execution/context-compaction.md)用它核对历史可以发往的账户范围和端点。
 
 `NativeProtocol.textGeneration` 是可选纯函数适配器，包含 createIntent、validateParameters、readText；注册时捕获并冻结方法，随已有协议代管理，不另建注册中心。扩展同时声明 complete 并提供适配器才可生成，否则返回 capability-unsupported。四种协议分别映射 instructions、system 消息、system 文本块、system_instruction；完成判断和原生输出解释只在相应驱动适配器内进行。
 
@@ -104,7 +108,7 @@ Responses 只接受 completed，Chat 只接受 stop，Anthropic 接受 end_turn/
 
 `unregister()` 同步撤销该代准入和租约，关闭该代 execution，并等待该代的整次生成、凭据初始化、发现和检查退出。旧代不会删除替代代或取消其他协议。该保障只覆盖 Models 拥有的资源，宿主仍需等待 Run 工具与结算。
 
-取消不是退出，超时后仍等待资源 reader 与 transport 清理。各协议的资源读取、摘要/长度验证和 wire 物化都在 start 之后，done 包含两类资源退出。图片缺失/损坏分别报告固定 resource-unavailable/invalid-resource，32 MiB 序列化请求上限报告 request-too-large；不能忽略图片继续发网。驱动 `done` 失败时记录 `cleanup-failure` 并终止损坏的待决结果；迟到输出不能改写冻结退出报告。任何交换失败都使该 execution 的完整记录链不可恢复，即使随后重试成功。
+取消不是退出，超时后仍等待资源 reader 与 transport 清理。各协议的资源读取、摘要/长度验证和 wire 物化都在 start 之后，done 包含两类资源退出。图片缺失/损坏分别报告固定 resource-unavailable/invalid-resource，32 MiB 序列化请求上限报告 request-too-large；不能忽略图片继续发网。提供方以结构化错误码报告请求超出模型上下文窗口时，报告固定 `context-window-exceeded`：Responses 和 Chat Completions 识别错误码 `context_length_exceeded`（被拒绝请求的 4xx 错误体、失败的终态响应和流内错误），单次文本生成另外识别 Anthropic 的停止原因 `model_context_window_exceeded`。分类只看错误码，不解析错误消息；只在消息里说明超窗的提供方（Anthropic 与 Gemini 的 HTTP 400）保持 provider-failure。驱动 `done` 失败时记录 `cleanup-failure` 并终止损坏的待决结果；迟到输出不能改写冻结退出报告。任何交换失败都使该 execution 的完整记录链不可恢复，即使随后重试成功。
 
 四种内置驱动在流式超时、取消、断连或解析失败时，将已接纳的文本、推理/thinking 与工具参数分片按协议原生形状保存为 diagnostic；未通过解析的原始失败帧不写入记录。Models 在 execution 退出前清除诊断中的认证字段与捕获凭据值，再由受信宿主持久化。Anybox Harness 失败结算、后续 HTTP 轨迹读取与重启后均可通过既有白名单投影查看已经收到的内容；诊断不会变成成功节点、可恢复上下文或可执行工具调用。没有已接纳内容时不虚构成功响应。事件观察者抛错或异步拒绝只使该观察者脱离，不改变执行结果。
 

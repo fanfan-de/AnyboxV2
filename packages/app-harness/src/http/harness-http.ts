@@ -25,6 +25,8 @@ import type { PromptPort } from '../core/prompt/component.js'
 import { agentPromptServiceKey } from '../core/agent/prompt-binding-component.js'
 import type { AgentPromptPort } from '../core/agent/prompt-binding-component.js'
 import { runChangedEvent, runViewEvent } from '../core/run/notifications.js'
+import { compactionChangedEvent, contextCompactionServiceKey } from '../core/compaction/port.js'
+import type { ContextCompactionPort } from '../core/compaction/port.js'
 import { decodeProtocolView } from '../core/view/decode.js'
 import { projectProtocolRecords } from '../core/protocol-agents/projection.js'
 import { listTools } from '../core/tool/catalog.js'
@@ -45,6 +47,7 @@ type CommandDependencies = {
   [mcpEnvironmentServiceKey]?: McpEnvironmentPort
   [sessionServiceKey]: SessionPort
   [runServiceKey]: RunPort
+  [contextCompactionServiceKey]: ContextCompactionPort
   [modelsServiceKey]: ModelsService
   [modelsSettingsServiceKey]: ModelsSettingsService
   [modelsCatalogServiceKey]: ModelsCatalogService
@@ -189,6 +192,10 @@ function createCommands(agentIds: readonly Readonly<{ id: string }>[], deps: Com
     getRunEnvironmentAccess: id => deps[sessionServiceKey].getRunEnvironmentAccess(id),
     getRunEvents: (id, afterSeq) => deps[sessionServiceKey].getRunEvents(id, afterSeq),
     cancelRun: id => deps[runServiceKey].cancelRun(id),
+    startContextCompaction: (sessionId, nodeId) => deps[contextCompactionServiceKey].start(sessionId, nodeId),
+    getContextCompactionStatus: (sessionId, nodeId) => deps[contextCompactionServiceKey].status(sessionId, nodeId),
+    cancelContextCompaction: (sessionId, nodeId) => deps[contextCompactionServiceKey].cancel(sessionId, nodeId),
+    getContextCompaction: (sessionId, id) => deps[sessionServiceKey].getContextCompaction(sessionId, id),
     get modelsSettings() { return deps[modelsSettingsServiceKey] },
     get modelsCatalog() { return deps[modelsCatalogServiceKey] },
     listModels: () => deps[modelsServiceKey].list(),
@@ -230,7 +237,7 @@ export function createHarnessServerHttpComponent(root: Context, agents: readonly
   const currentCommands = (hooks: HarnessServerHttpIntegration, serviceName: (name: string) => string): HarnessServerApiCommands => {
     const snapshots = new Map<string, unknown>()
     const services = {} as CommandDependencies
-    for (const key of [environmentManagerKey, mcpEnvironmentServiceKey, sessionServiceKey, runServiceKey, modelsServiceKey, modelsSettingsServiceKey, modelsCatalogServiceKey,
+    for (const key of [environmentManagerKey, mcpEnvironmentServiceKey, sessionServiceKey, runServiceKey, contextCompactionServiceKey, modelsServiceKey, modelsSettingsServiceKey, modelsCatalogServiceKey,
       projectServiceKey, directoryPickerServiceKey, promptServiceKey, agentPromptServiceKey, unitAttachmentsServiceKey, unitTransportServiceKey, localComputerWorkerControlServiceKey, localComputerWorkerServiceKey] as const) {
       snapshots.set(key, key === directoryPickerServiceKey && hooks.directoryPicker !== undefined ? hooks.directoryPicker : root.get(serviceName(key)))
       Object.defineProperty(services, key, { get() {
@@ -256,6 +263,7 @@ export function createHarnessServerHttpComponent(root: Context, agents: readonly
       ctx.effect(() => async () => { await server?.close() }, 'stop and join application HTTP requests')
       server = createHarnessServerHttpHandler(commands(), { currentCommands: commands, ...hooks })
       ctx.on(runChangedEvent, change => server?.notifyRunChange(change))
+      ctx.on(compactionChangedEvent, change => server?.notifyCompactionChange(change))
       ctx.on(runViewEvent, progress => {
         const snapshot = decodeProtocolView(progress.frame.payload)
         if (snapshot && snapshot.sessionId === progress.sessionId && snapshot.runId === progress.runId) {

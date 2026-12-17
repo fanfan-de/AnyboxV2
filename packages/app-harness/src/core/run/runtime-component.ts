@@ -29,7 +29,8 @@ export interface RunRuntimePort {
     readonly runId: string
     readonly program: PreparedRunProgram
     readonly resume?: RunResumeRecord
-    readonly publishContinuation?: (run: Run, report: ProgramExitReport) => Promise<void>
+    /** Called once after a successful settlement; its failure never changes the settled Run. */
+    readonly onCompleted?: (run: Run, report: ProgramExitReport) => Promise<void>
   }): Promise<Run>
   recoverStoppedScopes(excludeRunIds: readonly string[], signal?: AbortSignal): Promise<{ readonly runIds: readonly string[]; readonly done: Promise<void> }>
   cancel(runId: string, reason: RunCancelReason): Promise<void>
@@ -182,7 +183,7 @@ export function createRunRuntimeComponent(inputs: RuntimeInputs, binding?: ToolE
           })
           return { runIds, done }
         },
-        start({ runId, program, resume, access, publishContinuation }) {
+        start({ runId, program, resume, access, onCompleted }) {
           const existing = active.get(runId) ?? rejected.get(runId)
           if (existing) {
             if (existing.program !== program) throw modelFailure('model-unavailable')
@@ -527,8 +528,8 @@ export function createRunRuntimeComponent(inputs: RuntimeInputs, binding?: ToolE
             // still settle the Run as failed; never rewrite or reuse its old success.
             if (!stateFailed && !resume?.state.settlement) await records.saveRunResume(runId, ownerEpoch, {stage: 'settling',settlement}, inputs.now())
             const settled = await records.settleRun(runId, settlement, inputs.now(), ownerEpoch)
-            if (settled.status === 'completed' && report.continuation && publishContinuation) {
-              try { await publishContinuation(settled, report) }
+            if (settled.status === 'completed' && onCompleted) {
+              try { await onCompleted(settled, report) }
               catch { /* Durable history remains available for a cache miss. */ }
             }
             return settled

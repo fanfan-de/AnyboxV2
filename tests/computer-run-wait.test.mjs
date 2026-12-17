@@ -88,6 +88,7 @@ test('worker authorization and orphan draining do not block another Run wait; ab
     ctx.provide('models', {})
     ctx.provide('harness.agent-prompts', {})
     ctx.provide('harness.protocol-agents', { prepareResume() { assert.fail('cleanup recovery must not reopen model execution') } })
+    ctx.provide('harness.context-compaction', {})
   } })
   await root.installComponent(createRunRuntimeComponent(inputs, createComputerToolEnvironmentBinding()))
   await root.installComponent(createRunComponent(inputs, agents))

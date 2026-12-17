@@ -185,6 +185,7 @@ export interface ProgramExitReport {
   readonly cleanup: 'completed' | 'failed'
   /** Process-local Models handle, eligible only after Session settlement. */
   readonly continuation?: NativeContinuation
+  /** Estimated input of a following Run on this context; present for every clean exit of a newly accepted Run. */
   readonly estimatedContinuationTokens?: number
 }
 

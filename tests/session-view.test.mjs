@@ -164,6 +164,8 @@ function fixture(t, { runs = [run('first')], position = {}, initialScroll = { di
     setModel(id) { calls.push(['model', id]); state.session.modelId = id; state.busy = true; changed(); return Promise.resolve() },
     refreshDefaultModel() { calls.push(['read-default']); return Promise.resolve() },
     setDefaultModel(id) { calls.push(['default', id]); state.defaultModelId = id; changed(); return Promise.resolve() },
+    compactContext() { calls.push(['compact']); return Promise.resolve() },
+    cancelCompaction() { calls.push(['cancel-compaction']); return Promise.resolve() },
   }
   const mount = scroll => {
     const pane = { id: 'session', sessionId: 'session', projectId: 'project' }
@@ -1223,4 +1225,110 @@ test('closing and mounting the panel again preserves both reading positions and 
   f.dialogue().click(); assert.equal(f.find('.transcript').scrollTop, 280)
   f.history().click(); assert.equal(f.find('.trajectory-scroll').scrollTop, 460)
   assert.deepEqual(reopened.captureScroll(), saved)
+})
+
+const summarized = { id: 'compaction-1', sessionId: 'session', coveredNodeId: 'node-first', instructionVersion: 1, modelId: 'model', modelRevision: 1,
+  protocolId: 'chat-completions', tokensBefore: 152_000, tokensAfter: 1_800, createdAt: 'now' }
+
+test('the context details offer compaction for the viewed node and follow its status', t => {
+  const f = fixture(t)
+  const section = f.find('.context-compaction'), start = f.find('[data-compact-context]'), stop = f.find('[data-cancel-compaction]')
+  const detail = f.find('.context-compaction-detail'), usage = f.find('.context-usage')
+  const show = compaction => { f.state.compaction = compaction; f.panel.render() }
+  assert.equal(section.hidden, true, 'a device that reports no status offers nothing')
+
+  show({ state: 'none' })
+  assert.equal(section.hidden, false)
+  assert.equal(start.hidden, false); assert.equal(start.textContent, '压缩上下文'); assert.equal(stop.hidden, true)
+  assert.match(detail.textContent, /压缩为一份摘要/)
+  start.click()
+  assert.deepEqual(f.calls.at(-1), ['compact'])
+
+  show({ state: 'running', startedAt: 'now' })
+  assert.equal(start.hidden, true); assert.equal(stop.hidden, false)
+  assert.match(detail.textContent, /正在压缩上下文/)
+  assert.equal(usage.dataset.compaction, 'running')
+  stop.click()
+  assert.deepEqual(f.calls.at(-1), ['cancel-compaction'])
+
+  show({ state: 'completed', compaction: summarized })
+  assert.equal(start.hidden, true); assert.equal(stop.hidden, true)
+  assert.match(detail.textContent, /约 1,800 tokens，替代此前约 152,000 tokens/)
+
+  show({ state: 'failed', code: 'context-compaction-failed', category: 'refused-response', failedAt: 'now' })
+  assert.equal(start.hidden, false); assert.equal(start.textContent, '重试压缩')
+  assert.match(detail.textContent, /模型拒绝生成摘要/)
+  assert.equal(section.dataset.state, 'failed')
+  show({ state: 'failed', code: 'context-compaction-failed', category: 'future-category', failedAt: 'now' })
+  assert.match(detail.textContent, /请稍后重试/)
+
+  // Nothing is offered at the session start, for read-only sessions or while the location loads.
+  for (const change of [{ position: { viewNodeId: null } }, { session: { ...f.state.session, archivedAt: 'now' } },
+    { session: { ...f.state.session, historyMode: 'dialogue-v1' } }, { loading: true }]) {
+    const previous = { position: f.state.position, session: f.state.session, loading: f.state.loading }
+    Object.assign(f.state, change, { compaction: { state: 'none' } }); f.panel.render()
+    assert.equal(section.hidden, true, JSON.stringify(Object.keys(change)))
+    Object.assign(f.state, previous)
+  }
+  show({ state: 'none' })
+  const count = f.calls.length
+  f.panel.dispose()
+  start.click(); stop.click()
+  assert.equal(f.calls.length, count, 'a disposed panel removed its listeners')
+})
+
+test('a turn that started from a summary is marked, and the marker keeps its element across renders', t => {
+  const runs = [run('first'), { ...run('second'), compactionId: 'compaction-1' }]
+  const f = fixture(t, { runs, position: { viewNodeId: 'node-second' }, path: [
+    { id: 'node-first', input: 'First input', output: 'First answer', sourceRunId: 'first' },
+    { id: 'node-second', parentId: 'node-first', input: 'Second input', output: 'Second answer', sourceRunId: 'second' }] })
+  f.state.views.set('second', projection('second', 'Second answer'))
+  f.state.summaries = new Map()
+  f.panel.render()
+  const transcript = f.find('.transcript')
+  const markers = () => transcript.children.filter(node => node.className === 'compaction-marker')
+  assert.equal(markers().length, 1)
+  const marker = markers()[0]
+  assert.equal(marker.tagName, 'details')
+  assert.equal(marker.children[0].textContent, '此前内容已压缩为摘要')
+  assert.equal(marker.children[1].textContent, '正在读取摘要…')
+  // The marker stands between the earlier turn and the turn that started from the summary.
+  const order = transcript.children.map(node => node.className)
+  const at = order.indexOf('compaction-marker')
+  assert.ok(at > order.indexOf('message user') && at < order.lastIndexOf('message user'))
+  assert.equal(transcript.children.filter(node => node.className === 'message user').length, 2, 'earlier turns stay visible')
+
+  marker.open = true
+  f.state.summaries = new Map([['compaction-1', 'The user set up the project.\nTests pass.']])
+  f.panel.render()
+  assert.equal(markers()[0], marker, 'the same element is retained')
+  assert.equal(marker.open, true)
+  assert.equal(marker.children[1].textContent, 'The user set up the project.\nTests pass.')
+  f.state.summaries = new Map([['compaction-1', null]])
+  f.panel.render()
+  assert.equal(marker.children[1].textContent, '摘要暂时无法读取。')
+})
+
+test('a submission waiting for a summary and a context-limit refusal each show their state and next steps', t => {
+  const f = fixture(t)
+  const status = f.find('.run-status'), notice = f.find('.pane-notice')
+  Object.assign(f.state, { busy: true, compacting: true }); f.panel.render()
+  assert.equal(status.textContent, '正在压缩上下文')
+  Object.assign(f.state, { compacting: false }); f.panel.render()
+  assert.equal(status.textContent, '正在处理')
+
+  Object.assign(f.state, { busy: false, notice: '对话已超出所选模型的上下文上限。', contextLimit: true, compaction: { state: 'none' } }); f.panel.render()
+  const buttons = () => notice.children.filter(node => node.tagName === 'button')
+  assert.deepEqual(buttons().map(button => button.textContent), ['压缩上下文', '从更早的节点继续'])
+  assert.equal(f.find('textarea').value, 'Unsent draft', 'the refused input stays in the draft')
+  buttons()[0].click()
+  assert.deepEqual(f.calls.at(-1), ['compact'])
+  buttons()[1].click()
+  assert.equal(f.find('.conversation-tree-panel').hidden, false, 'the branch overview opens at the viewed node')
+
+  // With a summary already in place only the earlier-node route remains; other notices get no actions.
+  Object.assign(f.state, { compaction: { state: 'completed', compaction: summarized } }); f.panel.render()
+  assert.deepEqual(buttons().map(button => button.textContent), ['从更早的节点继续'])
+  Object.assign(f.state, { contextLimit: false, notice: '其他提示' }); f.panel.render()
+  assert.deepEqual(buttons(), [])
 })

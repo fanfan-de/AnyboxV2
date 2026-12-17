@@ -12,7 +12,8 @@ export async function runAnthropic(runner: ExchangeRunner, initial: NativeObject
     const reason = response.stop_reason
     if (reason === 'refusal' || (response.stop_details && typeof response.stop_details === 'object' &&
       !Array.isArray(response.stop_details) && (response.stop_details as NativeObject).type === 'refusal')) throw modelFailure('refused-response')
-    if (reason === 'max_tokens' || reason === 'model_context_window_exceeded') throw modelFailure('incomplete-response')
+    if (reason === 'model_context_window_exceeded') throw modelFailure('context-window-exceeded')
+    if (reason === 'max_tokens') throw modelFailure('incomplete-response')
     const calls = [], text: string[] = []
     for (const raw of nativeArray(response.content)) {
       const block = nativeObject(raw)

@@ -25,6 +25,7 @@ import { runChat } from './chat.js'
 import { runGemini } from './gemini.js'
 import { encodePortableHistory } from './portable-history.js'
 import { estimateNativeIntent, estimateNativePrefix } from './context-estimate.js'
+import { validateApplicationHistoryScope } from '../run/history-scope.js'
 
 export const supportedProtocolIds = Object.freeze(['responses', 'anthropic-messages', 'chat-completions', 'gemini-interactions'])
 type Loop = (runner: ExchangeRunner, initial: NativeObject) => Promise<ProtocolConclusion>
@@ -106,24 +107,6 @@ function encodeInitial(protocolId: string, input: PrepareRunInput, includeInitia
     ...withTools(tools.map(tool => ({ type: 'function', ...declaration(tool) }))),
   }
   throw modelFailure('unsupported-request')
-}
-
-function validateApplicationHistoryScope(settings: ModelsSettingsService, prior: readonly NativeModelSnapshot[], current: NativeModelSnapshot): void {
-  const versions = new Set<string>()
-  for (const snapshot of prior) {
-    if (snapshot.providerDefinitionId !== current.providerDefinitionId) continue
-    if (snapshot.providerId !== current.providerId) throw treeError('history-incompatible')
-    if (snapshot.providerVersionId !== current.providerVersionId) versions.add(snapshot.providerVersionId)
-  }
-  if (versions.size === 0) return
-  // Compare the exact settings versions used by the ancestor and this execution. Rotating a Key
-  // can change the credential epoch; changing the endpoint or auth must not redirect history.
-  const history = new Map(settings.providerSettingsHistory(current.providerDefinitionId).map(revision => [revision.versionId, revision]))
-  const selected = history.get(current.providerVersionId)
-  if (!selected || [...versions].some(version => {
-    const original = history.get(version)
-    return !original || original.baseUrl !== selected.baseUrl || original.auth !== selected.auth
-  })) throw treeError('history-incompatible')
 }
 
 /** Stable registry. Entries own only preparation/Run leases, never a second execution context. */
@@ -312,7 +295,8 @@ export function createProtocolAgentsComponent(): Component.Object<void, {
                 const records = report.records.map(toProtocolRecord)
                 return {
                   records, continuation: report.continuation,
-                  estimatedContinuationTokens: report.continuation && prefixTokens !== undefined ?
+                  // What a following Run would send, for every clean exit of a new Run, with or without a reusable continuation.
+                  estimatedContinuationTokens: report.cleanup === 'succeeded' && report.restoreState && prefixTokens !== undefined ?
                     estimateNativePrefix(protocolId, records, () => prefixTokens) : undefined,
                   checkpoint: serializable(report.restoreState ? { ...report.restoreState, ...(acceptedSnapshot ? { modelSnapshot: acceptedSnapshot } : {}) }
                     : input.resume && report.cleanup === 'succeeded' && !report.records.length ? {

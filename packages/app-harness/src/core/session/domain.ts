@@ -88,6 +88,24 @@ export interface ConversationNode {
   readonly sourceRunId: string | null
 }
 
+/** A completed summary of everything up to one successful node. Later Runs on that node start from it. */
+export interface ContextCompaction {
+  readonly id: string
+  readonly sessionId: string
+  readonly coveredNodeId: string
+  /** The node's context at generation time; a Run may use the summary only on this exact context. */
+  readonly coveredContextRef: string
+  readonly summary: string
+  readonly instructionVersion: number
+  readonly modelId: string
+  readonly modelRevision: number
+  readonly protocolId: string
+  /** Estimated context before compaction and estimated size of the summary message. */
+  readonly tokensBefore: number
+  readonly tokensAfter: number
+  readonly createdAt: string
+}
+
 export interface NodePage {
   readonly nodes: readonly ConversationNode[]
   readonly nextCursor?: string

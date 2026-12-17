@@ -42,7 +42,7 @@ intent 为本轮 user `messages`、可选初始 `system` 和 `tools`。内容接
 
 `textGeneration` 纯函数适配器把可选 instruction 映射为 system 文本块，把 input 原样放入用户 text 块。validateParameters 在预设实际启用 web_search_20250305 时以 capability-unsupported 拒绝；仅声明搜索能力仍可用。已保存 max_tokens、thinking 和其他原生参数不改写，运行时不暗补或关闭推理。
 
-readText 只接受 end_turn/stop_sequence，按原生顺序提取 content 的 text 块并以换行连接，保留格式，忽略 thinking、redacted_thinking 和签名。refusal 返回 refused-response，max_tokens、model_context_window_exceeded、pause_turn 等需续轮结果返回 incomplete-response，tool_use 或服务端工具结果返回 capability-unsupported，未知结构或无有效文本返回 invalid-response。`models.generateText()` 只请求一次 complete；自动 pause 续轮仍由原生 Agent Loop 负责。
+readText 只接受 end_turn/stop_sequence，按原生顺序提取 content 的 text 块并以换行连接，保留格式，忽略 thinking、redacted_thinking 和签名。refusal 返回 refused-response，model_context_window_exceeded 返回 context-window-exceeded，max_tokens、pause_turn 等需续轮结果返回 incomplete-response，tool_use 或服务端工具结果返回 capability-unsupported，未知结构或无有效文本返回 invalid-response。`models.generateText()` 只请求一次 complete；自动 pause 续轮仍由原生 Agent Loop 负责。
 
 ## JSON 与 SSE 结果
 

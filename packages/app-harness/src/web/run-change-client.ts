@@ -2,13 +2,15 @@ import { protocolViewSchemaVersion, type ProtocolViewSnapshot } from '../core/vi
 import { decodeProtocolWebView } from './protocols/modules.js'
 
 export interface ChangeConnection { close(): void }
-export interface ChangeHandlers { ready(): void; change(data: string): void; view(data: string): void; error(): void }
+export interface ChangeHandlers { ready(): void; change(data: string): void; view(data: string): void; compaction?(data: string): void; error(): void }
 export interface ChangeEnvironment {
   open(url: string, handlers: ChangeHandlers): ChangeConnection
   refresh(sessionId: string): void
   connected(value: boolean): void
   view?(snapshot: ProtocolViewSnapshot): void
   incompatibleView?(sessionId: string, runId: string): void
+  /** A hint that one node's compaction state changed; the status route holds the facts. */
+  compaction?(sessionId: string, nodeId: string, state: string): void
 }
 
 /** One connection per workspace. Ready always reconciles, including after EventSource reconnects. */
@@ -74,6 +76,16 @@ export function createRunChangeClient(env: ChangeEnvironment) {
             }
             const snapshot = decodeProtocolWebView(raw)
             if (snapshot) env.view?.(snapshot)
+          },
+          compaction(data) {
+            if (!current() || !env.compaction) return
+            let value: unknown
+            try { value = JSON.parse(data) } catch { return }
+            if (!value || typeof value !== 'object') return
+            const change = value as Record<string, unknown>
+            if (typeof change.sessionId !== 'string' || !subscribed.has(change.sessionId) || typeof change.nodeId !== 'string' || !change.nodeId ||
+                !['none', 'running', 'completed', 'failed'].includes(String(change.state))) return
+            env.compaction(change.sessionId, change.nodeId, String(change.state))
           },
           error() { if (current()) status(false) },
         })
