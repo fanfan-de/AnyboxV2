@@ -1,8 +1,8 @@
 # Anybox 文档
 
-Anybox 是 NyaCore 应用的宿主产品，Anybox Harness 是其中的 Agent 产品；harness server 是 Anybox Harness 可部署到本地或远端服务器的通用服务端核心。Claude Agent 是第二个正式应用，直接驱动执行设备上用户自己的 Claude 环境，见 [Claude Agent 设计](claude-agent-design.md)。完整命名及兼容标识见 [命名与边界](naming.md)。项目文档保留组件手册、跨组件设计、部署指南与待实施方案。开发时从 [模块与组件手册](./modules/README.md) 进入：每个实际 Nya 组件有独立 Markdown 文档，协作完成同一职责的组件归入同一模块目录。
+Anybox 是 NyaCore 应用的宿主产品，Anybox Harness 是其中的 Agent 产品；harness server 是 Anybox Harness 可部署到本地或远端服务器的通用服务端核心。Personal Agent 是另一个正式应用；原直接消费 Claude Agent SDK 的 Claude Agent 已退役，由[开发工作台计划](coding-workbench-plan.md)接续。完整命名及兼容标识见 [命名与边界](naming.md)。项目文档保留组件手册、跨组件设计、部署指南与待实施方案。开发时从 [模块与组件手册](./modules/README.md) 进入：每个实际 Nya 组件有独立 Markdown 文档，协作完成同一职责的组件归入同一模块目录。
 
-通用宿主、应用和默认组合入口分别位于 `packages/host/src/`、`packages/app-harness/`/`packages/app-claude-agent/`/`packages/app-personal-agent/` 与 `packages/distribution/src/entrypoints/`；当前目录和依赖约定见 [Anybox 宿主与 Anybox Harness 应用边界](./harness-module-boundary.md)。宿主只管理应用的下载、安装、使版本生效、打开运行、关闭、卸载及界面承载；应用自己负责业务初始化、取消、清理与数据迁移。完整目标状态图和当前运行状态的区别见[宿主目标生命周期](products-v1.md#目标生命周期)，源码对照与实施顺序见[应用包设计](application-packages-design.md)。
+通用宿主、应用和默认组合入口分别位于 `packages/host/src/`、`packages/app-harness/`/`packages/app-personal-agent/` 与 `packages/distribution/src/entrypoints/`；当前目录和依赖约定见 [Anybox 宿主与 Anybox Harness 应用边界](./harness-module-boundary.md)。宿主只管理应用的下载、安装、使版本生效、打开运行、关闭、卸载及界面承载；应用自己负责业务初始化、取消、清理与数据迁移。完整目标状态图和当前运行状态的区别见[宿主目标生命周期](products-v1.md#目标生命周期)，源码对照与实施顺序见[应用包设计](application-packages-design.md)。
 
 - [Anybox 产品设计草案](./anybox-product-design.md)：产品定位、跨领域应用、用户创作流程、首期范围与待决定事项；区分已明确方向、建议方案和当前实现。
 - [通用应用宿主与目标生命周期](products-v1.md)：包与运行两层状态图、宿主只管生命周期的职责边界、应用通用接入和界面承载；标明当前启停状态与目标的区别。
@@ -23,7 +23,6 @@ Anybox 是 NyaCore 应用的宿主产品，Anybox Harness 是其中的 Agent 产
 | 模块 | 文档入口 | 主要问题 |
 | --- | --- | --- |
 | 应用生命周期 | [products](./modules/products/README.md) | 当前目录与启停组件如何对应实际资源，以及完整生命周期目标与实现缺口 |
-| Claude Agent | [claude-agent](./modules/claude-agent/README.md) | 如何用用户自己的 Claude 环境执行、审批、取消并等待进程退出 |
 | Personal Agent | [personal-agent](./modules/personal-agent/README.md) | Agent 目录与各自的 Prompt、唯一 Session 与历史子链、原生 Run 与 Computer |
 | Models | [models](./modules/models/README.md) | 定义、连接、配置、凭据、目录与原生协议如何协作 |
 | 执行 | [execution](./modules/execution/README.md) | Run 如何准入、选择协议 Loop、执行操作并等待资源退出 |
@@ -46,11 +45,7 @@ Anybox 是 NyaCore 应用的宿主产品，Anybox Harness 是其中的 Agent 产
 | [应用业务服务独立运行（D0a.1）](application-standalone-services.md) | 单应用独立服务及 Anybox 集成共用业务装配；应用 HTTP/认证归属、兼容数据与命令、隔离安装和实际退出验收 |
 | [Anybox Harness 架构快照（2026-10-15，D2）](./architecture/anybox-harness-architecture-2026-10-15.md) | U0/U1 的进程、资源与拨出传输总览，含可编辑 D2、SVG 和 PNG；尚未反映 D0a/D0a.1 拆包及独立业务服务，当前装配以组件手册为准 |
 | [架构评估与调整建议（2026-10-15）](./harness-architecture-review-2026-10-15.md) | 对当前 harness server 结构的静态评估：应保持的设计、七项结构性代价、按优先级排列并附验收条件的调整建议、实施顺序与待决定事项；评估稿，未采纳为计划 |
-| [Claude Agent 设计](claude-agent-design.md) | 第二个正式应用：共享一个 Claude 环境、流式输入模式与取消、HTTP/SSE 契约、应用私有连接管理与打包要求 |
-| [开发工作台应用实施计划](coding-workbench-plan.md) | 参照 T3 Code，逐步替代 Claude Agent；已开始 P0：[原生探针与实际证据](coding-workbench-p0.md)、[旧能力与迁入对照](coding-workbench-capability-audit.md)。P0 尚未通过，正式应用未接入 |
-| [Claude Agent 界面审计与改进](claude-agent-ui-audit.md) | 任务流程审计、成熟桌面端参考、0.1.3 交互改进、桌面与窄窗口截图及验证边界 |
-| [Claude Agent SDK API 接入审计（2026-10-18）](claude-agent-sdk-api-audit-2026-10-18.md) | SDK 0.3.301 的完整 Query/函数/选项清单、当前接入范围、可增加的产品能力与生命周期限制 |
-| [Claude Agent 应用 SDK 架构（2026-10-18）](./architecture/claude-agent-architecture-2026-10-18.md) | 直接消费 Claude Agent SDK 的应用：四个业务组件、SDK 调用、Claude 执行与历史读取子进程、数据归属，含 D2、SVG 和 PNG |
+| [开发工作台应用实施计划](coding-workbench-plan.md) | 参照 T3 Code 的 Claude + Codex 开发工作台，接续已退役的 Claude Agent；已开始 P0：[原生探针与实际证据](coding-workbench-p0.md)、[旧能力与迁入对照](coding-workbench-capability-audit.md)。P0 尚未通过，正式应用未接入 |
 | [通用应用宿主](products-v1.md) | 下载、安装、生效、打开运行、关闭、卸载的目标状态图；通用生命周期契约、当前启停与界面状态 |
 | [应用开发者接入](application-development.md) | 声明目录、装配运行时、HTTP/Web 入口与退出语义；应用自有业务资源的初始化、取消和实际清理 |
 | [最小测试应用 Anybox Test](host-test-application.md) | 可直接安装的纯界面目录，用于验证宿主安装、切换、草稿保护、任务取消及清理 |
@@ -98,7 +93,3 @@ Anybox 是 NyaCore 应用的宿主产品，Anybox Harness 是其中的 Agent 产
 每次独立变更同时维护 [Agent Note](../.agents/notes/README.md)，包括纯文档或小型调整；只读调查没有仓库变动时无需建档。记录保存决策理由和验证事实，已替代方向保留替代关系或归档；下述历史快照清理不删除这类方向记录。现有阶段记录和设计内决策表继续维护，新增记录以链接引用，不重复抄写。
 
 变更服务、依赖、持久格式或退出语义时，同步更新对应组件文档及跨组件设计；删除实现时检查文档链接，删除已停用路径的说明，保留明确标注的迁移和只读兼容记录。已被现行文档替代的历史快照、一次性验收稿和专属图片、视频、原型一并清理，实施进度和未决方案仍保留；需要追溯时查阅 Git 历史。修改完成运行根 `npm run check`，文档中的源码、测试和相邻文档使用可跟随的相对链接。
-
-- [Claude Agent 0.1.5：权限、审批范围与能力入口](claude-agent-permissions-and-capabilities.md)
-
-- [Claude Agent 0.1.6：会话级始终允许修复](claude-agent-session-permissions.md)

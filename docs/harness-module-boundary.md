@@ -6,7 +6,7 @@
 
 D0a.1 先实现[应用业务服务独立运行](application-standalone-services.md)。应用自己的 HTTP、认证与服务入口不导入 host 或 distribution；Anybox 注册适配在已有根上复用相同业务装配，另加活动保护和统一启停。没有公共 HTTP/认证抽取，也不因独立运行改变原默认命令、进程划分、数据文件或迁移。
 
-Anybox 是宿主产品，Anybox Harness 与 Claude Agent 分别是独立应用包；SQL 与目录窗口为基础包，执行设备连接、凭据、配对和转发由各应用独立实现。`host` 仅依赖 `application-api`、自身控制记录使用的 SQL 提供方和 Nya，不依赖应用、连接、目录、Models 或业务 Vault。`distribution` 在核心之外保留当前静态默认组合、桌面/CLI 角色入口与兼容启动器；默认客户端只额外登记目录能力的惰性提供方，按兼容消费者启停，最后消费者实际退出后才释放；连接组件随所属应用启停。业务名称、稳定 ID 和数据归属见[命名规范](naming.md)。
+Anybox 是宿主产品，Anybox Harness 与 Personal Agent 分别是独立应用包；SQL 与目录窗口为基础包，执行设备连接、凭据、配对和转发由各应用独立实现。`host` 仅依赖 `application-api`、自身控制记录使用的 SQL 提供方和 Nya，不依赖应用、连接、目录、Models 或业务 Vault。`distribution` 在核心之外保留当前静态默认组合、桌面/CLI 角色入口与兼容启动器；默认客户端只额外登记目录能力的惰性提供方，按兼容消费者启停，最后消费者实际退出后才释放；连接组件随所属应用启停。业务名称、稳定 ID 和数据归属见[命名规范](naming.md)。
 
 [Personal Agent](modules/personal-agent/README.md) 的客户端、执行端和 Computer worker 以当前 Anybox Harness 实现为起点。应用包拥有独立源码、构建和角色入口，客户端管理自己的设备连接，执行端管理自己的业务 SQLite、Models、Vault、图片和 worker。默认组合在同一执行宿主登记两个应用，Nya 服务绑定区分各自资源。纯客户端角色继续只装配客户端服务。
 
@@ -30,9 +30,6 @@ packages/
     src/server-access.ts          独立服务访问组件，兼容既有身份/令牌表
     src/core/, http/, client/, web/ Harness 业务、网关与浏览器实现
     web/                          模板、图标与样式
-  app-claude-agent/
-    src/                          注册、配置、索引、SDK、Run、HTTP、客户端与界面
-    web/                          专属样式
   app-personal-agent/
     src/                          客户端、执行端、Computer worker 与应用注册
     web/                          独立工作区模板、图标与样式
@@ -70,7 +67,7 @@ flowchart LR
 
 每个进程一个应用 Nya 根，不增加模块、项目或任务子 Context。执行宿主常驻通用业务存储、访问管理、产品控制、活动准入和 API；打开该设备上的 Anybox Harness 时装配完整 Models、Prompt 与 Agent 执行能力。Models 包含现有目录，Prompt 包含 Agent Prompt 绑定，Agent 依赖两者并装配 Projects、Session、图片/文件、Computer 协调及 worker 客户端、执行闭环。四种工具与执行账本安装在独立 computer worker 的唯一根，按需连接或启动；它不共享 Authority 业务 SQLite。客户端常驻自己的 SQLite、应用控制和 HTTP 外壳；本机目录窗口按兼容消费者装配，最后消费者实际退出后释放。打开各应用时分别安装自己的连接、凭据与代理，不安装执行服务。选择远程 Agent 不启动本地执行。
 
-上述常驻产品控制与活动服务是 Anybox 托管组合的职责。应用独立服务由自己的工厂创建唯一根及必需提供方，不安装宿主产品/活动组件。Harness 安装自己的 `harness-access` / `harness-listener`，Claude Agent 安装自己的 `claude-agent-access` / `claude-agent-listener`，再安装相同业务装配；应用自行完成准入、取消与退出等待。同一旧业务文件只允许一个持有者，切换运行方式先正常关闭原实例。
+上述常驻产品控制与活动服务是 Anybox 托管组合的职责。应用独立服务由自己的工厂创建唯一根及必需提供方，不安装宿主产品/活动组件。Harness 安装自己的 `harness-access` / `harness-listener`，再安装相同业务装配；应用自行完成准入、取消与退出等待。同一旧业务文件只允许一个持有者，切换运行方式先正常关闭原实例。
 
 API 监听器及请求由 `host-application-api` 独占，常驻入口只依赖宿主访问、产品控制及活动准入，业务路由按请求取得已启用能力的当前服务；Models 路由仍是内部函数。客户端监听器和静态页面由 app-client-http 独占；Anybox Harness 内部上传和转发流由按需 client-gateway 独占，连接与凭据由各应用私有组件独占并随所属应用启停，静态映射不是额外组件。依赖清理顺序由 Nya 决定。宿主 `prepareClose()` 同步关闭产品控制、业务、Run 与 HTTP 准入并等待控制和装配队列；`close()` 同时清理整个根与排空 HTTP 已受理写入、保留租约，避免先等待 Run 而延迟取消 Run。`installHarnessServerCore()` 返回的安装句柄 `close()` 只卸载该次安装的 harness server 核心组件，不关闭宿主提供的 Models、业务库、图片组件或整个根。运行期产品停用通过产品控制服务执行，忙碌时拒绝；直接 Run 服务同样检查关闭状态。网络连接 `dispose()` 只中止客户端读取和观察，不发远程取消或关闭命令。应用正常关闭取消并等待所属 Run，独立 idle worker 持续运行；停止 worker 服务才关闭其根。Runtime 进程异常退出后的工具等待接续与系统部署边界见 [Computer 资源设计](computer-resource-design.md)。
 

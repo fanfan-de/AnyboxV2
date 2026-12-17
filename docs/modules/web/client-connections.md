@@ -2,9 +2,9 @@
 
 [宿主与客户端模块](README.md)
 
-`packages/app-harness/src/client/connections.ts` 的 `createConnectionsComponent(options)` 创建 Harness 私有 `client-connections`，提供稳定服务 `client.connections`，inject 同一客户端根的 `local-storage`。组件由 Harness 客户端 runtime 在打开应用时安装，停止时取消并等待自己的网络、配对及凭据操作；不由 distribution 常驻安装，不供 Claude Agent 使用。同目录 `connection-proxy.ts` 是本应用自己的转发实现。默认凭据 namespace 为 `anybox.client.agent`，自定义 namespace 追加 `.agent`；旧 namespace 只用于读取迁入。
+`packages/app-harness/src/client/connections.ts` 的 `createConnectionsComponent(options)` 创建 Harness 私有 `client-connections`，提供稳定服务 `client.connections`，inject 同一客户端根的 `local-storage`。组件由 Harness 客户端 runtime 在打开应用时安装，停止时取消并等待自己的网络、配对及凭据操作；不由 distribution 常驻安装，不供其他应用使用。同目录 `connection-proxy.ts` 是本应用自己的转发实现。默认凭据 namespace 为 `anybox.client.agent`，自定义 namespace 追加 `.agent`；旧 namespace 只用于读取迁入。
 
-连接、管理 API 与界面均由 Anybox Harness 自己提供；应用停止释放组件资源，但保留本应用已保存连接与凭据。Claude Agent 的连接、凭据和管理界面独立。通用外壳不管理本地/远程目标。从工作区侧栏底部的设置按钮进入“会话设置”可切换执行设备，进入“管理连接”可添加、编辑或移除连接。连接和归档分类跨设备展示，弹窗在这两个分类隐藏当前执行设备提示。所选设备固定新增项目及模型、Prompt 设置的归属，已有会话保持所属设备，归档列表不受所选设备筛选限制。连接管理展示每台设备的 Agent 状态，并提供“启动 Agent”“停止 Agent”操作；这些控制通过网关调用目标宿主，连接组件仍只拥有连接和凭据。用户关闭设置或按 Esc 时清空未保存的访问令牌与已发行令牌的临时展示；临时停用应用保留已有草稿。关闭仅释放句柄，已保存连接和凭据保留。
+连接、管理 API 与界面均由 Anybox Harness 自己提供；应用停止释放组件资源，但保留本应用已保存连接与凭据。Personal Agent 的连接、凭据和管理界面独立。通用外壳不管理本地/远程目标。从工作区侧栏底部的设置按钮进入“会话设置”可切换执行设备，进入“管理连接”可添加、编辑或移除连接。连接和归档分类跨设备展示，弹窗在这两个分类隐藏当前执行设备提示。所选设备固定新增项目及模型、Prompt 设置的归属，已有会话保持所属设备，归档列表不受所选设备筛选限制。连接管理展示每台设备的 Agent 状态，并提供“启动 Agent”“停止 Agent”操作；这些控制通过网关调用目标宿主，连接组件仍只拥有连接和凭据。用户关闭设置或按 Esc 时清空未保存的访问令牌与已发行令牌的临时展示；临时停用应用保留已有草稿。关闭仅释放句柄，已保存连接和凭据保留。
 
 本机 Computer 工具服务和附着在“执行环境”中管理。 [Client Computer 组件](client-computer.md)
 
@@ -12,7 +12,7 @@
 
 附着面板关闭时同步清除附着码与自身 DOM，再等待已提交写入退出；连接界面保留这些关闭任务，整页清理也等待它们。重复清理不会清空同一容器中新建的面板，关闭后返回的旧请求不显示秘密。应用临时停用仍保留普通连接草稿，但丢弃附着码输入。`tests/units-client.test.mjs` 覆盖消费附着码、生成附着码两种面板在旧 POST 迟到时的替换与等待边界。
 
-Anybox Harness 的系统目录窗口同时要求所选执行环境为本机、连接确认为本机且执行端声明 `projects.local-directories`；浏览器与 Harness 网关均核对这一能力。本机与多个远端 Computer 同时存在，项目对话框中的远端环境只提供手工绝对路径登记。本机环境缺少系统窗口能力时使用目录浏览或手工路径；缺少环境列表的旧执行端须升级。Claude Agent 的独立目录窗口仍按自身执行设备身份校验，不使用 Harness 的 Computer 绑定策略。
+Anybox Harness 的系统目录窗口同时要求所选执行环境为本机、连接确认为本机且执行端声明 `projects.local-directories`；浏览器与 Harness 网关均核对这一能力。本机与多个远端 Computer 同时存在，项目对话框中的远端环境只提供手工绝对路径登记。本机环境缺少系统窗口能力时使用目录浏览或手工路径；缺少环境列表的旧执行端须升级。
 
 侧栏项目与会话树仅包含所选 instanceId 的项目，并直接接在仅保留添加项目按钮的顶部操作栏下方，不显示应用名称文字或设备名称标题。项目折叠状态按完整项目 ID 保存在当前标签页的边栏偏好中，刷新网页、设备切换和工作区恢复时保留；恢复选中项目不自动展开，项目行直接从项目名称开始，不显示装饰性文件夹图标或独立折叠箭头；点击项目行选中该项目并切换其会话展开状态，新建会话则展开对应项目。项目行右侧按钮在该项目中新建会话，空工作区“新建会话”使用该设备的侧栏选中项目；原选择属于另一设备时重新选择当前设备的项目，无项目或所选项目不可用时禁用，不沿用隐藏设备的项目。所选设备离线或未启动时，不展示其他设备项目；所属设备的不可用占位项目可以保留，已有跨设备会话面板仍保留。工作区继续保存全量项目资源，供已打开面板的标题、模型与附件归属及跨设备全局归档查询使用，侧栏筛选不改变既有 Session 的设备。
 

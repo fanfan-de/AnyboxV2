@@ -12,8 +12,8 @@
 | --- | --- |
 | [ApplicationWebContext](../packages/application-api/src/web.ts) 保留原有字段，新增可选 locale 快照/订阅 | 应用只接收呈现偏好，不暴露宿主业务或翻译实例 |
 | [宿主 HTML](../packages/host/web/index.html) 初始中文；[宿主界面](../packages/host/src/web/client.ts) 按已保存/系统偏好更新 lang、文本、属性和缓存 | 启动应用前已有有效建议，后续切换只改变呈现 |
-| [Harness 入口](../packages/app-harness/src/web/harness-app.ts) 重建时先 dispose；[Claude 入口](../packages/app-claude-agent/src/web/app.ts) 检查草稿并清理观察 | 即时切语言须原位刷新呈现，保留应用挂载和业务状态 |
-| [公共请求](../packages/application-api/src/web.ts)、[Harness 错误展示](../packages/app-harness/src/web/client-errors.ts)、[Claude 错误展示](../packages/app-claude-agent/src/web/state.ts) 已使用稳定错误码 | 保留错误码，在消费者界面映射本地化说明 |
+| [Harness 入口](../packages/app-harness/src/web/harness-app.ts) 重建时先 dispose；[Claude 入口](https://github.com/fanfan-de/AnyboxV2/blob/5e3abcd7c980d8ed1d099e071c75a967e8120d16/packages/app-claude-agent/src/web/app.ts) 检查草稿并清理观察 | 即时切语言须原位刷新呈现，保留应用挂载和业务状态 |
+| [公共请求](../packages/application-api/src/web.ts)、[Harness 错误展示](../packages/app-harness/src/web/client-errors.ts)、[Claude 错误展示](https://github.com/fanfan-de/AnyboxV2/blob/5e3abcd7c980d8ed1d099e071c75a967e8120d16/packages/app-claude-agent/src/web/state.ts) 已使用稳定错误码 | 保留错误码，在消费者界面映射本地化说明 |
 | [宿主原生入口](../packages/host/src/desktop/main.ts) 与[旧默认发行原生入口](../packages/distribution/src/entrypoints/desktop-main.ts) 都有菜单、退出或错误弹窗 | 桌面需有主进程可读的偏好，且覆盖两条实际入口 |
 | [浏览器资源检查](../scripts/verify-web-assets.mjs) 与[安装资源检查](../packages/host/src/package-management/preparation-static.ts) 要求可证明的静态闭包 | 翻译模块及依赖必须进入各自资源索引与完整产物 |
 
@@ -150,7 +150,7 @@ interface ApplicationLocaleContext {
 
 静态模板可标记固定的文本/属性绑定，动态界面用显式刷新函数；绑定只更新自有文本和属性，不覆盖输入值或重建整棵工作区。语言端口应在异步初始化前订阅并读取，`dispose` 注销监听、清理绑定和自有定时器；已排队回调须检查当前代及取消信号。
 
-缓存必须纳入 locale/revision，例如[宿主列表缓存](../packages/host/src/web/client.ts)、[Claude transcript frame](../packages/app-claude-agent/src/web/view.ts)。只刷新产品标签，不因 locale 更新重算或改写模型原文。模块顶层的已翻译常量改为 key 映射或调用期计算。内存中的产品提示保留 key/安全参数，确保切换后可以重绘；用户内容仍保留原文。
+缓存必须纳入 locale/revision，例如[宿主列表缓存](../packages/host/src/web/client.ts)、[Claude transcript frame](https://github.com/fanfan-de/AnyboxV2/blob/5e3abcd7c980d8ed1d099e071c75a967e8120d16/packages/app-claude-agent/src/web/view.ts)。只刷新产品标签，不因 locale 更新重算或改写模型原文。模块顶层的已翻译常量改为 key 映射或调用期计算。内存中的产品提示保留 key/安全参数，确保切换后可以重绘；用户内容仍保留原文。
 
 语言切换原则上不新增退出或取消流程。若尚未迁移的页面无法安全原位更新，该页面明确保留原语言；不得通过默认丢弃草稿或忽略 canClose 来完成语言切换。验收应观察网络和生命周期，证明切换未额外启动/关闭应用或重发 mutation。
 
@@ -158,7 +158,7 @@ interface ApplicationLocaleContext {
 
 试点先迁入主流程实际使用的 `messageFor` 等错误映射，其余包管理和详细设置错误随对应功能批次接入，保持 HTTP `{error:{code}}` 不变。无需给普通业务 API 加 `Accept-Language`，也不需让后台根持有客户端语言。未知错误显示本地化的通用说明和已有安全诊断码；翻译参数不得加入 token、认证头、原生 continuation 或其他秘密。
 
-Claude Agent 当前既有产品自造 notice，也有 SDK/工具原始 `message`，且[Store](../packages/app-claude-agent/src/core/store/component.ts) 会保存错误 JSON。后续按来源将新产品投影表达为稳定 code 与白名单参数，旧 `{code,message}` 记录保持兼容读取；不能仅凭 code 命中就丢弃有用的原始诊断。SDK/工具原文保留为明确的原始详情，不批量翻译历史或升级旧数据库内容。新增持久字段与事件格式另行设计版本及旧样本测试。
+Claude Agent 当前既有产品自造 notice，也有 SDK/工具原始 `message`，且[Store](https://github.com/fanfan-de/AnyboxV2/blob/5e3abcd7c980d8ed1d099e071c75a967e8120d16/packages/app-claude-agent/src/core/store/component.ts) 会保存错误 JSON。后续按来源将新产品投影表达为稳定 code 与白名单参数，旧 `{code,message}` 记录保持兼容读取；不能仅凭 code 命中就丢弃有用的原始诊断。SDK/工具原文保留为明确的原始详情，不批量翻译历史或升级旧数据库内容。新增持久字段与事件格式另行设计版本及旧样本测试。
 
 [ProductDefinition](../packages/application-api/src/index.ts) 和[安装清单](../packages/host/src/package-management/archive-types.ts) 目前只有单一名称等元数据；[清单校验](../packages/host/src/package-management/archive.ts) 严格限制字段。首期保持品牌名，应用提供的说明按原文兼容展示，列为元数据翻译缺口，不宣称整个应用目录已双语。未来需要多语应用介绍时，单独设计有界、可静态验证的元数据及包格式兼容；不为读取介绍执行浏览器入口或启动应用，也不直接给现行 manifest 增加 `locales` 字段。
 
@@ -166,7 +166,7 @@ CLI 后续只迁移帮助、交互提示和明确的人类显示模式。若新�
 
 ## 8. 构建、发布与治理门禁
 
-试点由宿主和 Claude Agent 各自静态包含中英文资源，将 i18next 及局部接入代码打入自有浏览器资源，不要求宿主提供新的运行时 import map，也不预先新增 workspace 共享包。已有[Claude vendor 构建](../packages/app-claude-agent/scripts/build-web-vendors.mjs)可参考。验证最小宿主和独立应用的资源及生产依赖闭包，不借源码 workspace 隐式解析。若试点后确需新包，再同步[构建顺序](../scripts/build-workspaces.mjs)、产物依赖和许可证，不把该工作提前成试点门槛。
+试点由宿主和 Claude Agent 各自静态包含中英文资源，将 i18next 及局部接入代码打入自有浏览器资源，不要求宿主提供新的运行时 import map，也不预先新增 workspace 共享包。已有[Claude vendor 构建](https://github.com/fanfan-de/AnyboxV2/blob/5e3abcd7c980d8ed1d099e071c75a967e8120d16/packages/app-claude-agent/scripts/build-web-vendors.mjs)可参考。验证最小宿主和独立应用的资源及生产依赖闭包，不借源码 workspace 隐式解析。若试点后确需新包，再同步[构建顺序](../scripts/build-workspaces.mjs)、产物依赖和许可证，不把该工作提前成试点门槛。
 
 所有产出进入 owner 的 assets 表、资源索引、payload、摘要闭包与许可证清单；新应用版本按已有包规则发布和生效。保持本地目录为应用包本体，ZIP 仍仅为可选分发形式。翻译文件不能从 CDN、可变源码目录或安装外路径读取。首期不用 `import(\`./locales/${locale}.js\`)`；以后按语言拆分时先设计显式字面量模块表并纳入资源图校验，不放宽现行校验器。
 

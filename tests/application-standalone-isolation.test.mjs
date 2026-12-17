@@ -29,7 +29,8 @@ async function stream(response) {
   }, close: () => reader.cancel().catch(() => {}) }
 }
 
-for (const [application, packageName, binary] of [['agent', '@anybox/app-harness', 'anybox-harness-server'], ['claude-agent', '@anybox/app-claude-agent', 'anybox-claude-agent']]) {
+{
+  const application = 'agent', packageName = '@anybox/app-harness', binary = 'anybox-harness-server'
   test(`${packageName} serves authenticated business requests and SSE and exits from only its physical dependency closure`, { timeout: 45_000 }, async t => {
     const directory = await mkdtemp(join(tmpdir(), `anybox-isolated-${application}-`))
     let child, events
@@ -44,7 +45,7 @@ for (const [application, packageName, binary] of [['agent', '@anybox/app-harness
     const manifest = JSON.parse(await readFile(join(directory, 'node_modules', packageName, 'package.json'), 'utf8'))
     assert.ok(manifest.bin[binary])
     const binaryPath = join(directory, 'node_modules', packageName, manifest.bin[binary])
-    const environment = { ...process.env, NODE_PATH: '', NODE_OPTIONS: '', STANDALONE_APPLICATION: application }
+    const environment = { ...process.env, NODE_PATH: '', NODE_OPTIONS: '' }
     const help = await execFile(process.execPath, [binaryPath, '--help'], { cwd: directory, env: environment })
     assert.match(help.stdout, /serve/)
     // The installed entry performs authentication bootstrap without the host or other application.
@@ -70,15 +71,11 @@ for (const [application, packageName, binary] of [['agent', '@anybox/app-harness
     assert.equal((await (await request('/api/v1/instance')).json()).instanceId, ready.instanceId)
     assert.equal((await fetch(ready.url + apiBase + '/missing', { headers: { Authorization: headers.Authorization } })).status, 409)
     assert.equal((await request('/api/v1/products')).status, 404)
-    let session
-    if (application === 'agent') {
-      const project = await api('/projects', { path: ready.projectPath })
-      session = await api('/sessions', { projectId: project.id, agentId: 'assistant' })
-    } else session = await api('/threads', { projectPath: ready.projectPath, title: 'Isolated thread' })
-    events = await stream(await request(`${apiBase}/${application === 'agent' ? 'changes?sessionId=' : 'events?threadId='}${session.id}`))
+    const project = await api('/projects', { path: ready.projectPath })
+    const session = await api('/sessions', { projectId: project.id, agentId: 'assistant' })
+    events = await stream(await request(`${apiBase}/changes?sessionId=${session.id}`))
     assert.equal((await events.next()).event, 'ready')
-    const start = (input, key) => api(`/${application === 'agent' ? 'sessions' : 'threads'}/${session.id}/runs`, application === 'agent'
-      ? { parentNodeId: null, input, idempotencyKey: key } : { prompt: input, idempotencyKey: key })
+    const start = (input, key) => api(`/sessions/${session.id}/runs`, { parentNodeId: null, input, idempotencyKey: key })
     const completed = await start('Hello', 'first')
     const frame = await events.next(); assert.equal(frame.event, 'run-changed'); assert.equal(frame.data.runId, completed.id)
     assert.equal((await api(`/runs/${completed.id}/wait?timeoutMs=5000`)).run.status, 'completed')

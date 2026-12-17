@@ -4,7 +4,7 @@
 
 `packages/host/src/component.ts` 的 `createApplicationApiComponent(root,catalog,port,{authenticated,host})` 创建 `host-application-api`，提供 `host.http: ApplicationHttpServer`（url、幂等 close）。注入 app.products、app.activity，以及认证模式的 host.access。它不导入 Anybox Harness/Models 类型，应用失败或缺依赖时仍提供目录和控制。
 
-此监听器服务于 Anybox 的管理与承载。应用自己的独立入口不导入这套实现：Harness 的 [独立监听组件](harness-listener.md) 与 Claude Agent 包内监听分别由应用持有，复用各自业务适配器。D0a.1 不提取公共 HTTP 或认证模块，见[独立业务服务](../../application-standalone-services.md)。
+此监听器服务于 Anybox 的管理与承载。应用自己的独立入口不导入这套实现：Harness 的 [独立监听组件](harness-listener.md) 由应用持有，复用自己的业务适配器。D0a.1 不提取公共 HTTP 或认证模块，见[独立业务服务](../../application-standalone-services.md)。
 
 内部 `startApplicationHttpServer` 是客户端和执行端共用的监听器实现。执行端使用 `/api/v1`；客户端 Shell 使用 `/api/client/v1`。组件持有监听 socket、请求集合、监听器生命周期信号及撤销订阅。注册目录拥有精确静态地址与业务前缀；静态文件只从映射读取，不遍历任意路径。
 

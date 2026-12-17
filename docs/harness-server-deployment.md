@@ -8,7 +8,7 @@ D1.2 的最小宿主与完整 `.anybox-app` 构建、离线验证命令见[产�
 
 ## 只运行一个应用的业务服务
 
-[D0a.1](application-standalone-services.md)为两个应用提供自己的服务入口：Harness 的 `anybox-harness-server` 与 Claude Agent 的 `anybox-claude-agent`，均支持 `serve`、`init`、`recover-access`、`new-identity`。只安装目标应用及其声明依赖即可运行，无需 host、distribution 或另一应用；各自负责 HTTP、设备认证、流式和信号关闭。CLI 默认回环端口分别为 3001、3002，配置与工厂见 [Harness README](../packages/app-harness/README.md) 和 [Claude Agent README](../packages/app-claude-agent/README.md)。
+[D0a.1](application-standalone-services.md)为 Anybox Harness 提供自己的服务入口 `anybox-harness-server`，支持 `serve`、`init`、`recover-access`、`new-identity`。只安装该应用及其声明依赖即可运行，无需 host、distribution 或另一应用；它自己负责 HTTP、设备认证、流式和信号关闭。CLI 默认回环端口为 3001，配置与工厂见 [Harness README](../packages/app-harness/README.md)。
 
 原 `anybox harness-server` / `npm run harness:server` 保留两个正式应用的 Anybox 默认组合，桌面和客户端入口不变。应用独立运行沿用 `ANYBOX_HARNESS_DATABASE` 与默认 `./data/harness.sqlite`、原实例身份、令牌和迁移；先停止原持有者再切换入口。同一文件不能由托管或两个独立服务并发打开，单独更换端口不足以并行运行。独立服务不提供宿主应用管理页面或独立客户端界面，下文默认命令仍描述原兼容组合。
 
@@ -37,7 +37,7 @@ node packages/distribution/dist/entrypoints/anybox-main.js computer-worker /abso
 
 这些命令使用当前 Node 运行时；Anybox Harness 0.1.2 已接入 Windows 原生 Computer，命令和可选工具运行时见[原生平台支持](native-platform-support.md)。Computer 独立附着管理 CLI 已补齐，见 [独立管理](computer-worker-management.md)；系统服务安装器仍待实现。
 
-新安装显示代码注册的应用目录，正式目录提供 Anybox Harness 与 Claude Agent。点击 Anybox Harness 后直接进入项目与会话工作区，在侧栏「管理连接」中配对本地或远程设备，并启动对应 Agent；侧栏「执行设备」选择新增项目的归属及模型、Prompt 设置的管理范围，已有会话保持所属设备。已有 run-state 的安装在首次迁移时保留 Agent 运行目标。模型与 Prompt 管理统一从工作区「设置」进入，按所选设备管理，不提供独立功能页面或应用。选择设备不启动其执行组件，选择远程设备不启动本机执行服务。
+新安装显示代码注册的应用目录，正式目录提供 Anybox Harness 与 Personal Agent。点击 Anybox Harness 后直接进入项目与会话工作区，在侧栏「管理连接」中配对本地或远程设备，并启动对应 Agent；侧栏「执行设备」选择新增项目的归属及模型、Prompt 设置的管理范围，已有会话保持所属设备。已有 run-state 的安装在首次迁移时保留 Agent 运行目标。模型与 Prompt 管理统一从工作区「设置」进入，按所选设备管理，不提供独立功能页面或应用。选择设备不启动其执行组件，选择远程设备不启动本机执行服务。
 
 添加项目时固定所选设备的身份和连接版本。组合启动器确认的本机实例且客户端平台支持时，直接打开系统目录窗口，确认后立即向固定目标登记，取消不登记，也不打开应用内对话框。远程设备、本机身份未确认或原生能力检查未确认可用时打开应用内目录选择器，首次定位**目标 harness server 运行账户的主目录**，可浏览、筛选或输入绝对路径跳转；原生窗口启动或登记失败通过通知显示，不自动回退或换设备登记。`ANYBOX_PROJECTS='["/srv/my-project"]'` 在 Agent 能力每次成功装配时幂等登记项目，包括首次在运行中启用。真实目录浏览要求客户端、网关与目标 harness server 升级；旧 API v1 harness server 缺少 projects.browse 时显示升级说明及应用内手动路径入口。没有数据库迁移，已有项目 ID、会话和资源保持不变。协议与资源边界见[项目目录选择](project-directory-picker.md)。
 
@@ -125,7 +125,7 @@ worker 目录固定给一个 Authority，不与其他业务库或设备实例共
 
 独立 worker 自己的 unit 仍用 `KillMode=control-group` 管理其进程组；应用正常关闭会取消并排空所属 Run，停止 worker unit 或共同 cgroup 还会终止执行服务，这些都与 Runtime 进程异常退出不同。worker 永久丢失后 starting/running 操作只能 outcome-unknown，保留已知事实并拒绝重放，不能把这个场景宣传为接续成功。worker 异常退出后由下一次本地调用重新启动（例如旧服务端附着 API 或新的本机 Run；新版独立管理需明确点击启动），没有本地调用就不会重启：只作为远端 harness server 单元使用的设备（U1 的 Mac 等）必须由 systemd、launchd 等外部监督 worker，否则 worker 崩溃后该单元一直离线，远端 Run 保持 running 直到单元回来或被取消。升级或重启远端 harness server 时，远端单元的拨出循环在产品 `applying` 期间收到 `product-unavailable` 而 offline，并按最长 15 秒的退避自动重连，不需要重新附着；绑定该单元的项目在此期间不可用，新 Run 准入被拒绝。当前故障注入实测的是 Runtime PID 的 SIGKILL 与存活 worker 身份；systemd 服务和真实 macOS 部署需按实际运维环境另行验收。
 
-独立 worker 已使用 Anybox Harness 包内的原生进程适配，支持 Windows 的 Job Object 与 Unix 进程组；Windows 通用命令默认 PowerShell 7，固定 Bash 契约使用原生 Git Bash，文件工具安装在同一 worker 根。此能力不依赖 Claude Agent。Windows 需要匹配的 helper 和 shell；普通 Node 默认本机运行时，Electron 需独立 Node 或已有 launch 适配。当前宿主包管理 prepare 与独立角色在 Windows 的限制仍保留，不能把原生 worker 支持扩大为宿主安装、系统服务或成品发行验收。具体配置与历史/本轮记录见[原生平台支持](native-platform-support.md)。
+独立 worker 已使用 Anybox Harness 包内的原生进程适配，支持 Windows 的 Job Object 与 Unix 进程组；Windows 通用命令默认 PowerShell 7，固定 Bash 契约使用原生 Git Bash，文件工具安装在同一 worker 根。此能力不依赖其他应用。Windows 需要匹配的 helper 和 shell；普通 Node 默认本机运行时，Electron 需独立 Node 或已有 launch 适配。当前宿主包管理 prepare 与独立角色在 Windows 的限制仍保留，不能把原生 worker 支持扩大为宿主安装、系统服务或成品发行验收。具体配置与历史/本轮记录见[原生平台支持](native-platform-support.md)。
 
 ## 令牌管理与恢复
 

@@ -2,7 +2,7 @@
 
 [文档首页](README.md) · [Computer 模块](modules/computers/README.md) · [工具模块](modules/tools/README.md) · [部署](harness-server-deployment.md)
 
-2026-10-19 将 `feat/composable-units-u0` 的 `a2150b2` 中 Windows Computer 实现迁入当前 workspace 结构。该接入当时属于 `@anybox/app-harness` 0.1.2；当前独立工具包归属见下文。Claude Agent 的 SDK 适配独立维护，不使用此 Computer 后端；后续全仓 Windows 兼容修复见其[SDK 手册](modules/claude-agent/sdk.md#windows-兼容验证2026-10-19)。
+2026-10-19 将 `feat/composable-units-u0` 的 `a2150b2` 中 Windows Computer 实现迁入当前 workspace 结构。该接入当时属于 `@anybox/app-harness` 0.1.2；当前独立工具包归属见下文。当时 Claude Agent 的 SDK 适配独立维护，不使用此 Computer 后端（该应用已于 2026-12-16 退役，其 Windows 兼容记录见[历史 SDK 手册](https://github.com/fanfan-de/AnyboxV2/blob/5e3abcd7c980d8ed1d099e071c75a967e8120d16/docs/modules/claude-agent/sdk.md#windows-兼容验证2026-10-19)）。
 
 ## 归属与运行边界
 

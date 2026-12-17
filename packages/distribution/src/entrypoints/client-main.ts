@@ -7,8 +7,6 @@ import { readApplicationTrustPolicy } from '@anybox/host/package-management/poli
 import type { ApplicationTrustPolicy } from '@anybox/host/package-management/policy'
 import type { DirectoryPickerOptions } from '@anybox/directory-picker'
 import { harnessClientApplication } from '@anybox/app-harness/client/registration'
-import { claudeAgentClientApplication } from '@anybox/app-claude-agent/client/registration'
-import type { ClaudeAgentClientOptions } from '@anybox/app-claude-agent/client/registration'
 import { personalAgentClientApplication } from '@anybox/app-personal-agent'
 import type { PersonalAgentClientRuntimeOptions } from '@anybox/app-personal-agent'
 import { parsePersonalAgentServerConfig } from '@anybox/app-personal-agent/server-config'
@@ -27,7 +25,6 @@ export interface DefaultClientHostOptions extends HarnessClientRuntimeOptions {
   readonly transportSecret?: string
   readonly packageDirectory?: string
   readonly packageTrustPolicy?: ApplicationTrustPolicy
-  readonly claudeAgent?: ClaudeAgentClientOptions
   readonly personalAgent?: PersonalAgentClientRuntimeOptions
   readonly personalAgentOnly?: boolean
 }
@@ -43,7 +40,6 @@ export async function createClientHost(options: DefaultClientHostOptions) {
       supported: directoryPickerSupported(options.picker?.platform), create: () => createDirectoryPickerComponent(options.picker) }],
     applications: options.applications ?? (options.personalAgentOnly ? [personalAgentClientApplication(personalAgent)] : [
       harnessClientApplication({ localInstanceId: options.localInstanceId, computer: options.computer, namespace: options.namespace, openEntry: options.openEntry, fetch: options.fetch, localPairing: options.localPairing }),
-      claudeAgentClientApplication({ localInstanceId: options.localInstanceId, namespace: options.namespace, openEntry: options.openEntry, fetch: options.fetch, ...options.claudeAgent }),
       personalAgentClientApplication(personalAgent),
     ]) })
 }

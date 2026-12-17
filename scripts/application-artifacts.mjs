@@ -8,8 +8,7 @@ import { dirname, join, resolve, relative, sep } from 'node:path'
 const sharedPackages = Object.freeze(['@nya/core', '@anybox/application-api', '@anybox/storage-sqlite'])
 // The builder consumes the same explicitly declared dependency as the host contract validator.
 const { satisfies } = createRequire(new URL('../packages/host/package.json', import.meta.url))('semver')
-const localPackages = new Set(['@anybox/host', '@anybox/application-api', '@anybox/storage-sqlite', '@anybox/directory-picker', '@anybox/models', '@anybox/api-key-manager', '@anybox/tool-api', '@anybox/execution-environments', '@anybox/mcp-environment', '@anybox/computer-tools', '@anybox/app-harness', '@anybox/app-claude-agent', '@anybox/app-personal-agent', '@nya/core'])
-const excludedClaudeBinary = name => name.startsWith('@anthropic-ai/claude-agent-sdk-')
+const localPackages = new Set(['@anybox/host', '@anybox/application-api', '@anybox/storage-sqlite', '@anybox/directory-picker', '@anybox/models', '@anybox/api-key-manager', '@anybox/tool-api', '@anybox/execution-environments', '@anybox/mcp-environment', '@anybox/computer-tools', '@anybox/app-harness', '@anybox/app-personal-agent', '@nya/core'])
 const safeRelative = value => typeof value === 'string' && value.length > 0 && !value.includes('\\') && !value.startsWith('/') && !value.split('/').some(part => !part || part === '.' || part === '..')
 const jsonBytes = value => Buffer.from(JSON.stringify(value, null, 2) + '\n')
 const sha256 = bytes => createHash('sha256').update(bytes).digest('hex')
@@ -67,7 +66,7 @@ export async function stageProductionClosure(root, output, entryPackages, { targ
   const metadataFor = name => lock.packages?.[`node_modules/${name}`]
   await mkdir(join(output, 'node_modules'), { recursive: true })
   const add = async (name, from, callerDestination = output, { optional = false, range } = {}) => {
-    if (name === 'electron' || name.startsWith('@types/') || excludedClaudeBinary(name)) return undefined
+    if (name === 'electron' || name.startsWith('@types/')) return undefined
     const found = await locatePackage(name, from)
     if (!found) {
       if (optional && metadataFor(name) && !targetMatches(metadataFor(name), target)) return undefined
@@ -142,7 +141,7 @@ export async function stageProductionClosure(root, output, entryPackages, { targ
     await mkdir(dirname(licensePath), { recursive: true }); await cp(entry.source, licensePath)
   }
   await writeFile(join(output, 'licenses', 'package-attributions.json'), jsonBytes({ schemaVersion: 1, packages: packages.map(({ name, version, license }) => ({ name, version, license })) }))
-  await writeFile(join(output, 'licenses', 'NOTICE.txt'), 'Package license texts and metadata are copied from their installed production sources.\nAnybox workspace package metadata currently does not declare an SPDX license. This notice grants no additional redistribution rights.\nClaude Agent uses the user-provided Claude executable; unused SDK platform executable packages are intentionally excluded.\n')
+  await writeFile(join(output, 'licenses', 'NOTICE.txt'), 'Package license texts and metadata are copied from their installed production sources.\nAnybox workspace package metadata currently does not declare an SPDX license. This notice grants no additional redistribution rights.\n')
   return { packages, target }
 }
 export async function stageMinimalHost(root, directory, { target = currentArtifactTarget() } = {}) {
@@ -177,7 +176,7 @@ async function walkFiles(directory, prefix = '') {
 }
 export async function stageApplicationPackage(root, directory, appName, { target = currentArtifactTarget() } = {}) {
   root = resolve(root); const output = await emptyDirectory(directory, root)
-  if (!['app-harness', 'app-claude-agent', 'app-personal-agent'].includes(appName)) throw new Error('Choose app-harness, app-claude-agent or app-personal-agent')
+  if (!['app-harness', 'app-personal-agent'].includes(appName)) throw new Error('Choose app-harness or app-personal-agent')
   if (target.os === 'darwin' && target.arch === 'arm64') {
     const native = join(root, 'packages/directory-picker/dist/native/mac-dialog.node')
     const ready = await lstat(native).then(info => info.isFile(), error => { if (error.code === 'ENOENT') return false; throw error })
@@ -193,7 +192,6 @@ export async function stageApplicationPackage(root, directory, appName, { target
   const packagePrefix = `payload/node_modules/${packageMetadata.name}`
   const [assetsModule, assetExport] = {
     'app-harness': ['@anybox/app-harness/assets', 'harnessAssets'],
-    'app-claude-agent': ['@anybox/app-claude-agent/client/assets', 'claudeAgentAssets'],
     'app-personal-agent': ['@anybox/app-personal-agent/assets', 'personalAgentAssets'],
   }[appName]
   const assets = (await import(assetsModule))[assetExport].map(asset => {
@@ -213,7 +211,7 @@ export async function stageApplicationPackage(root, directory, appName, { target
       hosted: 'Trusted host resolve hook maps these exact bare names and public subpaths to the host canonical packages before imports.',
       standalone: 'Separate application processes resolve the complete private physical dependency closure in payload/node_modules.' },
     conditions: 'Standard JavaScript import/require conditions only; upstream TypeScript source conditions are excluded.',
-    externalUserEnvironment: appName === 'app-claude-agent' ? ['User-installed Claude executable and its authentication/settings'] : [], packages: closure.packages }))
+    externalUserEnvironment: [], packages: closure.packages }))
   if (recipe.entries?.computerWorker && recipe.lifecycleVersion !== 1) throw new Error('An independent worker package must declare lifecycleVersion 1')
   const manifest = { ...recipe, target: { os: target.os, arch: target.arch },
     entries: Object.fromEntries(Object.entries(recipe.entries).map(([role, file]) => [role, `${packagePrefix}/${file}`])),

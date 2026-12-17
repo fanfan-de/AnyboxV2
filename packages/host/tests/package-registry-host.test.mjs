@@ -23,7 +23,7 @@ test('the client composes an empty installation registry separately from static 
   const domains = await host.root.get(packageRegistryStorageServiceKey).read(db => db.all('SELECT domain FROM schema_migrations').map(row => row.domain))
   assert.equal(domains.length, 1); assert.notEqual(domains[0], 'app-products')
   assert.equal((await fetch(host.url)).status, 200)
-  for (const service of ['harness.runs', 'models', 'claude-agent.runs', 'client.connections']) assert.equal(host.root.get(service), undefined)
+  for (const service of ['harness.runs', 'models', 'client.connections']) assert.equal(host.root.get(service), undefined)
   await assert.rejects(createClientHost({ applications: [], path: join(directory, 'other.sqlite'), packageDirectory: join(directory, 'applications') }), { code: 'occupied' })
   const packages = host.packages
   await host.close()

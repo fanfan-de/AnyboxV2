@@ -102,7 +102,7 @@ test('web:local automatically pairs both applications and retains their independ
     process = launch(directory, vault); const url = await process.ready
     assert.equal(process.listeners.length, 2, 'both listeners belong to the local entry')
     assert.ok(process.listeners.every(listener => listener.pid === process.child.pid))
-    for (const app of ['agent', 'claude-agent']) {
+    for (const app of ['agent', 'personal-agent']) {
       await open(url, app)
       const status = await readyLocal(url, app), listing = await request(url, base(app) + '/connections')
       const rows = Array.isArray(listing) ? listing : listing.connections
@@ -118,14 +118,14 @@ test('web:local automatically pairs both applications and retains their independ
     const credentials = [...vault.values.values()]
     assert.notEqual(credentials[0], credentials[1])
     assert.ok([...vault.values.keys()].some(key => key.startsWith('anybox.client.agent:')))
-    assert.ok([...vault.values.keys()].some(key => key.startsWith('anybox.client.claude-agent:')))
+    assert.ok([...vault.values.keys()].some(key => key.startsWith('anybox.client.personal-agent:')))
     for (const token of credentials) assert.equal(process.output().includes(token), false)
     if (pass === 1) {
       const harness = (await request(url, base('agent') + '/connections'))[0]
       await request(url, `${base('agent')}/connections/${harness.id}/delete`, { expectedRevision: harness.revision })
-      const claude = saved.get('claude-agent')
-      assert.equal((await request(url, `${base('claude-agent')}/connections/${claude.id}/check`, {})).instanceId, claude.instanceId)
-      assert.equal(vault.values.size, 1, 'removing Harness leaves Claude Agent credentials intact')
+      const personal = saved.get('personal-agent')
+      assert.equal((await request(url, `${base('personal-agent')}/connections/${personal.id}/check`, {})).instanceId, personal.instanceId)
+      assert.equal(vault.values.size, 1, 'removing Harness leaves Personal Agent credentials intact')
     }
     assert.equal((await process.stop()).code, 0, process.output())
     await assert.rejects(fetch(url))
@@ -147,7 +147,7 @@ test('web:local reports a locked Vault, permits explicit retry and waits for an 
   assert.equal((await request(url, base('agent') + '/local/retry', {})).state, 'ready')
   assert.equal((await request(url, base('agent') + '/connections')).length, 1)
   vault.block = true
-  await open(url, 'claude-agent')
+  await open(url, 'personal-agent')
   await vault.entered.promise
   let stopped = false
   const stopping = process.stop().then(result => { stopped = true; return result })

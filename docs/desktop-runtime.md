@@ -10,7 +10,7 @@ Electron 主进程持有窗口、原生菜单、目录对话框、固定页面�
 
 纯客户端启动、应用打开/恢复、读取本机状态与选择远端连接都不启动 harness server 或 Computer worker，也不打开本机执行数据。主进程对并发本机启动复用同一任务，退出开始后拒绝新启动；已经接受的启动由关闭流程等待、排空。Computer 仍由执行端按实际调用连接或启动，单纯启用 harness server 不主动启动 idle worker。普通启动不加载原生图片 smoke 依赖；只在显式 QA 请求中动态加载。
 
-每个 worker 使用真实可写目录作为 cwd，配置从主进程的私有启动消息提供，不继承 CLI 数据库路径。正式版数据位于 `app.getPath('userData')/data`，开发版位于独立的 `Anybox Development` 用户目录；客户端、业务、Models JSON、旧库导入位置、目录缓存与图片路径彼此独立。正式凭据 namespace 为 `anybox.desktop.client.agent`、`anybox.desktop.client.claude-agent` 和 `anybox.desktop.models`，原 `anybox.desktop.client` 仅作只读迁入来源，开发版增加 `.dev`，测试使用独立 namespace。桌面不读取仓库 `data/` 或旧 `anybox` 凭据。
+每个 worker 使用真实可写目录作为 cwd，配置从主进程的私有启动消息提供，不继承 CLI 数据库路径。正式版数据位于 `app.getPath('userData')/data`，开发版位于独立的 `Anybox Development` 用户目录；客户端、业务、Models JSON、旧库导入位置、目录缓存与图片路径彼此独立。正式凭据 namespace 为 `anybox.desktop.client.agent`、`anybox.desktop.client.personal-agent` 和 `anybox.desktop.models`，原 `anybox.desktop.client` 仅作只读迁入来源，开发版增加 `.dev`，测试使用独立 namespace。桌面不读取仓库 `data/` 或旧 `anybox` 凭据。
 
 ## 共享页面协议
 
@@ -42,7 +42,7 @@ macOS 取消由主进程私有 Node-API/Cocoa 适配器处理：只接收本次�
 
 单实例锁保证同一数据目录仅由一个桌面应用持有。窗口关闭隐藏，Dock 激活或再次启动恢复原窗口；本机与远端任务继续运行。
 
-退出前先检查当前页面的 `beforeunload` 意图；模型设置等存在未保存修改时，原生确认让用户选择保留页面或放弃修改。拒绝退出时窗口和后台资源继续可用，页面代理及 worker 不进入清理。确认放弃修改后，若执行端已启动，则通过 `createDesktopApplicationLifecycle` 尝试 Activity 对当前全部应用的空闲冻结；同一临界区覆盖各应用自行登记的 guard，闲置检查与停止准入之间不能接受新的受保护工作。桌面适配只取得通用 Activity 与应用 ID，不读取 `harness.run-admission`、Run 数量或其他业务服务；Anybox Harness、Claude Agent 与自定义应用同等参与。探测完成立即释放，接受退出才保留冻结。忙碌时确认是否取消本机任务，选择继续运行释放冻结。只有全部退出检查通过后，主进程才停止页面代理准入，已启动的 worker 同步停止宿主控制与 HTTP，等待有限启动/控制工作退出，再关闭客户端与可选执行端。
+退出前先检查当前页面的 `beforeunload` 意图；模型设置等存在未保存修改时，原生确认让用户选择保留页面或放弃修改。拒绝退出时窗口和后台资源继续可用，页面代理及 worker 不进入清理。确认放弃修改后，若执行端已启动，则通过 `createDesktopApplicationLifecycle` 尝试 Activity 对当前全部应用的空闲冻结；同一临界区覆盖各应用自行登记的 guard，闲置检查与停止准入之间不能接受新的受保护工作。桌面适配只取得通用 Activity 与应用 ID，不读取 `harness.run-admission`、Run 数量或其他业务服务；Anybox Harness、Personal Agent 与自定义应用同等参与。探测完成立即释放，接受退出才保留冻结。忙碌时确认是否取消本机任务，选择继续运行释放冻结。只有全部退出检查通过后，主进程才停止页面代理准入，已启动的 worker 同步停止宿主控制与 HTTP，等待有限启动/控制工作退出，再关闭客户端与可选执行端。
 
 后台清理成功后设置最终退出许可，再执行 Electron `app.quit()`；此时才允许忽略窗口的 `will-prevent-unload` 阻止，避免用户已确认放弃修改后，旧页面再次拦截退出而留下已停止后台服务的空壳窗口。普通红色关闭按钮继续只隐藏窗口，不放弃草稿、不清理后台资源。
 

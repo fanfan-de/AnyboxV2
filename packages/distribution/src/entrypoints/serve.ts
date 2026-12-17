@@ -1,6 +1,4 @@
 import { parseHarnessServerConfig } from '@anybox/app-harness/server-config'
-import { parseClaudeAgentConfig } from '@anybox/app-claude-agent/config'
-import { claudeAgentServerApplication } from '@anybox/app-claude-agent/registration'
 import { personalAgentServerApplication } from '@anybox/app-personal-agent/registration'
 import { parsePersonalAgentServerConfig } from '@anybox/app-personal-agent/server-config'
 import { readApplicationTrustPolicy } from '@anybox/host/package-management/policy'
@@ -33,7 +31,7 @@ async function main() {
       computer: { directory: process.env.ANYBOX_COMPUTER_WORKER_DIRECTORY ?? `${config?.harnessDatabasePath ?? './data/harness.sqlite'}.computer-worker` } },
       ...(config ? { execution: { config, options: { name: process.env.ANYBOX_HARNESS_NAME,
         host: process.env.ANYBOX_HARNESS_BIND ?? '127.0.0.1', projects,
-        additionalApplications: [claudeAgentServerApplication(parseClaudeAgentConfig(process.env)), personalAgentServerApplication(personalAgent)] } } } : {}),
+        additionalApplications: [personalAgentServerApplication(personalAgent)] } } } : {}),
     })
     if (stopping) { await host.close(); return }
     if (host.execution) process.stdout.write(`harness server: ${host.execution.url} (${host.execution.instance.instanceId})\n`)

@@ -4,7 +4,7 @@
 
 ## 职责与入口
 
-Directory Picker 位于独立可选包 `@anybox/directory-picker`：distribution 默认客户端组合通过 `createClientHost({ providers })` 声明惰性的 `system.directory-picker@1.0.0` 提供方；Anybox Harness 与 Claude Agent 客户端均将其列为 optional。兼容消费者首次打开才安装，多个应用共享同一实例，最后消费者完成自身退出后卸载并等待窗口实际退出。客户端网关按本代能力选择条件声明 inject，各自决定何时允许打开窗口；缺失时不依赖该服务。它为已确认本机身份且平台支持的“添加项目”/“选择项目”流程提供系统目录窗口。远程设备、本机身份未确认或原生能力检查未确认可用时使用各应用自己的应用内目录选择：Anybox Harness 的浏览由 Projects 负责（见[项目目录选择](../../project-directory-picker.md)），Claude Agent 使用自己的目录浏览接口。它独占对话框进程，返回绝对路径；浏览器在用户确认后调用固定目标登记或选择路径，项目身份及可用性校验归消费方，不是选择器职责。
+Directory Picker 位于独立可选包 `@anybox/directory-picker`：distribution 默认客户端组合通过 `createClientHost({ providers })` 声明惰性的 `system.directory-picker@1.0.0` 提供方；Anybox Harness 与 Personal Agent 客户端均将其列为 optional。兼容消费者首次打开才安装，多个应用共享同一实例，最后消费者完成自身退出后卸载并等待窗口实际退出。客户端网关按本代能力选择条件声明 inject，各自决定何时允许打开窗口；缺失时不依赖该服务。它为已确认本机身份且平台支持的“添加项目”/“选择项目”流程提供系统目录窗口。远程设备、本机身份未确认或原生能力检查未确认可用时使用各应用自己的应用内目录选择：Anybox Harness 的浏览由 Projects 负责（见[项目目录选择](../../project-directory-picker.md)），Personal Agent 使用自己的目录浏览接口。它独占对话框进程，返回绝对路径；浏览器在用户确认后调用固定目标登记或选择路径，项目身份及可用性校验归消费方，不是选择器职责。
 
 | 项目 | 定义 |
 | --- | --- |
@@ -15,7 +15,7 @@ Directory Picker 位于独立可选包 `@anybox/directory-picker`：distribution
 | 平台声明 | `directoryPickerSupported(platform?)`；纯判断，不创建原生资源 |
 | `inject` | 无 |
 | 原生适配函数 | `runMacOSDirectoryDialog(signal)` |
-| 消费方 | [Client Gateway](client-gateway.md)、[Claude Agent Client Gateway](../claude-agent/client-gateway.md) |
+| 消费方 | [Client Gateway](client-gateway.md)、Personal Agent 客户端网关（`packages/app-personal-agent/src/client/gateway.ts`） |
 
 ## 配置与接口
 

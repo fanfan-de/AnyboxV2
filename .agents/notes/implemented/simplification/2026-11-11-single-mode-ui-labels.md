@@ -35,4 +35,4 @@ Status: implemented
 - 前项：[删除会话标题栏的装饰气泡图标](2026-11-11-remove-session-heading-icon.md)。
 - 设计：[Web 客户端设计](../../../../docs/web-client-design.md)、[客户端 Shell](../../../../docs/modules/web/client-shell.md)。
 - 实现：[会话视图](../../../../packages/app-harness/src/web/session-view.ts)、[设置模板](../../../../packages/app-harness/web/template.html)、[文件栏](../../../../packages/app-harness/src/web/file-sidebar.ts)、[宿主界面](../../../../packages/host/src/web/client.ts)、[静态资源图](../../../../packages/app-harness/src/assets.ts)。
-- 验证入口：[会话视图测试](../../../../tests/session-view.test.mjs)、[导航测试](../../../../tests/harness-navigation.test.mjs)、[宿主界面测试](../../../../tests/application-shell.test.mjs)、[Claude Agent 界面测试](../../../../tests/claude-agent-web.test.mjs)。
+- 验证入口：[会话视图测试](../../../../tests/session-view.test.mjs)、[导航测试](../../../../tests/harness-navigation.test.mjs)、[宿主界面测试](../../../../tests/application-shell.test.mjs)、[Claude Agent 界面测试](https://github.com/fanfan-de/AnyboxV2/blob/5e3abcd7c980d8ed1d099e071c75a967e8120d16/tests/claude-agent-web.test.mjs)。

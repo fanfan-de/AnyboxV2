@@ -10,5 +10,4 @@ test('Computer tools native process resources stay physical outside the desktop 
       assert.equal(unpack(`${root}/dist/platform/native/${file}`), true)
     }
   }
-  assert.equal(unpack('node_modules/@anybox/app-claude-agent/dist/core/sdk/adapter.js'), false)
 })

@@ -12,7 +12,7 @@
 npm run personal-agent
 ```
 
-终端打印 `#/apps/personal-agent` 的访问地址。本机模式启动 Personal Agent 的客户端和执行端。也可以运行 `npm run web:local` 并从 Anybox 应用菜单打开 Personal Agent。纯客户端 `npm run client` 可以通过应用的连接管理连接提供 Personal Agent 的执行设备。默认执行设备通过 `npm run harness:server` 启动并提供 Personal Agent、Anybox Harness 和 Claude Agent。
+终端打印 `#/apps/personal-agent` 的访问地址。本机模式启动 Personal Agent 的客户端和执行端。也可以运行 `npm run web:local` 并从 Anybox 应用菜单打开 Personal Agent。纯客户端 `npm run client` 可以通过应用的连接管理连接提供 Personal Agent 的执行设备。默认执行设备通过 `npm run harness:server` 启动并提供 Personal Agent 和 Anybox Harness。
 
 首次使用时，在设置中选择执行设备，在「模型管理」中配置模型服务。点击左侧头像打开该设备上对应 Agent 的唯一 Session。顶部是该设备的主 Agent，其他 Agent 在下方。执行端首次打开对话时自动准备该 Agent 的工作目录。在「Agent 管理」中创建或编辑 Agent 时，直接填写该 Agent 自己的「Prompt」。详见 [Agent 目录](../../docs/modules/personal-agent/agent-directory.md)和[Session 子链与模型上下文](../../docs/modules/personal-agent/history.md)。
 

@@ -48,7 +48,7 @@ export async function copyApplicationClosure(name, destination) {
   }
   await install(name, await locate(name, repository), destination)
   await writeFile(join(destination, 'package.json'), JSON.stringify({ private: true, type: 'module' }))
-  for (const forbidden of ['@anybox/host', '@anybox/distribution', name === '@anybox/app-harness' ? '@anybox/app-claude-agent' : '@anybox/app-harness']) {
+  for (const forbidden of ['@anybox/host', '@anybox/distribution', '@anybox/app-personal-agent']) {
     assert.equal(names.has(forbidden), false, `${forbidden} entered ${name}'s closure`)
     assert.equal(await exists(join(destination, 'node_modules', forbidden)), false)
   }

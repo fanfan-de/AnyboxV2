@@ -16,7 +16,7 @@ Anybox 宿主负责应用从下载、校验、安装、版本生效、打开运�
 | 核对宿主管理的各角色和版本使用者，协调更新及整体退出 | 应用自己的连接、配对、访问凭据、转发、后台工作及独立服务 |
 | 宿主自己的身份、设置和管理元数据 | 应用业务设置、业务认证、密钥、数据库及恢复规则 |
 
-宿主只解释应用身份、版本、入口、生命周期阶段、通用阻碍和错误，不认识 Session、Run、Models、Computer、Claude 审批等业务概念。应用在通用关闭契约中决定如何停止内部工作；宿主不得通过查询业务表、调用业务取消接口或理解领域状态来实现停止和卸载。SQL、目录选择、系统凭据适配可以按消费者使用，复用不使其成为最小宿主必备能力，也不形成应用间共享业务层。
+宿主只解释应用身份、版本、入口、生命周期阶段、通用阻碍和错误，不认识 Session、Run、Models、Computer、工具审批等业务概念。应用在通用关闭契约中决定如何停止内部工作；宿主不得通过查询业务表、调用业务取消接口或理解领域状态来实现停止和卸载。SQL、目录选择、系统凭据适配可以按消费者使用，复用不使其成为最小宿主必备能力，也不形成应用间共享业务层。
 
 ## 目标生命周期
 
@@ -113,7 +113,7 @@ stateDiagram-v2
 
 ## 目录与进程边界
 
-当前 Anybox 按受信代码目录承载 NyaCore 应用，提供应用注册、组件装配、启停、静态资源和前端工作区。正式目录目前提供 Anybox Harness（稳定 ID `agent`）与 Claude Agent（稳定 ID `claude-agent`，见 [Claude Agent 设计](claude-agent-design.md)）；应用随项目构建，不从网络安装执行代码。客户端和执行端各有一个 Nya 根，分别注入 `ApplicationRegistration[]`。同一个 ID 可以在两个进程使用不同装配：Anybox Harness 客户端按需装配自身连接、凭据与网关，harness server 装配 Models、Prompt、Session、Run、工具和业务 HTTP 适配器；设备连接与凭据由各应用独立拥有，客户端打开时分别装配 `client.connections` 或 `claude-agent.connections`，停止时各自清理，不设应用间共享业务提供方。普通应用可以只注册在客户端。
+当前 Anybox 按受信代码目录承载 NyaCore 应用，提供应用注册、组件装配、启停、静态资源和前端工作区。正式目录目前提供 Anybox Harness（稳定 ID `agent`）与 Personal Agent（稳定 ID `personal-agent`）；原 Claude Agent（`claude-agent`）已于 2026-12-16 退役，其遗留目标行按移出目录的规则保留但不装配；应用随项目构建，不从网络安装执行代码。客户端和执行端各有一个 Nya 根，分别注入 `ApplicationRegistration[]`。同一个 ID 可以在两个进程使用不同装配：Anybox Harness 客户端按需装配自身连接、凭据与网关，harness server 装配 Models、Prompt、Session、Run、工具和业务 HTTP 适配器；设备连接与凭据由各应用独立拥有，客户端打开时分别装配 `client.connections` 或 `personal-agent.client.connections`，停止时各自清理，不设应用间共享业务提供方。普通应用可以只注册在客户端。
 
 目录注册校验 ID、静态地址、MIME、Web 入口和兼容路由归属。列表顺序等于目录顺序。`ApplicationRegistration` 保存受信工厂、HTTP 服务键和本地资源清单；`ProductDefinition/ProductView` 只含名称、图标、说明、同源浏览器入口及状态，不含 Node 路径、凭据或运行句柄。新增应用无需改 Products、监听器、工作区管理或 Anybox Harness。
 

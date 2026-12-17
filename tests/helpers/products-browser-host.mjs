@@ -6,8 +6,6 @@ import { createInterface } from 'node:readline'
 import { createHarnessServer } from '../../packages/distribution/dist/entrypoints/harness-server-main.js'
 import { createClientHost } from '../../packages/distribution/dist/entrypoints/client-main.js'
 import { harnessClientApplication } from '../../packages/app-harness/dist/client/registration.js'
-import { claudeAgentClientApplication } from '../../packages/app-claude-agent/dist/client/registration.js'
-import { claudeAgentServerApplication } from '../../packages/app-claude-agent/dist/registration.js'
 import { testApplication } from './test-application.mjs'
 import { parseHarnessServerConfig } from '../../packages/app-harness/dist/server-config.js'
 import { seedHarnessModel } from './configured-models.mjs'
@@ -31,7 +29,7 @@ const stop = () => closing ??= (async () => {
 try {
   const project = join(directory, 'Example'); await mkdir(project)
   const config = parseHarnessServerConfig({ ANYBOX_HARNESS_DATABASE: join(directory, 'business.sqlite'), ANYBOX_MODELS_DATABASE: join(directory, 'models.sqlite') })
-  host = await createHarnessServer(config, { name: '本地测试 Agent', projects: [project], additionalApplications: [claudeAgentServerApplication({})], models: {
+  host = await createHarnessServer(config, { name: '本地测试 Agent', projects: [project], models: {
     openEntry, catalogAutoRefresh: false,
     catalogFetch: async () => { throw new Error('Network is disabled in product acceptance') },
     fetch: async (_input, init) => {
@@ -51,7 +49,7 @@ try {
   const model = await seedHarnessModel(host.root.get('models.settings'), { apiKey: 'disposable-controlled-model-key' })
   await host.api.setSessionDefaults('assistant', model.runtimeModelId, 0)
   await host.products.disable('agent')
-  client = await createClientHost({ path: join(directory, 'client.sqlite'), openEntry, applications: [harnessClientApplication({ localInstanceId: host.instance.instanceId, openEntry }), claudeAgentClientApplication({ localInstanceId: host.instance.instanceId, openEntry }), notesRegistration] })
+  client = await createClientHost({ path: join(directory, 'client.sqlite'), openEntry, applications: [harnessClientApplication({ localInstanceId: host.instance.instanceId, openEntry }), notesRegistration] })
   await client.products.open('agent')
   const issued = await host.root.get('host.access').issue('Disposable browser acceptance')
   await client.root.get('client.connections').save({ name: '本地测试 Agent', endpoint: host.url, token: issued.token })

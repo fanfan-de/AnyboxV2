@@ -2,11 +2,11 @@
 
 [返回文档首页](../README.md)
 
-本手册按实际组件与资源边界组织，文档模块不必镜像源码目录。每个执行宿主与本机客户端分别拥有一个 Nya 根，应用不创建子 Context。D0a 已完成独立 workspace 边界：通用宿主与外壳位于 `packages/host/src/`，Anybox Harness 的核心、HTTP、客户端和浏览器实现位于 `packages/app-harness/src/`，Claude Agent 位于 `packages/app-claude-agent/src/`，默认组合入口位于 `packages/distribution/src/entrypoints/`；SQL 与目录归基础包，连接/凭据/配对/转发由各应用私有实现，Models 保持独立包。D0b 已完成按消费者装配，D1.1 的包管理账本独立保存安装与版本归属，D1.2 的[归档与产物工具](package-management/archives.md)提供签名校验和独立准备，不另建 Nya 组件；D1.3 的[本地文件安装](package-management/installation.md)接入受管暂存、目录提交与显式恢复。D1.4 的[正式加载与生效](package-management/activation.md)接入最小宿主、角色交接与全部页面保护。D1.5 复用原组件接入卸载、代码回收与显式恢复。默认静态组合仍位于 distribution，旧发行迁入和在线下载继续按后续阶段实施。完整产品名和服务端称呼见[命名规范](../naming.md)。详见[模块边界](../harness-module-boundary.md)与[部署说明](../harness-server-deployment.md)。
+本手册按实际组件与资源边界组织，文档模块不必镜像源码目录。每个执行宿主与本机客户端分别拥有一个 Nya 根，应用不创建子 Context。D0a 已完成独立 workspace 边界：通用宿主与外壳位于 `packages/host/src/`，Anybox Harness 的核心、HTTP、客户端和浏览器实现位于 `packages/app-harness/src/`，Personal Agent 位于 `packages/app-personal-agent/src/`，默认组合入口位于 `packages/distribution/src/entrypoints/`；SQL 与目录归基础包，连接/凭据/配对/转发由各应用私有实现，Models 保持独立包。D0b 已完成按消费者装配，D1.1 的包管理账本独立保存安装与版本归属，D1.2 的[归档与产物工具](package-management/archives.md)提供签名校验和独立准备，不另建 Nya 组件；D1.3 的[本地文件安装](package-management/installation.md)接入受管暂存、目录提交与显式恢复。D1.4 的[正式加载与生效](package-management/activation.md)接入最小宿主、角色交接与全部页面保护。D1.5 复用原组件接入卸载、代码回收与显式恢复。默认静态组合仍位于 distribution，旧发行迁入和在线下载继续按后续阶段实施。完整产品名和服务端称呼见[命名规范](../naming.md)。详见[模块边界](../harness-module-boundary.md)与[部署说明](../harness-server-deployment.md)。
 
-[D0a.1 独立业务服务](../application-standalone-services.md)由各应用提供自己的入口、HTTP 与认证；Anybox 接入复用同一业务装配。同进程不增加根，独立运行也不依赖宿主活动或应用管理。新增 Harness 与 Claude Agent 的访问、监听组件分别记录在手册；服务工厂和配置函数在所属组件及阶段文档说明。
+[D0a.1 独立业务服务](../application-standalone-services.md)由各应用提供自己的入口、HTTP 与认证；Anybox 接入复用同一业务装配。同进程不增加根，独立运行也不依赖宿主活动或应用管理。新增的 Harness 访问、监听组件记录在手册；服务工厂和配置函数在所属组件及阶段文档说明。
 
-Anybox Harness 的[原生 Computer 支持](../native-platform-support.md)由既有 Computer 与工具组件内部的 `packages/app-harness/src/core/platform/` 适配提供，不新增 Nya 组件或组件文档数；不归宿主与 Claude Agent。
+Anybox Harness 的[原生 Computer 支持](../native-platform-support.md)由既有 Computer 与工具组件内部的 `packages/app-harness/src/core/platform/` 适配提供，不新增 Nya 组件或组件文档数；不归宿主。
 
 ## 模块目录
 
@@ -14,7 +14,6 @@ Anybox Harness 的[原生 Computer 支持](../native-platform-support.md)由既�
 | --- | --- | --- |
 | [products/](./products/README.md) | 固定应用目录、按需装配与活动准入 | 2 |
 | [package-management/](./package-management/README.md) | 独占安装注册库、耐久操作、版本快照、跨进程使用凭证、本地文件安装、正式加载、生效、卸载回收与恢复，以及归档/产物辅助工具 | 3 |
-| [claude-agent/](./claude-agent/README.md) | Claude Agent：线程索引、SDK 适配器、Run 准入与审批、HTTP/SSE、本机角色通道、独立服务访问和监听、客户端远端连接与网关 | 9 |
 | [personal-agent/](./personal-agent/README.md) | Personal Agent 的 Agent 目录及独立 Prompt、唯一 Session 与历史子链、客户端与执行端装配 | Agent 目录及对应组件手册 |
 | [models/](./models/README.md) | 可复用模型配置、凭据、原生驱动及可选公开目录 | 11 |
 | [execution/](./execution/README.md) | Run 准入、运行资源、原生协议 Agent 绑定与循环 | 7 |
@@ -93,15 +92,6 @@ Anybox Harness 的[原生 Computer 支持](../native-platform-support.md)由既�
 | Anybox Harness 客户端 | [Computer 管理](./web/client-computer.md) | `client-computer` | `client.computer` |
 | Anybox Harness 客户端 | [同源网关](./web/client-gateway.md) | `client-gateway` | `client.gateway` |
 | 验证 | [H0 资源探针](./diagnostics/resource-probe.md) | `h0-resource-probe` | `h0.runs`；仅验证使用 |
-| Claude Agent | [Store](./claude-agent/store.md) | `claude-agent-store` | `claude-agent.store` |
-| Claude Agent | [SDK 适配器](./claude-agent/sdk.md) | `claude-agent-sdk` | `claude-agent.sdk` |
-| Claude Agent | [Runs](./claude-agent/runs.md) | `claude-agent-runs` | `claude-agent.runs`、`claude-agent.run-admission` |
-| Claude Agent | [HTTP](./claude-agent/http.md) | `claude-agent-http` | `claude-agent.http` |
-| Claude Agent 独立服务 | [访问管理](./claude-agent/access.md) | `claude-agent-access` | `host.access`（既有键兼容） |
-| Claude Agent 独立服务 | [HTTP 监听](./claude-agent/listener.md) | `claude-agent-listener` | `claude-agent.listener` |
-| Claude Agent | [本机执行](./claude-agent/local-execution.md) | `claude-agent-local-execution` | `claude-agent.local-execution` |
-| Claude Agent | [客户端连接](./claude-agent/client-connections.md) | `claude-agent-client-connections` | `claude-agent.connections` |
-| Claude Agent | [Client Gateway](./claude-agent/client-gateway.md) | `claude-agent-client-gateway` | `claude-agent.gateway` |
 
 ## 从一次请求理解模块协作
 

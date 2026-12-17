@@ -60,7 +60,7 @@ test('local installation streams verified bytes, retains signed metadata and com
   const verified = verifyApplicationArchive(bytes, verification())
   for (const name of ['manifest.json', 'files.json', 'signature.json', ...verified.filePaths]) assert.deepEqual(await readFile(join(path, 'application', name)), Buffer.from(verified.readFile(name)))
   assert.deepEqual(await readdir(join(env.directory, 'staging')), [])
-  for (const service of ['harness.runs', 'models', 'claude-agent.runs', 'client.connections']) assert.equal(env.root.get(service), undefined)
+  for (const service of ['harness.runs', 'models', 'client.connections']) assert.equal(env.root.get(service), undefined)
 })
 
 test('durable admission idempotency precedes bytes and terminal retry never creates another version or operation', async t => {

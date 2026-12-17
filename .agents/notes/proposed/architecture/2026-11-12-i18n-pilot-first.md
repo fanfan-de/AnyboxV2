@@ -38,4 +38,4 @@ Status: proposed
 
 - [当前设计](../../../../docs/i18n-governance-design.md)、[文档导航](../../../../docs/README.md)。
 - [早期治理提议](2026-11-12-i18n-governance.md)、[本阶段未采用的 Nya 候选](../../rejected/architecture/2026-11-12-i18n-nya-component.md)。
-- [宿主界面](../../../../packages/host/src/web/client.ts)、[Claude Agent 入口](../../../../packages/app-claude-agent/src/web/app.ts)、[公共 Web 契约](../../../../packages/application-api/src/web.ts)。
+- [宿主界面](../../../../packages/host/src/web/client.ts)、[Claude Agent 入口](https://github.com/fanfan-de/AnyboxV2/blob/5e3abcd7c980d8ed1d099e071c75a967e8120d16/packages/app-claude-agent/src/web/app.ts)、[公共 Web 契约](../../../../packages/application-api/src/web.ts)。

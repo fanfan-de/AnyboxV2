@@ -21,16 +21,16 @@ async function fixture(t, packages) {
   }
   return root
 }
-test('production staging copies physical closure and licenses, strips build scripts and excludes Claude platform executables', async t => {
+test('production staging copies physical closure and licenses, strips build and development metadata', async t => {
   const root = await fixture(t, {
     '@anybox/app-fixture': { dependencies: { dependency: '1.0.0' }, devDependencies: { development: '1.0.0' },
-      optionalDependencies: { '@anthropic-ai/claude-agent-sdk-darwin-arm64': '1.0.0' }, scripts: { postinstall: 'throw-away' } },
+      scripts: { postinstall: 'throw-away' } },
     dependency: {},
   })
   const output = join(root, 'output'), result = await stageProductionClosure(root, output, ['@anybox/app-fixture'])
   assert.deepEqual(result.packages.map(pkg => pkg.name).sort(), ['@anybox/app-fixture', 'dependency'])
   const metadata = JSON.parse(await readFile(join(output, 'node_modules/@anybox/app-fixture/package.json'), 'utf8'))
-  assert.equal(metadata.scripts, undefined); assert.equal(metadata.devDependencies, undefined); assert.equal(metadata.optionalDependencies, undefined)
+  assert.equal(metadata.scripts, undefined); assert.equal(metadata.devDependencies, undefined)
   assert.equal((await lstat(join(output, 'node_modules/dependency'))).isSymbolicLink(), false)
   assert.equal((await readFile(join(output, 'licenses/dependency@1.0.0/LICENSE'), 'utf8')).trim(), 'Fixture license text')
   assert.ok((await readdir(join(output, 'node_modules'))).includes('dependency'))
