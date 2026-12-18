@@ -14,7 +14,7 @@ import { createConversationTreeView } from './conversation-tree-view.js'
 import { getProtocolWebModule, type MountedProtocolTurn } from './protocols/modules.js'
 import { renderMarkdown } from './markdown.js'
 import { protocolToolContext, toolContextReadiness } from './tool-call-view.js'
-import { contextUsage, createContextUsageView } from './context-usage.js'
+import { contextUsage, contextCompactionAction, createContextUsageView } from './context-usage.js'
 import { createModelPicker, type ModelPickerChoice } from './model-picker.js'
 export { createToolCallCard } from './tool-call-view.js'
 
@@ -109,7 +109,26 @@ export function createSessionPanel(pane: Pane, projectName: string, controller: 
   let renderNodes: Node[] = []
   const active = isActive
   const listeners = new AbortController(), options = { signal: listeners.signal }
-  const usageView = createContextUsageView(element, `agent--context-usage-${pane.id}`, listeners.signal)
+  const usageView = createContextUsageView(element, `agent--context-usage-${pane.id}`, listeners.signal, {
+    compact: () => { void controller.compactContext() }, cancel: () => { void controller.cancelCompaction() },
+  })
+  // One disclosure per summary keeps its open state while the transcript around it is rebuilt.
+  const markers = new Map<string, { readonly element: HTMLDetailsElement; readonly body: HTMLElement }>()
+  const compactionMarker = (id: string, summary: string | null | undefined): HTMLDetailsElement => {
+    let marker = markers.get(id)
+    if (!marker) {
+      const element = document.createElement('details'), title = document.createElement('summary'), body = document.createElement('div')
+      element.className = 'compaction-marker'
+      title.textContent = '此前内容已压缩为摘要'
+      body.className = 'compaction-summary'
+      element.append(title, body)
+      marker = { element, body }
+      markers.set(id, marker)
+    }
+    const text = summary === undefined ? '正在读取摘要…' : summary === null ? '摘要暂时无法读取。' : summary
+    if (marker.body.textContent !== text) marker.body.textContent = text
+    return marker.element
+  }
   const measurable = (container: HTMLElement): boolean => !element.hidden && element.isConnected &&
     element.clientWidth > 0 && element.clientHeight > 0 && !container.hidden && container.clientWidth > 0 && container.clientHeight > 0
   const selectMode = (mode: SessionViewMode): void => { panel.captureScroll(); controller.setViewMode(mode) }
@@ -242,6 +261,7 @@ export function createSessionPanel(pane: Pane, projectName: string, controller: 
       controller.focusRun(id)
     }
     if (data.cancelRun) void controller.cancel(data.cancelRun)
+    if (data.compactContext) void controller.compactContext()
     if (data.viewNode) { selectMode('dialogue'); void controller.navigate(data.viewNode) }
     if (data.locateNode) { treeOpen = true; panel.render(); treeView.locate(data.locateNode) }
     const node = controller.snapshot().path.find(item => item.id === (data.editNode ?? data.regenerateNode))
@@ -319,7 +339,8 @@ function addMessage(role: 'user' | 'assistant', content: string, isPending = fal
       workspaceLabel.hidden = bindings.length < 2
       workspaceLabel.textContent = bindings.length > 1 ? bindings.map(item => item.name).join(' · ') : ''
       workspaceLabel.title = bindings.map(item => `${item.name} · ${item.path}`).join('\n')
-      usageView.render(contextUsage(state, models?.snapshot().models))
+      const compaction = contextCompactionAction(state)
+      usageView.render(contextUsage(state, models?.snapshot().models), compaction)
       const tree = conversationTree(state)
       visibleMode = state.position.viewMode === 'runs' ? 'runs' : 'dialogue'
       const records = visibleMode === 'runs'
@@ -360,7 +381,7 @@ function addMessage(role: 'user' | 'assistant', content: string, isPending = fal
       get('.archive-banner').hidden = !state.session?.archivedAt
       restoreButton.hidden = !restore
       restoreButton.disabled = restoring
-      status.textContent = state.loading ? '正在加载' : state.busy ? '正在处理' : activeCount ? `${activeCount} 个运行中` : state.session?.archivedAt ? '已归档' : '准备就绪'
+      status.textContent = state.loading ? '正在加载' : state.compacting ? '正在压缩上下文' : state.busy ? '正在处理' : activeCount ? `${activeCount} 个运行中` : state.session?.archivedAt ? '已归档' : '准备就绪'
       notice.hidden = !state.notice
       notice.textContent = state.notice
       if (!records && state.notice && state.run && ['failed', 'cancelled', 'interrupted'].includes(state.run.status)) {
@@ -369,6 +390,20 @@ function addMessage(role: 'user' | 'assistant', content: string, isPending = fal
         const details = document.createElement('button')
         details.type = 'button'; details.dataset.showRun = state.run.id; details.textContent = '查看轨迹'
         notice.append(details)
+      }
+      if (!records && state.contextLimit && state.notice) {
+        // The refused input is back in the draft; both ways forward start from this notice.
+        if (compaction.state === 'idle' || compaction.state === 'failed') {
+          const compact = document.createElement('button')
+          compact.type = 'button'; compact.dataset.compactContext = 'true'; compact.textContent = '压缩上下文'
+          notice.append(compact)
+        }
+        const viewed = state.position.viewNodeId
+        if (viewed) {
+          const earlier = document.createElement('button')
+          earlier.type = 'button'; earlier.dataset.locateNode = viewed; earlier.textContent = '从更早的节点继续'
+          notice.append(earlier)
+        }
       }
       messageInput.disabled = !state.session || Boolean(state.session.archivedAt) || state.session.historyMode === 'dialogue-v1' || state.busy || state.loading
       attachImages.disabled = messageInput.disabled || Boolean(state.pending)
@@ -459,7 +494,7 @@ function addMessage(role: 'user' | 'assistant', content: string, isPending = fal
       get('.empty-state h2').textContent = state.loading ? '正在打开对话…' : readOnly ? state.session?.archivedAt ? '已归档会话' : '旧版会话历史' : state.children.length ? '从这里，继续你的想法' : activeCount ? 'Agent 正在思考…' : state.runs.length ? '你正在会话起点' : '有什么想法？'
       get('.empty-state > p').textContent = state.loading ? '正在读取会话内容。' : readOnly ? state.children.length ? '选择已有分支，查看保存的对话。' : state.session?.archivedAt ? '恢复此会话后可继续使用。' : '此会话仅供查看；请新建会话继续使用。' : state.children.length ? '选择已有分支，或输入消息开启新的分支。' : activeCount ? '当前任务正在运行，回答完成后即可查看。' : state.runs.length ? '输入消息，从这里开启一个新的分支。' : '从这里开始，与 Anybox Harness 一起完成。'
       trajectory.update(state)
-      const key = JSON.stringify([state.path, state.children, state.runs, [...state.events], [...state.expanded], state.pending, state.position.focusedRunId, state.position.follow, state.busy, readOnly, state.session?.historyMode, [...state.views], state.traceLoading && [...state.traceLoading.states]])
+      const key = JSON.stringify([state.path, state.children, state.runs, [...state.events], [...state.expanded], state.pending, state.position.focusedRunId, state.position.follow, state.busy, readOnly, state.session?.historyMode, [...state.views], state.traceLoading && [...state.traceLoading.states], state.summaries && [...state.summaries]])
       if (key === contentKey) { panel.restoreScroll(savedScroll); return }
       contentKey = key
       const content = records ? runHistory : transcript
@@ -488,7 +523,13 @@ function addMessage(role: 'user' | 'assistant', content: string, isPending = fal
         button.dataset[key] = id
         return button
       }
+      /** A Run that started from a summary shows where the model's view of the conversation begins. */
+      const appendMarker = (runId: string | null | undefined): void => {
+        const id = state.runs.find(value => value.id === runId)?.compactionId
+        if (id) renderNodes.push(compactionMarker(id, state.summaries?.get(id)))
+      }
       for (const node of state.path) {
+        appendMarker(node.sourceRunId)
         addMessage('user', node.input, false, node.images, node.files)
         if (!appendTurn(node.sourceRunId)) {
           if (state.session?.historyMode === 'dialogue-v1') addMessage('assistant', node.output)
@@ -524,6 +565,7 @@ function addMessage(role: 'user' | 'assistant', content: string, isPending = fal
         renderNodes.push(actions)
       }
       for (const run of progressRuns) {
+        appendMarker(run.id)
         addMessage('user', run.input, false, run.images, run.files)
         if (isUnsuccessful(run)) {
           const label = document.createElement('p'); label.className = 'streaming-label'; label.setAttribute('role', 'status')
@@ -552,7 +594,7 @@ function addMessage(role: 'user' | 'assistant', content: string, isPending = fal
       else if (focusedData) [...content.querySelectorAll('button')].find(button => JSON.stringify(button.dataset) === focusedData)?.focus({ preventScroll: true })
     },
     setProjectName(name) { get('small').textContent = name; element.setAttribute('aria-label', `${name} · 会话 ${(splitScopedId(pane.sessionId)?.id ?? pane.sessionId).slice(0, 8)}`) },
-    dispose() { const scroll = panel.captureScroll(); fileView.dispose(); trajectory.dispose(); treeView.dispose(); listeners.abort(); for (const turn of turns.values()) turn.dispose(); turns.clear(); return scroll },
+    dispose() { const scroll = panel.captureScroll(); fileView.dispose(); trajectory.dispose(); treeView.dispose(); listeners.abort(); for (const turn of turns.values()) turn.dispose(); turns.clear(); markers.clear(); return scroll },
   }
   panel.render()
   return panel

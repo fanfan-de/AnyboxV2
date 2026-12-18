@@ -12,7 +12,7 @@ const cases = [
   { id: 'anthropic-messages', create: createAnthropicMessagesProtocol, defaults: { maxOutputTokens: 4096 }, replies: [
     [anthropicReply([text('refused')], 'refusal'), 'refused-response'],
     [anthropicReply([text('partial')], 'max_tokens'), 'incomplete-response'],
-    [anthropicReply([text('partial')], 'model_context_window_exceeded'), 'incomplete-response'],
+    [anthropicReply([text('partial')], 'model_context_window_exceeded'), 'context-window-exceeded'],
     [anthropicReply([text('partial')], 'pause_turn'), 'incomplete-response'],
     [anthropicReply([{ type: 'tool_use', id: 'call', name: 'lookup', input: {} }], 'tool_use'), 'capability-unsupported'],
     [anthropicReply([{ type: 'server_tool_use', id: 'search', name: 'web_search', input: {} }], 'pause_turn'), 'capability-unsupported'],

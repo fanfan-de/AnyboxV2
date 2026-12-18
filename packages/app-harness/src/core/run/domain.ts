@@ -127,6 +127,8 @@ export interface Run {
   readonly modelSnapshot: LegacyExecutionSnapshot | NativeModelSnapshot | null
   readonly protocolBinding?: ProtocolBindingSnapshot
   readonly estimatedInputTokens?: number
+  /** The Run started from this compaction's summary instead of its parent's history. */
+  readonly compactionId?: string
   readonly nativeInput?: NativeRunInput
   readonly initialization?: NativeInitialization
   /** Unit attachments fixed by the acceptance transaction; absent only for Runs accepted before the ledger existed. */

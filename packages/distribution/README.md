@@ -1,6 +1,6 @@
 # Anybox static distribution composition
 
-`@anybox/distribution` composes Anybox Harness, Claude Agent and Personal Agent in its client and execution catalogs. It owns the CLI and desktop entry configuration, native adapter selection, application-specific smoke diagnostics and the compatibility `createHarnessServer` composition.
+`@anybox/distribution` composes Anybox Harness and Personal Agent in its client and execution catalogs. It owns the CLI and desktop entry configuration, native adapter selection, application-specific smoke diagnostics and the compatibility `createHarnessServer` composition.
 
 The host package does not import this package or the applications. This package explicitly selects application registrations and platform adapters, while the host and Nya continue to own their existing lifecycle and cleanup boundaries. Database locations, environment variables and application IDs remain compatible. Each application owns its business tables and credential namespace; former shared connection records and credentials are read-only import sources.
 

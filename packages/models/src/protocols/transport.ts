@@ -14,6 +14,8 @@ export interface RequestOptions {
   readonly authHeader?: 'bearer' | 'google-api-key' | 'anthropic-api-key';
   /** Optional driver-owned projection; the raw error body is never returned or recorded. */
   readonly classifyHttpError?: (body: unknown) => ModelsErrorCode | undefined;
+  /** Limits which failed statuses have their body read for classification; every status when omitted. */
+  readonly classifyHttpStatus?: (status: number) => boolean;
 }
 /** Own the fetch, reader, abort listener and asynchronous stream cancellation. */
 export function request<T>(options: ProtocolOptions, connection: ProtocolConnection, path: string, body: unknown | undefined, parse: (reader: Reader) => Promise<T>, requestOptions: RequestOptions = {}): ProtocolOperation<T> {
@@ -78,7 +80,8 @@ function sendRequest<T>(options: ProtocolOptions, connection: ProtocolConnection
       });
       reader = response.body?.getReader();
       if (controller.signal.aborted) throw modelsError('cancelled');
-      if (!response.ok && (!requestOptions.classifyHttpError || !reader)) throw modelsError('provider-failure');
+      const classify = !response.ok && reader && (requestOptions.classifyHttpStatus?.(response.status) ?? true) ? requestOptions.classifyHttpError : undefined;
+      if (!response.ok && !classify) throw modelsError('provider-failure');
       if (!reader) throw modelsError('invalid-response');
       const consume = async (onText: (text: string, final: boolean) => boolean | void) => {
         const decoder = new TextDecoder('utf-8', { fatal: true });
@@ -143,7 +146,7 @@ function sendRequest<T>(options: ProtocolOptions, connection: ProtocolConnection
       };
       if (!response.ok) {
         let code: ModelsErrorCode | undefined;
-        try { code = requestOptions.classifyHttpError!(await responseReader.json()); }
+        try { code = classify!(await responseReader.json()); }
         catch { /* Malformed or unreadable HTTP errors retain the existing projection. */ }
         throw modelsError(code ?? 'provider-failure');
       }

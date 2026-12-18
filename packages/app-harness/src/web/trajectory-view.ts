@@ -382,7 +382,7 @@ export function createTrajectoryView(container: HTMLElement, actions: Trajectory
       snapshot = value
       const retainedRuns = new Set(value.runs.map(run => run.id))
       for (const [key, entry] of detailTurns) if (!retainedRuns.has(entry.runId)) { entry.turn.dispose(); detailTurns.delete(key) }
-      rows = sessionTrajectory(value.runs, value.events, value.views, value.traceLoading?.states)
+      rows = sessionTrajectory(value.runs, value.events, value.views, value.traceLoading?.states, value.summaries)
       const retainedTools = new Set(rows.filter(row => row.tool && !row.requestOnly).map(row => row.id))
       for (const [id, entry] of detailTools) if (!retainedRuns.has(entry.runId) || !retainedTools.has(id)) { entry.detail.dispose(); detailTools.delete(id) }
       render(); scheduleViewport()

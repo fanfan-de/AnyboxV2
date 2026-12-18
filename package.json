@@ -16,7 +16,8 @@
     "personal-agent": "npm run build && node packages/distribution/dist/entrypoints/personal-agent-main.js",
     "typecheck": "node scripts/build-workspaces.mjs --typecheck",
     "test": "npm run build && node --test --test-concurrency=4 --test-timeout=180000 tests/*.test.mjs packages/*/tests/*.test.mjs",
-    "check": "npm run typecheck && npm test",
+    "docs:check": "node scripts/check-docs.mjs",
+    "check": "npm run docs:check && npm run typecheck && npm test",
     "nya:build": "npm --prefix ../NyaCore run build",
     "nya:watch": "npm --prefix ../NyaCore run dev:core",
     "harness:server": "npm run build && node packages/distribution/dist/entrypoints/anybox-main.js harness-server",
@@ -33,6 +34,7 @@
     "desktop:smoke": "npm run build && node scripts/build-desktop-native.mjs && node scripts/desktop-run.mjs --smoke"
   },
   "devDependencies": {
+    "@anthropic-ai/claude-agent-sdk": "0.3.301",
     "@electron-forge/cli": "8.0.1",
     "@electron-forge/core": "8.0.1",
     "@electron-forge/maker-dmg": "8.0.1",

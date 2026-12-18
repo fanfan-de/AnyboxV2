@@ -15,21 +15,25 @@ interface GenerationResources {
 /** Internal single-use orchestration; the runtime supplies its existing generation and ownership. */
 export function createTextGeneration(
   input: GenerateTextInput,
-  capture: (input: Omit<GenerateTextInput, 'signal'>) => GenerationResources,
+  capture: (input: Omit<GenerateTextInput, 'signal' | 'admit'>) => GenerationResources,
 ): ProtocolOperation<GenerateTextResult> {
   const result = deferred<GenerateTextResult>(), done = deferred<void>();
   const controller = new AbortController();
   const operation = Object.freeze({ result: result.promise, done: done.promise, cancel: () => controller.abort() });
   let resources: GenerationResources | undefined;
-  let captured: Omit<GenerateTextInput, 'signal'> | undefined;
+  let captured: Omit<GenerateTextInput, 'signal' | 'admit'> | undefined;
+  let admit: GenerateTextInput['admit'];
   let finish: ((failed: boolean) => void) | undefined;
   const unlinks: (() => void)[] = [];
   let failure: ReturnType<typeof modelsError> | undefined;
   try {
-    keys(input, ['modelId', 'instruction', 'input', 'signal']); identifier(input.modelId); validateSignal(input.signal);
+    keys(input, ['modelId', 'instruction', 'input', 'responseMode', 'admit', 'signal']); identifier(input.modelId); validateSignal(input.signal);
+    assert(input.admit === undefined || typeof input.admit === 'function'); admit = input.admit;
     assert(typeof input.input === 'string' && input.input.trim().length > 0);
     assert(input.instruction === undefined || typeof input.instruction === 'string' && input.instruction.trim().length > 0);
-    captured = immutable({ modelId: input.modelId, input: input.input, ...(input.instruction === undefined ? {} : { instruction: input.instruction }) });
+    assert(input.responseMode === undefined || input.responseMode === 'stream' || input.responseMode === 'complete');
+    captured = immutable({ modelId: input.modelId, input: input.input, ...(input.instruction === undefined ? {} : { instruction: input.instruction }),
+      ...(input.responseMode === undefined ? {} : { responseMode: input.responseMode }) });
     resources = capture(captured);
     finish = resources.track(operation);
     unlinks.push(abortLink(input.signal, controller), abortLink(resources.lease.signal, controller));
@@ -44,10 +48,13 @@ export function createTextGeneration(
       throwAborted(controller.signal);
       execution = await resources!.open(controller.signal);
       throwAborted(controller.signal);
+      // The caller's reason stays with the caller; nothing has been sent yet.
+      if (admit) { try { admit(execution.snapshot); } catch { throw modelsError('unavailable'); } }
       const adapter = resources!.adapter;
       adapter.validateParameters(execution.snapshot.parameters.value);
       const intent = adapter.createIntent({ input: captured!.input, ...(captured!.instruction === undefined ? {} : { instruction: captured!.instruction }) });
-      const reply = await joinOperation(execution.prepareExchange(intent, { responseMode: 'complete' }).start(), controller.signal);
+      // Streamed events only keep the request alive; the terminal response is read exactly like a complete one.
+      const reply = await joinOperation(execution.prepareExchange(intent, { responseMode: captured!.responseMode ?? 'complete' }).start(), controller.signal);
       const text = adapter.readText(reply.response);
       if (typeof text !== 'string' || text.trim().length === 0) throw modelsError('invalid-response');
       value = immutable({ text, modelId: execution.snapshot.modelId, modelRevision: execution.snapshot.modelRevision, protocolId: execution.snapshot.protocolId });

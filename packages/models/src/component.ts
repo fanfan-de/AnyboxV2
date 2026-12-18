@@ -199,7 +199,7 @@ function createRuntime(store: ModelsStore, vault: ModelsVault, requireManagedToo
         requireOpen();
         const providerSettings = getProviderSettings(getRuntimeModelSettings(captured.modelId).providerId);
         const generation = getGeneration(providerSettings.protocolId), adapter = generation.protocol.textGeneration;
-        if (!adapter || !generation.protocol.descriptor.responseModes?.includes('complete')) throw modelsError('capability-unsupported');
+        if (!adapter || !generation.protocol.descriptor.responseModes?.includes(captured.responseMode ?? 'complete')) throw modelsError('capability-unsupported');
         const held = acquire(generation);
         const textOnly: NativeManagedTools | undefined = requireManagedTools ? {
           functions: [], runSend: (_id, start, signal) => joinOperation(start(signal), signal),

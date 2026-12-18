@@ -8,7 +8,7 @@ D1.2 的最小宿主与完整 `.anybox-app` 构建、离线验证命令见[产�
 
 ## 只运行一个应用的业务服务
 
-[D0a.1](application-standalone-services.md)为两个应用提供自己的服务入口：Harness 的 `anybox-harness-server` 与 Claude Agent 的 `anybox-claude-agent`，均支持 `serve`、`init`、`recover-access`、`new-identity`。只安装目标应用及其声明依赖即可运行，无需 host、distribution 或另一应用；各自负责 HTTP、设备认证、流式和信号关闭。CLI 默认回环端口分别为 3001、3002，配置与工厂见 [Harness README](../packages/app-harness/README.md) 和 [Claude Agent README](../packages/app-claude-agent/README.md)。
+[D0a.1](application-standalone-services.md)为 Anybox Harness 提供自己的服务入口 `anybox-harness-server`，支持 `serve`、`init`、`recover-access`、`new-identity`。只安装该应用及其声明依赖即可运行，无需 host、distribution 或另一应用；它自己负责 HTTP、设备认证、流式和信号关闭。CLI 默认回环端口为 3001，配置与工厂见 [Harness README](../packages/app-harness/README.md)。
 
 原 `anybox harness-server` / `npm run harness:server` 保留两个正式应用的 Anybox 默认组合，桌面和客户端入口不变。应用独立运行沿用 `ANYBOX_HARNESS_DATABASE` 与默认 `./data/harness.sqlite`、原实例身份、令牌和迁移；先停止原持有者再切换入口。同一文件不能由托管或两个独立服务并发打开，单独更换端口不足以并行运行。独立服务不提供宿主应用管理页面或独立客户端界面，下文默认命令仍描述原兼容组合。
 
@@ -18,9 +18,9 @@ D1.2 的最小宿主与完整 `.anybox-app` 构建、离线验证命令见[产�
 npm run web:local
 ```
 
-`web:local` 显式启动本机 harness server 与客户端，打开 Anybox Harness 或 Claude Agent 后，各应用自动建立自己的「本机」连接，无需初始化命令或手工复制令牌。本机默认服务地址 `http://127.0.0.1:3001`，客户端页面 `http://127.0.0.1:3000`。客户端与执行端共用一个 Node.js 进程及一个 Nya 根；两侧 HTTP 监听地址保留，本机配对通过进程内私有回调完成，应用各自持有连接和系统 Vault 中的凭据；完整令牌不进入环境变量、日志或浏览器。重启复用原实例、连接及有效凭据，端口改变时更新原连接。配对不自动打开执行端 Agent 或配置模型，仍通过原有运行目标和模型设置显式启用。
+`web:local` 显式启动本机 harness server 与客户端，打开 Anybox Harness 或 Personal Agent 后，各应用自动建立自己的「本机」连接，无需初始化命令或手工复制令牌。本机默认服务地址 `http://127.0.0.1:3001`，客户端页面 `http://127.0.0.1:3000`。客户端与执行端共用一个 Node.js 进程及一个 Nya 根；两侧 HTTP 监听地址保留，本机配对通过进程内私有回调完成，应用各自持有连接；本机令牌由启动器在每次启动时重新发行，只保存在客户端连接组件内存中，不进入系统 Vault、SQLite、环境变量、日志或浏览器。重启复用原实例与连接，以前启动发行的本机令牌被撤销，端口改变时更新原连接。配对不自动打开执行端 Agent 或配置模型，仍通过原有运行目标和模型设置显式启用。
 
-系统凭据库锁定或不可用时，客户端仍可打开并显示配对失败，解锁后可在连接管理中重试；不会改用文件或 SQLite 保存令牌。harness server 启动失败时仍保留客户端供管理远端连接。该自动配对仅授予当前组合启动器实际创建的本机执行端，不按环境变量中的地址或实例 ID 接管其他服务。
+本机连接不需要系统凭据库：凭据库锁定、不可用或无法弹出解锁窗口（例如无图形会话的后台启动）时，本机连接仍自动就绪，用户无须配置。远端连接的令牌仍只保存在系统凭据库，凭据库不可用时保存或使用远端连接报告 `credential-unavailable`，不会改用文件或 SQLite。harness server 启动失败时仍保留客户端供管理远端连接。该自动配对仅授予当前组合启动器实际创建的本机执行端，不按环境变量中的地址或实例 ID 接管其他服务。
 
 独立部署的执行端继续先运行 `npm run harness:server:init`，初始化命令只在本次终端输出完整设备令牌；通过工作区「管理连接」填写地址与令牌，配对后仅保存到客户端系统凭据库。执行端已运行时不能再通过初始化命令并发打开同一业务库。
 
@@ -37,7 +37,7 @@ node packages/distribution/dist/entrypoints/anybox-main.js computer-worker /abso
 
 这些命令使用当前 Node 运行时；Anybox Harness 0.1.2 已接入 Windows 原生 Computer，命令和可选工具运行时见[原生平台支持](native-platform-support.md)。Computer 独立附着管理 CLI 已补齐，见 [独立管理](computer-worker-management.md)；系统服务安装器仍待实现。
 
-新安装显示代码注册的应用目录，正式目录提供 Anybox Harness 与 Claude Agent。点击 Anybox Harness 后直接进入项目与会话工作区，在侧栏「管理连接」中配对本地或远程设备，并启动对应 Agent；侧栏「执行设备」选择新增项目的归属及模型、Prompt 设置的管理范围，已有会话保持所属设备。已有 run-state 的安装在首次迁移时保留 Agent 运行目标。模型与 Prompt 管理统一从工作区「设置」进入，按所选设备管理，不提供独立功能页面或应用。选择设备不启动其执行组件，选择远程设备不启动本机执行服务。
+新安装显示代码注册的应用目录，正式目录提供 Anybox Harness 与 Personal Agent。点击 Anybox Harness 后直接进入项目与会话工作区，在侧栏「管理连接」中配对本地或远程设备，并启动对应 Agent；侧栏「执行设备」选择新增项目的归属及模型、Prompt 设置的管理范围，已有会话保持所属设备。已有 run-state 的安装在首次迁移时保留 Agent 运行目标。模型与 Prompt 管理统一从工作区「设置」进入，按所选设备管理，不提供独立功能页面或应用。选择设备不启动其执行组件，选择远程设备不启动本机执行服务。
 
 添加项目时固定所选设备的身份和连接版本。组合启动器确认的本机实例且客户端平台支持时，直接打开系统目录窗口，确认后立即向固定目标登记，取消不登记，也不打开应用内对话框。远程设备、本机身份未确认或原生能力检查未确认可用时打开应用内目录选择器，首次定位**目标 harness server 运行账户的主目录**，可浏览、筛选或输入绝对路径跳转；原生窗口启动或登记失败通过通知显示，不自动回退或换设备登记。`ANYBOX_PROJECTS='["/srv/my-project"]'` 在 Agent 能力每次成功装配时幂等登记项目，包括首次在运行中启用。真实目录浏览要求客户端、网关与目标 harness server 升级；旧 API v1 harness server 缺少 projects.browse 时显示升级说明及应用内手动路径入口。没有数据库迁移，已有项目 ID、会话和资源保持不变。协议与资源边界见[项目目录选择](project-directory-picker.md)。
 
@@ -83,7 +83,7 @@ harness server 的端口规范变量为 `ANYBOX_HARNESS_PORT`；配置解析保�
 
 执行端 Models JSON、旧 SQLite 导入源、目录缓存、业务数据库与客户端数据库必须分开，不能共用文件或文件别名。客户端配置中只有令牌引用，没有完整令牌。业务库只存设备令牌 SHA-256 摘要；这些令牌均代表实例拥有者，Prompt 仍映射 `local-web-user`。不使用 dotenv。
 
-Linux 的 Models 凭据和客户端凭据要求用户 D-Bus 会话中可用且已解锁的 Secret Service；禁止退回内核 keyring、文件或 SQLite。无桌面服务器需由运维准备 Secret Service 和解锁过程。凭据库不可用时仍可查看非秘密元数据，但不能读取 Key 或配对写入令牌。macOS 使用当前用户 Keychain。
+Linux 的 Models 凭据和客户端凭据要求用户 D-Bus 会话中可用且已解锁的 Secret Service；禁止退回内核 keyring、文件或 SQLite。无桌面服务器需由运维准备 Secret Service 和解锁过程。凭据库不可用时仍可查看非秘密元数据，但不能读取 Key 或保存、使用远端连接的令牌；启动器自动建立的本机连接不依赖凭据库。macOS 使用当前用户 Keychain。
 
 ### 模型 JSON 配置
 
@@ -125,7 +125,7 @@ worker 目录固定给一个 Authority，不与其他业务库或设备实例共
 
 独立 worker 自己的 unit 仍用 `KillMode=control-group` 管理其进程组；应用正常关闭会取消并排空所属 Run，停止 worker unit 或共同 cgroup 还会终止执行服务，这些都与 Runtime 进程异常退出不同。worker 永久丢失后 starting/running 操作只能 outcome-unknown，保留已知事实并拒绝重放，不能把这个场景宣传为接续成功。worker 异常退出后由下一次本地调用重新启动（例如旧服务端附着 API 或新的本机 Run；新版独立管理需明确点击启动），没有本地调用就不会重启：只作为远端 harness server 单元使用的设备（U1 的 Mac 等）必须由 systemd、launchd 等外部监督 worker，否则 worker 崩溃后该单元一直离线，远端 Run 保持 running 直到单元回来或被取消。升级或重启远端 harness server 时，远端单元的拨出循环在产品 `applying` 期间收到 `product-unavailable` 而 offline，并按最长 15 秒的退避自动重连，不需要重新附着；绑定该单元的项目在此期间不可用，新 Run 准入被拒绝。当前故障注入实测的是 Runtime PID 的 SIGKILL 与存活 worker 身份；systemd 服务和真实 macOS 部署需按实际运维环境另行验收。
 
-独立 worker 已使用 Anybox Harness 包内的原生进程适配，支持 Windows 的 Job Object 与 Unix 进程组；Windows 通用命令默认 PowerShell 7，固定 Bash 契约使用原生 Git Bash，文件工具安装在同一 worker 根。此能力不依赖 Claude Agent。Windows 需要匹配的 helper 和 shell；普通 Node 默认本机运行时，Electron 需独立 Node 或已有 launch 适配。当前宿主包管理 prepare 与独立角色在 Windows 的限制仍保留，不能把原生 worker 支持扩大为宿主安装、系统服务或成品发行验收。具体配置与历史/本轮记录见[原生平台支持](native-platform-support.md)。
+独立 worker 已使用 Anybox Harness 包内的原生进程适配，支持 Windows 的 Job Object 与 Unix 进程组；Windows 通用命令默认 PowerShell 7，固定 Bash 契约使用原生 Git Bash，文件工具安装在同一 worker 根。此能力不依赖其他应用。Windows 需要匹配的 helper 和 shell；普通 Node 默认本机运行时，Electron 需独立 Node 或已有 launch 适配。当前宿主包管理 prepare 与独立角色在 Windows 的限制仍保留，不能把原生 worker 支持扩大为宿主安装、系统服务或成品发行验收。具体配置与历史/本轮记录见[原生平台支持](native-platform-support.md)。
 
 ## 令牌管理与恢复
 

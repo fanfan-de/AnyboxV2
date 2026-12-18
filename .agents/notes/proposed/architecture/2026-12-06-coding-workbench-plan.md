@@ -22,6 +22,8 @@ Status: proposed
 
 ## 影响与代价
 
+2026-12-16 更新：用户决定提前删除 Claude Agent，下文“迁移期新旧并存、替代完成前保留旧入口”的设想已被[退役记录](../../implemented/simplification/2026-12-16-retire-claude-agent.md)取代；旧数据保留在磁盘，是否导入待定。
+
 新应用需自行拥有展示历史和运行状态，维护两套原生适配及能力差异。迁移期允许新旧应用并存，但不得同时写同一个原生会话；历史、附件、授权与远端连接不能简单复制后当作已迁入。替代完成前保留旧入口，撤下旧运行路径时同步移除无用实现和专属测试，兼容读取及用户数据按计划保留。
 
 前期规划未修改业务代码、数据格式、安装身份、运行进程或已有桌面标题栏变更。后续实施范围与证据由 P0 记录维护。
@@ -37,6 +39,6 @@ Status: proposed
 ## 关联
 
 - [开发工作台第一版计划](../../../../docs/coding-workbench-plan.md)
-- [Claude Agent 当前设计](../../../../docs/claude-agent-design.md)
+- [Claude Agent 当前设计](https://github.com/fanfan-de/AnyboxV2/blob/5e3abcd7c980d8ed1d099e071c75a967e8120d16/docs/claude-agent-design.md)
 - [应用包与生命周期](../../../../docs/application-packages-design.md)
 - [此前独立应用演化的方向记录](../../implemented/architecture/2026-11-19-personal-agent-harness-baseline.md)：仅供独立源码归属方式参考，不替代该已实施方向。

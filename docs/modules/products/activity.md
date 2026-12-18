@@ -22,7 +22,7 @@ HTTP 写入租约持续到真实提交；图片及项目文件 OwnedCall 等待 
 
 ## 桌面生命周期接入
 
-`packages/host/src/desktop/worker-runtime.ts` 的 `createDesktopApplicationLifecycle(activity, applicationIds)` 是普通桌面适配函数，不注册新组件。状态探测同步冻结当前目录中全部应用后立即释放；退出检查保留同一冻结直到实际关闭或用户放弃退出。它每次从回调取得当前 Activity 与目录，不缓存跨重启的服务；Claude Agent、自定义应用与 Anybox Harness 的保护同等参与，不从 Run 数量或其他应用业务推断忙闲。状态探测与冻结本身不取消只读观察；最终关闭由原有所有者取消和等待。保护获取或释放失败继续报告真实错误，不能伪装忙碌或允许退出。
+`packages/host/src/desktop/worker-runtime.ts` 的 `createDesktopApplicationLifecycle(activity, applicationIds)` 是普通桌面适配函数，不注册新组件。状态探测同步冻结当前目录中全部应用后立即释放；退出检查保留同一冻结直到实际关闭或用户放弃退出。它每次从回调取得当前 Activity 与目录，不缓存跨重启的服务；Personal Agent、自定义应用与 Anybox Harness 的保护同等参与，不从 Run 数量或其他应用业务推断忙闲。状态探测与冻结本身不取消只读观察；最终关闭由原有所有者取消和等待。保护获取或释放失败继续报告真实错误，不能伪装忙碌或允许退出。
 
 D1.4 最小 CLI/桌面的正式角色协调使用 `applications/lifecycle.ts`：先冻结并排空 Products 已接受控制，再对当前进程全部应用取得 Activity 保护并排空观察。父监督器对其拥有的各角色调用同一契约；生效时业务 guard 忙碌即拒绝，不自动取消工作。包管理组件不直接获取应用业务服务，独立进程的代码使用还须另有 OS 锚证明。完整进程及页面退出规则见[正式加载与生效](../package-management/activation.md)。
 

@@ -10,6 +10,7 @@
 | --- | --- | --- |
 | [Run](run.md) | `harness-runs` | `harness.runs`，启动、取消、等待和临时视图查询 |
 | [RunRuntime](run-runtime.md) | `harness-run-runtime` | `harness.run-runtime`，运行期资源所有者 |
+| [上下文压缩](context-compaction.md) | `harness-context-compaction` | `harness.context-compaction`，为成功节点生成摘要并持有进行中的摘要调用 |
 | [协议 Agent 注册表](protocol-agent-registry.md) | `harness-protocol-agents` | `harness.protocol-agents`，准备绑定到驱动代的程序 |
 | [Responses Agent](responses-agent.md) | `harness-protocol-agent-responses` | 注册 Responses 驱动和 Loop 的配对 |
 | [Chat Completions Agent](chat-completions-agent.md) | `harness-protocol-agent-chat-completions` | 注册标准 Chat 配对 |
@@ -22,7 +23,8 @@
 
 [组合根](../../../packages/app-harness/src/core/index.ts) 在应用唯一的根 Context 上安装组件；没有 harness server 子 Context，也没有项目或任务 Context。它在尚无 `harness.protocol-agents` 服务时安装注册表，并为 `models.settings.protocols()` 已配置且本项目支持的协议安装绑定。
 
-- Run 注入 Session 两个端口、[Agent Prompt](../prompts/agent-prompts.md)、`models`、协议 Agent 注册表、RunRuntime、[Computer Operations](../computers/computer-operations.md) 和 [Projects](../sessions/projects.md)。
+- Run 注入 Session 两个端口、[Agent Prompt](../prompts/agent-prompts.md)、`models`、协议 Agent 注册表、RunRuntime、[Computer Operations](../computers/computer-operations.md)、[Projects](../sessions/projects.md) 和[上下文压缩](context-compaction.md)。
+- 上下文压缩注入 Session 两个端口、`models` 与 `models.settings`，不依赖 Run、RunRuntime 或协议 Agent 注册表。
 - RunRuntime 只注入 `harness.session-runs` 与 Computer Operations。Operations 按需准备固定执行 binding，通过 worker 代理派发；四工具服务由独立 worker 根的执行器持有。Runtime 不解释原生协议状态。
 - 协议注册表注入 `models`、`models.settings`、`models.protocols` 和 [Image Assets](../images/image-assets.md)。`models.settings` 用于核对历史重组涉及的提供方版本。每个绑定注入协议注册表与 `models.protocols`。文件正文由 Run 经 Session 读取后传入注册表。
 
@@ -39,6 +41,8 @@
 5. RunRuntime 在首次异步读取前同步接管 program。每次操作先持久化 intent，再检查停止状态，同步启动并登记句柄，等待 `result` 和 `done`，最后提交实际 observation。
 6. 协议 Loop 直接解释原生结果；需要计算工具时，Session 同事务接纳声明及独立恢复游标，Runtime 经 Computer Operations 的 scope 串行提交本机 worker，工具使用固定 workspacePath，再只发送新增工具结果。模型和计划调用不激活 computer。工具图片先与观察同事务保留，再附加用户图片块及资源引用。后续协议轮次的完整上下文由 execution 管理。
 7. Runtime 停止新操作、等待工具和模型实际退出；正常结束也关闭 Run 进程 scope 并保存通用清理操作的真实退出结果，关闭 program 后，才请求 Session 结算。成功结算把 Run、原生记录、上下文链节、结果引用、完整节点和终态事件放在同一事务；失败和取消不创建节点。
+
+上下文接近模型上限时，Run 之间由[上下文压缩](context-compaction.md)生成摘要：父节点已有摘要的 Run 以摘要开头，不再发送此前的历史；估算达到硬阈值而尚无摘要时，准入等待摘要完成；估算达到上限且无法压缩时，在接受之前以 `context-window-exceeded` 拒绝。Run 成功结算后达到软阈值，会在后台为结果节点生成摘要。细节见 [Run 的上下文压缩](run.md#上下文压缩)。
 
 `startRun()` 返回已启动或已结算的 Run；完成判断使用 `waitRun()`。取消请求并不代表资源已经退出。中止一个等待者只结束等待，不取消执行。
 

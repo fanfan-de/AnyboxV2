@@ -4,19 +4,19 @@
 日期：2026-12-06<br>
 状态：proposed，已开始 P0；探针与旧能力审计已落地，原生验收尚未完成
 
-[文档首页](README.md) · [Claude Agent 当前设计](claude-agent-design.md) · [本轮方向记录](../.agents/notes/proposed/architecture/2026-12-06-coding-workbench-plan.md)
+[文档首页](README.md) · [已退役 Claude Agent 设计](https://github.com/fanfan-de/AnyboxV2/blob/5e3abcd7c980d8ed1d099e071c75a967e8120d16/docs/claude-agent-design.md) · [本轮方向记录](../.agents/notes/proposed/architecture/2026-12-06-coding-workbench-plan.md)
 
-本文规划一个运行在 Anybox 内的开发工作台应用，参考 T3 Code 对现成 coding agents 的组织方式，以逐步替代当前 Claude Agent 为目标。计划版本与未来应用发行版本分开。用户已要求开始实施；实际进度和未通过项见 [P0 原生探针](coding-workbench-p0.md)，旧能力与迁入边界见[能力对照](coding-workbench-capability-audit.md)。
+本文规划一个运行在 Anybox 内的开发工作台应用，参考 T3 Code 对现成 coding agents 的组织方式，接续已于 2026-12-16 退役的 Claude Agent。计划版本与未来应用发行版本分开。用户已要求开始实施；实际进度和未通过项见 [P0 原生探针](coding-workbench-p0.md)，旧能力与迁入边界见[能力对照](coding-workbench-capability-audit.md)。
 
 ## 1. 已明确的目标与本稿假设
 
 **用户已明确：** 参考 T3 Code，制作替代当前 Claude Agent 的应用，先编写第一版计划；首版采用 **Claude + Codex 的最小开发工作台**。
 
-**本稿建议：** 用“开发工作台”作为工作名称；新应用拥有线程、工作区与任务状态，分别通过 Claude Agent SDK 和 Codex app-server 接入两个已确定的执行引擎。先完成可用的本机工作闭环，再通过旧数据迁入、能力对照与远端验收完成替代。
+**本稿建议：** 用“开发工作台”作为工作名称；新应用拥有线程、工作区与任务状态，分别通过 Claude Agent SDK 和 Codex app-server 接入两个已确定的执行引擎。先完成可用的本机工作闭环，再按能力对照与远端验收扩展；旧数据导入是否需要待用户决定。
 
-**本轮实施决策：** 工作名称采用“开发工作台”，独立技术身份使用 `coding-workbench`，保留旧应用并分阶段迁入。正式品牌、旧会话续接优先级及高级能力取舍仍待后续明确，不能将实施决策记为用户逐项确认。
+**本轮实施决策：** 工作名称采用“开发工作台”，独立技术身份使用 `coding-workbench`。原“保留旧应用并分阶段迁入”已被用户 2026-12-16 提前删除 Claude Agent 的决定取代，见[第 12 节](#12-旧应用退役与旧数据)。正式品牌、旧会话续接优先级及高级能力取舍仍待后续明确，不能将实施决策记为用户逐项确认。
 
-当前实施集中在 P0 的隔离探针、协议和生命周期验证；P0 门槛未通过前不注册半成品应用，不改变 `claude-agent` 的 ID、数据路径、权限或运行行为。
+当前实施集中在 P0 的隔离探针、协议和生命周期验证；P0 门槛未通过前不注册半成品应用；不复用已退役 `claude-agent` 的应用 ID 或数据路径。
 
 ## 2. 产品定位与成功标准
 
@@ -26,7 +26,7 @@
 
 首版成功标准是：用户可以在同一个应用中用 Claude 和 Codex 各自完成真实代码任务，查看历史与差异，安全停止任务，刷新或重开客户端后继续观察；任务的归属、完成状态及失败原因都可确认。首版不要求达到 T3 Code 的全部功能数量。
 
-“替代完成”另设门槛：旧数据有保留与访问路径，必要能力已对照验收，新旧应用不会并发写同一原生会话，旧入口和不再需要的运行代码得到明确退役。
+旧应用已先行退役，不再设“替代完成”门槛；若之后提供旧数据导入，仍须保证导入可查、不与其他写入者并发写同一原生会话。
 
 ## 3. 从 T3 Code 借鉴什么
 
@@ -67,7 +67,7 @@ Git 项目可使用原工作目录或创建独立 worktree。创建前说明来�
 
 ## 5. 交付范围
 
-| 范围 | 首个可用版本（P1–P3） | 替代验收（P4）或后续 |
+| 范围 | 首个可用版本（P1–P3） | 完整验收（P4）或后续 |
 | --- | --- | --- |
 | 执行引擎 | Claude + Codex，各自模型、参数与原生权限能力 | ACP 和其他引擎按需求增加 |
 | 项目与线程 | 项目目录、创建/改名/归档线程、分页历史、一线程一个活动 Run | 多仓库项目、复杂线程分叉 |
@@ -77,11 +77,11 @@ Git 项目可使用原工作目录或创建独立 worktree。创建前说明来�
 | 附件 | 承接当前常用图片/文本附件的受管上传、引用与限制，按引擎能力使用 | 其他媒体与更复杂附件处理 |
 | 多任务 | 独立工作目录的线程可并行；同一可写目录在应用内串行 | 应用级委派、跨机器子任务、工作流 |
 | 部署 | 优先 macOS 本机 Web/桌面与正式本机角色通道 | P4 验收应用自有远端服务；Windows/Linux 单独验收 |
-| 旧数据 | 保留原应用入口和数据；为迁入建立版本化方案 | P4 迁入、原生续接资格检查及退役 |
+| 旧数据 | 旧应用已退役，原数据保留在磁盘 | 是否提供只读导入及原生续接待用户决定 |
 
 首版不包含公网中继、原生手机 App、团队权限系统、完整 IDE、自动浏览器操作、定时任务或自动 PR 值守。这些能力需独立需求与资源归属设计；已有浏览器/终端外部工具仍由用户正常使用。
 
-现有 Claude 的 Skills/MCP/插件环境继续由原生引擎读取；首版必须正确承接其工具审批及必要的认证问答。高级管理面板、账号额度、子 Agent 详情和原生文件恢复的迁移顺序由 P0 对照决定，未迁入时不能宣布完整替代。
+现有 Claude 的 Skills/MCP/插件环境继续由原生引擎读取；首版必须正确承接其工具审批及必要的认证问答。高级管理面板、账号额度、子 Agent 详情和原生文件恢复的迁移顺序由 P0 对照决定，未承接时不能宣布达到原 Claude Agent 的能力。
 
 ## 6. 领域对象与数据所有权
 
@@ -119,11 +119,11 @@ Run 接受后固定目标；切换 UI 当前设备或修改默认模型只影响
 
 按真实资源所有权安排 Nya 组件：持久化、Run 准入与编排、两种 Provider 的进程资源、Git 操作，以及客户端连接/HTTP/通道观察。具体工厂、服务与 inject 在各阶段实现时确定；纯状态转换、投影、校验和配置数据不建立组件。每个实际新增组件同步增加模块手册。
 
-新应用可从现有 Claude Agent 选择性迁入 SDK/生命周期/网关实现并注明源码基线，但不运行时导入 `app-claude-agent`、`app-harness` 或 `app-personal-agent`，也不抽取跨应用业务框架。共享依赖限于已有公共 API、Nya、SQL、目录和凭据基础适配。`harness server` 名称继续专指 Anybox Harness 的服务端，本应用使用自己的服务名称。
+新应用可从已退役 Claude Agent 的提交 `5e3abcd` 选择性迁入 SDK/生命周期/网关实现并注明源码基线，但不运行时导入 `app-harness` 或 `app-personal-agent`，也不抽取跨应用业务框架。共享依赖限于已有公共 API、Nya、SQL、目录和凭据基础适配。`harness server` 名称继续专指 Anybox Harness 的服务端，本应用使用自己的服务名称。
 
 应用拥有独立 `package.json`、依赖、公开入口、构建与测试；注册准备只做纯构造。产物优先输出含 `manifest.json`、可运行载荷及完整依赖的可安装目录，沿用显式本地信任或正式签名规则，宿主不执行 npm/构建脚本。独立服务与 Anybox 注册复用同一业务装配，独立入口不依赖宿主实现；版本生效和旧 distribution 接入分别验证。
 
-建议为新应用选择独立业务库及资产路径，由唯一存储所有者排他持有；这不搬迁或拆分旧应用当前数据库。原生 Claude/Codex 会话、配置和认证仍按对应原生环境归属，应用数据库保存受限引用与自己的业务记录。
+建议为新应用选择独立业务库及资产路径，由唯一存储所有者排他持有；这不搬迁或拆分旧应用留下的数据库内容。原生 Claude/Codex 会话、配置和认证仍按对应原生环境归属，应用数据库保存受限引用与自己的业务记录。
 
 ## 8. Provider 契约与能力差异
 
@@ -179,19 +179,17 @@ Claude 可先保留当前每 Run 一个进程的方式。Codex 若复用一个 a
 
 Nya 组件 `apply` 完成初始化后返回，长期工作不阻塞启动。Effect 登记并等待自己的资源清理；组件通过本轮 `deps` 获取依赖，控制面需要当前服务时从根读取。浏览器、应用、Provider 与宿主使用锁分别履行各自生命周期，不能以“Agent 正在开发”绕过宿主退出保护。
 
-## 12. 旧应用迁入与退役
+## 12. 旧应用退役与旧数据
 
-P0 采用新应用身份及独立数据命名空间 `coding-workbench` / `packages/app-coding-workbench`；当前仅实现开发期探针，应用目录在 P1 创建。这样可在既有 Claude Agent 保持可用时验证新模型，代价是需要明确迁入流程。
+2026-12-16 用户决定提前删除 Claude Agent，不再等待本计划完成替代：`packages/app-claude-agent`、其默认组合注册、专属测试与组件文档已移除（[退役记录](../.agents/notes/implemented/simplification/2026-12-16-retire-claude-agent.md)）。最后的源码基线为提交 `5e3abcd`，下文以固定链接引用。新应用继续采用独立身份及数据命名空间 `coding-workbench` / `packages/app-coding-workbench`；P0 探针所需的 Claude Agent SDK 改为仓库根开发依赖，应用目录仍在 P1 创建。
 
-迁入分为三步：
+退役不删除数据：执行端业务库中 `claude-agent` 迁移域（v1–v6）的线程、Run、附件、审批与授权记录，客户端库中的 `claude_agent_client_*` 远端连接及系统凭据，以及用户 `~/.claude` 原生会话均原样保留，但当前没有代码读取。是否以及何时为开发工作台提供旧线程导入**尚待用户决定**；若需要，按下列原则实现只读导入，并以提交 `5e3abcd` 的存储格式和旧格式样本验证：
 
-1. **盘点与导出。** 列出旧线程、Run、附件、原生会话引用、授权及远端连接的实际格式。使用旧应用拥有的受控导出或停机后一致快照；不从运行中的数据库随意复制文件。导出不包含认证秘密，也不操作 Claude 原生会话文件。
-2. **幂等导入与验证。** 新应用保存来源实例/线程/修订和迁入记录，先导入为可查的历史，核对数量、附件摘要及原生引用。部分失败显示哪些记录成功；再次导入只观察或继续原操作。缺失的原生转录明确标注，不合成内容。
-3. **显式接管与退役。** 原生续接必须确认原环境、账号、工作区和会话兼容，证明旧应用及相关使用者已退出并阻止双方同时写入。无法证明时只读保留，或交接到新原生会话。旧会话授权不自动扩大或跨引擎复制；远端访问凭据由各应用自己的合法流程重新建立。
+1. **盘点与快照。** 依据旧 [Store 迁移](https://github.com/fanfan-de/AnyboxV2/blob/5e3abcd7c980d8ed1d099e071c75a967e8120d16/packages/app-claude-agent/src/core/store/component.ts)列出实际格式，在停机后的一致快照上读取；不包含认证秘密，不改写 Claude 原生会话文件。
+2. **幂等导入与验证。** 新应用保存来源实例/线程/修订和导入记录，先导入为可查历史，核对数量、附件摘要及原生引用；部分失败显示成功范围，再次导入只观察或继续原操作。缺失的原生转录明确标注，不合成内容。
+3. **原生续接。** 续接必须确认原环境、账号、工作区和会话兼容；旧会话授权不自动扩大或跨引擎复制，远端访问凭据由新应用自己的流程重新建立。
 
-开始在新应用写入后，旧库只能作为旧历史来源，不能宣称回退旧入口即可获得新历史。切换失败应保留可用入口、原数据和迁入回执，并展示哪些阶段已完成；不提供未经验证的自动双写或降级回滚。
-
-P4 按现有能力逐项列明“已迁入 / 有替代路径 / 暂保留旧入口”，至少覆盖：模型与权限、跨轮授权、MCP/认证问答、Skills、附件与追加输入、原生历史与子 Agent、账号额度、文件预览/恢复、本机及远端连接、退出保护。替代标准达成后，从正式组合撤下旧入口，同步删除无用旧运行实现、入口、专属测试及过期文档；仅保留实际需要的兼容读取/迁入代码和旧格式样本。原数据及原生 Claude 环境不随退役删除。
+旧应用的能力清单仍以[能力对照](coding-workbench-capability-audit.md)盘点，用于决定新应用的范围，不再作为撤下旧入口的门槛。
 
 ## 13. 实施顺序与阶段出口
 
@@ -203,14 +201,14 @@ P4 按现有能力逐项列明“已迁入 / 有替代路径 / 暂保留旧入�
 | P1：Claude 纵向闭环 | 新应用注册、存储、线程历史、Claude 适配、Run/审批/附件、最小界面、本机角色通道 | 从新装默认关闭到显式打开、完成/取消一轮、重启查看历史全部通过；不导入其他应用业务 |
 | P2：Codex 与通用契约 | Codex 适配、Provider 实例隔离、能力驱动 UI、原生续接、同线程准入及共享进程清理 | 两引擎通过相同行为用例；不同线程/实例互不误路由，停止一轮不影响另一轮 |
 | P3：可日常使用的工作台 | 项目/线程导航、worktree、文件/差异、可靠重连与草稿、主流程语言和窄窗口 | 两个独立 worktree 的真实任务并行完成；多客户端及首期故障矩阵通过，首个可用版本可发布试用 |
-| P4：完整替代 | 迁入工具、旧能力对照补齐、应用自有远端部署/连接、打包与生命周期验收、旧入口退役 | 数据与能力验收有证据；本机和远端运行/取消/断线可靠；无新旧原生会话并发写入；保留数据可查 |
+| P4：完整能力 | 旧能力对照补齐、应用自有远端部署/连接、打包与生命周期验收；如用户确认，再加旧数据只读导入 | 能力验收有证据；本机和远端运行/取消/断线可靠；若有导入，不双写原生会话且导入数据可查 |
 | P5：按需求扩展 | 跨引擎上下文交接、应用级委派、跨设备任务、PR/CI、终端/浏览器、自动化、ACP | 每项另立范围、资源所有权与验收，不反向阻塞 MVP |
 
 依赖顺序为 P0 → P1 → P2 → P3 → P4；P5 不属于本次承诺。每阶段落地时建立对应独立变更记录，更新本计划的实际状态和组件手册，避免一直保留未实现的目录或兼容层。
 
 ## 14. 验收与风险
 
-以下是实施期要证明的完整行为。P0 已执行的受控与真实探针范围见[验证记录](coding-workbench-p0.md#本机实际证据)，不能替代下表的完整验收。P1–P3 验收首期范围，迁入/远端在 P4 验收，跨引擎交接在其后续阶段验收。
+以下是实施期要证明的完整行为。P0 已执行的受控与真实探针范围见[验证记录](coding-workbench-p0.md#本机实际证据)，不能替代下表的完整验收。P1–P3 验收首期范围，远端及可选旧数据导入在 P4 验收，跨引擎交接在其后续阶段验收。
 
 | 场景 | 必须观察到的结果 |
 | --- | --- |
@@ -221,7 +219,7 @@ P4 按现有能力逐项列明“已迁入 / 有替代路径 / 暂保留旧入�
 | 同线程竞争、共享 Codex 进程、双账号实例 | 请求固定原线程/实例；无串话、串凭据或连带取消 |
 | 同目录任务、外部文件修改、脏 worktree 删除 | 应用内写入准入符合规则；差异说明真实基线；不清除用户改动 |
 | 缺失原生会话、交接超限、附件不可用 | 保留可查历史及来源，说明限制，不假装原生无损续接 |
-| 新旧应用交接、部分迁入失败 | 不双写原生会话，幂等恢复原迁入；旧数据和未迁入项可查 |
+| （可选）旧数据导入部分失败 | 不双写原生会话，幂等恢复原导入；旧数据和未导入项可查 |
 | 本机正式安装、版本生效、卸载 | 纯注册无业务初始化；guard/dispose 与使用锁生效；默认保留数据 |
 | 远端设备与浏览器位置不同 | 路径、Git、凭据及任务固定在目标执行设备；断线不转到本机执行 |
 
@@ -235,13 +233,13 @@ P4 按现有能力逐项列明“已迁入 / 有替代路径 / 暂保留旧入�
 
 当前完成：实施技术身份、旧能力/数据格式对照、默认静态检查、显式无模型协议与 live 探针、受控进程/回调生命周期测试。本机 `--protocol` 实测确认 Claude 0.3.301 SDK / 2.1.301 native 控制握手、Codex 0.173.0-alpha.4.1 握手和两个独立线程创建/读取，以及本次所有进程退出；两边均未发送模型输入。初期 Codex 采用每活动线程独占进程，不建设共享池。
 
-P0 仍未通过：空测试配置没有可用认证，未完成真实模型、续接及审批验收；审批允许/问答、后台任务退出及唯一原生会话写入权等门槛仍需实现和证明。详细缺口与可复现命令见 [P0 文档](coding-workbench-p0.md)。P1–P4 尚未开始，没有新应用安装包或迁入结果。现有 Claude Agent 继续按当前契约运行。
+P0 仍未通过：空测试配置没有可用认证，未完成真实模型、续接及审批验收；审批允许/问答、后台任务退出及唯一原生会话写入权等门槛仍需实现和证明。详细缺口与可复现命令见 [P0 文档](coding-workbench-p0.md)。P1–P4 尚未开始，没有新应用安装包。Claude Agent 已于 2026-12-16 退役，当前没有可用的 Claude 应用。
 
 用户已确认暂无专用已登录配置，先完成探针与可运行验证；无认证协议模式提供独立通过状态，不据此推进 P1。后续在专用已认证原生配置中完成模型探针，并补齐 P0 剩余退出/权限证据；通过后进入 P1 的 Claude 纵向闭环。正式品牌、高级能力优先级和旧会话接管仍按能力对照逐项确认。
 
 ## 16. 现状与参考入口
 
-- 当前实现：[应用定义](../packages/app-claude-agent/src/definition.ts)、[SDK 端口](../packages/app-claude-agent/src/core/sdk/port.ts)、[业务装配](../packages/app-claude-agent/src/server-runtime.ts)、[存储与实际迁移](../packages/app-claude-agent/src/core/store/component.ts)。存储当前含 v1–v6，不能只按早期设计中的 v4 表述规划迁移。
-- 当前行为：[Claude Agent 设计](claude-agent-design.md)、[组件手册](modules/claude-agent/README.md)、[本机角色通道](modules/claude-agent/local-execution.md)、[原生能力审计](claude-agent-sdk-api-audit-2026-10-18.md)。审计用于盘点，能力和版本实施前再以源码及实际原生版本核对。
+- 已退役实现（提交 `5e3abcd`）：[应用定义](https://github.com/fanfan-de/AnyboxV2/blob/5e3abcd7c980d8ed1d099e071c75a967e8120d16/packages/app-claude-agent/src/definition.ts)、[SDK 端口](https://github.com/fanfan-de/AnyboxV2/blob/5e3abcd7c980d8ed1d099e071c75a967e8120d16/packages/app-claude-agent/src/core/sdk/port.ts)、[业务装配](https://github.com/fanfan-de/AnyboxV2/blob/5e3abcd7c980d8ed1d099e071c75a967e8120d16/packages/app-claude-agent/src/server-runtime.ts)、[存储与实际迁移](https://github.com/fanfan-de/AnyboxV2/blob/5e3abcd7c980d8ed1d099e071c75a967e8120d16/packages/app-claude-agent/src/core/store/component.ts)。存储当前含 v1–v6，不能只按早期设计中的 v4 表述规划迁移。
+- 已退役行为：[Claude Agent 设计](https://github.com/fanfan-de/AnyboxV2/blob/5e3abcd7c980d8ed1d099e071c75a967e8120d16/docs/claude-agent-design.md)、[组件手册](https://github.com/fanfan-de/AnyboxV2/blob/5e3abcd7c980d8ed1d099e071c75a967e8120d16/docs/modules/claude-agent/README.md)、[本机角色通道](https://github.com/fanfan-de/AnyboxV2/blob/5e3abcd7c980d8ed1d099e071c75a967e8120d16/docs/modules/claude-agent/local-execution.md)、[原生能力审计](https://github.com/fanfan-de/AnyboxV2/blob/5e3abcd7c980d8ed1d099e071c75a967e8120d16/docs/claude-agent-sdk-api-audit-2026-10-18.md)。审计用于盘点，能力和版本实施前再以源码及实际原生版本核对。
 - 宿主约束：[应用开发](application-development.md)、[应用包与生命周期](application-packages-design.md)、[独立业务服务](application-standalone-services.md)、[应用私有连接](application-client-isolation.md)、[命名](naming.md)。
 - T3 源码基线：[Claude 适配器](https://github.com/pingdotgg/t3code/blob/d7cdf038b012f3534a5fdb8c4f010c368a5f0a01/apps/server/src/orchestration-v2/Adapters/ClaudeAdapterV2.ts)、[Codex 适配器](https://github.com/pingdotgg/t3code/blob/d7cdf038b012f3534a5fdb8c4f010c368a5f0a01/apps/server/src/orchestration-v2/Adapters/CodexAdapterV2.ts)、[领域词汇](https://github.com/pingdotgg/t3code/blob/d7cdf038b012f3534a5fdb8c4f010c368a5f0a01/docs/internals/00_glossary.md)。本文为适配 Anybox 的建议，未复制其业务实现。

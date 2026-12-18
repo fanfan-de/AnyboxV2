@@ -88,7 +88,7 @@ Agent 迭代时修改工作目录，提升 `manifest.version`，同步资源索�
 
 ## 声明目录
 
-从 `@anybox/application-api/node` 导入 `ApplicationRegistration`；使用 Nya 根的应用从 `/nya` 导入对应特化类型，将入口加入 `packages/distribution/src/entrypoints/` 的正式组合目录。通用客户端 `packages/host/src/client.ts` 与执行端 `packages/host/src/execution.ts` 显式接收 `applications`，空数组是合法空宿主；它们不选择具体应用。默认 CLI 入口保留 Anybox Harness 目录和配置兼容，harness server 默认包装器位于 `packages/distribution/src/composition/harness-server.ts`。保留 Anybox Harness 时加入 `harnessClientApplication(options)` 或 `harnessServerApplication(config,options)`；各入口的宿主资源仍只安装一次。Claude Agent（`claudeAgentClientApplication` / `claudeAgentServerApplication`，见 [设计](claude-agent-design.md)）是正式目录里第二个完整示例：两侧分别注册。正式安装的本机角色通过应用自己的私有通道协议衔接，不建立设备连接或发行访问令牌；远端执行设备仍通过应用自己的连接存储、凭据、转发与管理界面访问，不依赖 Harness。旧 distribution 完整组合保留兼容连接路径，D3 迁入尚未完成。
+从 `@anybox/application-api/node` 导入 `ApplicationRegistration`；使用 Nya 根的应用从 `/nya` 导入对应特化类型，将入口加入 `packages/distribution/src/entrypoints/` 的正式组合目录。通用客户端 `packages/host/src/client.ts` 与执行端 `packages/host/src/execution.ts` 显式接收 `applications`，空数组是合法空宿主；它们不选择具体应用。默认 CLI 入口保留 Anybox Harness 目录和配置兼容，harness server 默认包装器位于 `packages/distribution/src/composition/harness-server.ts`。保留 Anybox Harness 时加入 `harnessClientApplication(options)` 或 `harnessServerApplication(config,options)`；各入口的宿主资源仍只安装一次。Personal Agent（`personalAgentClientApplication` / `personalAgentServerApplication`）是正式目录里另一个完整示例：两侧分别注册，执行设备通过应用自己的连接存储、凭据、转发与管理界面访问，不依赖 Harness。正式安装的同包角色可经宿主私有通道衔接（见[正式加载与生效](modules/package-management/activation.md)）；旧 distribution 完整组合保留兼容连接路径，D3 迁入尚未完成。
 
 客户端工厂从 `packages/app-harness/src/client/registration.ts` 导入，服务端工厂从 `packages/app-harness/src/registration.ts` 导入。两侧只共享 `definition.ts` 的纯产品元数据；不要使用重新导出双方运行时的聚合入口，否则纯客户端也会加载执行端依赖。
 
@@ -215,9 +215,9 @@ interface ApplicationLocaleContext {
 
 应用自行决定支持语言、实际语言、字典、格式化与缺失词条回退。旧宿主或独立嵌入入口缺少 `context.locale` 时仍应能挂载；来源读取或订阅失败时继续使用自己的默认或最后已接受语言，不能因偏好不可用退出应用。订阅在应用自己的 `dispose()` 中注销。语言更新只刷新自有文本和安全属性，保留草稿、焦点、选区、滚动和在途业务；不借助 `setActive/canClose/dispose`、重挂载、页面 reload 或业务控制完成切换。宿主只改外壳；应用为自己的实际语言设置容器 `lang`，保留原文的子区域可单独标注语言。
 
-当前宿主与 Claude Agent 使用各自的静态字典和独立 i18next 实例；[Claude 浏览器适配](../packages/app-claude-agent/src/web/i18n.ts) 是应用自行消费语言建议的示例。宿主不注册业务词条、不扫描应用 DOM，不要求应用使用特定翻译库或 Nya 组件。界面语言不改 Prompt、模型工具声明、用户内容、原生协议或持久历史，也不向 execution/worker 引入全局 locale。现行应用仍是同源 ESM 与同根受信代码，`readonly`、服务名和词条归属约定不构成恶意应用权限隔离。
+当前宿主使用自己的静态字典和独立 i18next 实例；已退役的 Claude Agent 曾是应用侧试点，其[浏览器适配](https://github.com/fanfan-de/AnyboxV2/blob/5e3abcd7c980d8ed1d099e071c75a967e8120d16/packages/app-claude-agent/src/web/i18n.ts)可作为应用自行消费语言建议的历史参考。宿主不注册业务词条、不扫描应用 DOM，不要求应用使用特定翻译库或 Nya 组件。界面语言不改 Prompt、模型工具声明、用户内容、原生协议或持久历史，也不向 execution/worker 引入全局 locale。现行应用仍是同源 ESM 与同根受信代码，`readonly`、服务名和词条归属约定不构成恶意应用权限隔离。
 
-本轮是 Web 试点：Anybox 菜单、外壳管理文案与 Claude 主流程已接入；包安装面板、Anybox Harness、Claude 的部分管理面板及 Electron 原生菜单/弹窗仍有未迁移内容，不代表整个产品已双语。Claude 的准确覆盖见[应用模块说明](modules/claude-agent/README.md#界面语言试点)。行为入口为 [`packages/host/tests/locale.test.mjs`](../packages/host/tests/locale.test.mjs) 和 [`tests/application-shell.test.mjs`](../tests/application-shell.test.mjs)；浏览器验收仍需针对真实构建产物执行，下述夹具不替代跨平台验收。
+Web 试点中 Anybox 菜单与外壳管理文案已接入；包安装面板、Anybox Harness、Personal Agent 及 Electron 原生菜单/弹窗仍有未迁移内容，不代表整个产品已双语。原 Claude Agent 主流程试点已随应用退役移除。行为入口为 [`packages/host/tests/locale.test.mjs`](../packages/host/tests/locale.test.mjs) 和 [`tests/application-shell.test.mjs`](../tests/application-shell.test.mjs)；浏览器验收仍需针对真实构建产物执行，下述夹具不替代跨平台验收。
 
 样式限定应用容器，资源清单包含所有相对 import、模板和样式引用。运行 `npm run build` 验证图；新增入口的工厂文件不可出现在浏览器图中。入口通过同源原生 ESM 导入，不公开本地磁盘路径。
 

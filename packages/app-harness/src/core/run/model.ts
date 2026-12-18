@@ -5,7 +5,7 @@ export type ModelFailureCategory =
   | 'model-unavailable' | 'dependency-unavailable' | 'unsupported-request' | 'timeout'
   | 'provider-failure' | 'invalid-response' | 'cleanup-failure'
   | 'credential-missing' | 'credential-unavailable' | 'incomplete-response' | 'refused-response'
-  | 'resource-unavailable' | 'invalid-resource' | 'request-too-large'
+  | 'resource-unavailable' | 'invalid-resource' | 'request-too-large' | 'context-window-exceeded'
 
 export interface ModelFailure extends Error { readonly category: ModelFailureCategory }
 
@@ -24,6 +24,7 @@ const messages: Record<ModelFailureCategory, string> = {
   'resource-unavailable': 'input image is unavailable',
   'invalid-resource': 'input image failed integrity validation',
   'request-too-large': 'conversation images exceed the request size limit',
+  'context-window-exceeded': 'conversation exceeds the model context window',
 }
 
 export function modelFailure(category: ModelFailureCategory): ModelFailure {
@@ -41,7 +42,7 @@ export function normalizeModelFailure(error: unknown): ModelFailure {
   switch (error.code) {
     case 'credential-missing': case 'credential-unavailable': case 'timeout':
     case 'invalid-response': case 'cleanup-failure': case 'provider-failure': return modelFailure(error.code)
-    case 'resource-unavailable': case 'invalid-resource': case 'request-too-large': return modelFailure(error.code)
+    case 'resource-unavailable': case 'invalid-resource': case 'request-too-large': case 'context-window-exceeded': return modelFailure(error.code)
     case 'invalid-config': case 'capability-unsupported': return modelFailure('unsupported-request')
     case 'cancelled': case 'closed': case 'protocol-unavailable': return modelFailure('dependency-unavailable')
     default: return modelFailure('model-unavailable')

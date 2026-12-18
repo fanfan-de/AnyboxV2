@@ -27,7 +27,9 @@ import type { ApplicationHistory, NativeHistory, NativeInitialization, NativeRun
 import type { PromptSnapshot } from '../prompt/domain.js'
 import type { LocalStoragePort, StorageMigration, StorageReader, StorageRow, StorageTransaction } from '@anybox/storage-sqlite/port'
 import { assemblePath, treeError, createSession, deriveSessionTitle, resolveSessionModel, sessionDefaultsConflict, agentToolsConflict } from './domain.js'
-import type { Session, SessionDefaults, AgentToolsSelection, ConversationNode } from './domain.js'
+import type { Session, SessionDefaults, AgentToolsSelection, ConversationNode, ContextCompaction } from './domain.js'
+import { applicationSpan, nativeSpan, summaryEvent, knownSummaryVersion, validSummary } from './history-boundary.js'
+import type { HistorySpan } from './history-boundary.js'
 import { createToolSelection, defaultToolIds, getToolById, legacyToolSelection } from '../tool/catalog.js'
 import type { ToolSelectionSnapshot } from '../tool/catalog.js'
 import { requestCancellation, settleRun, validateRunInput } from '../run/domain.js'
@@ -282,6 +284,29 @@ const migrations: readonly StorageMigration[] = [{
     tx.execute(`CREATE TRIGGER harness_sessions_workspace_bindings_immutable BEFORE UPDATE OF workspace_bindings_json ON harness_sessions
       BEGIN SELECT RAISE(ABORT, 'Session workspace selection is immutable'); END`)
   },
+}, {
+  version: 16,
+  up(tx) {
+    // Only completed summaries are stored. Each covers one successful node; earlier nodes and records are never rewritten.
+    tx.execute(`CREATE TABLE harness_context_compactions (
+      id TEXT PRIMARY KEY, session_id TEXT NOT NULL REFERENCES harness_sessions(id),
+      covered_node_id TEXT NOT NULL UNIQUE REFERENCES harness_nodes(id),
+      covered_context_ref TEXT NOT NULL REFERENCES harness_native_contexts(id),
+      summary TEXT NOT NULL, instruction_version INTEGER NOT NULL CHECK(instruction_version > 0),
+      model_id TEXT NOT NULL, model_revision INTEGER NOT NULL, protocol_id TEXT NOT NULL,
+      tokens_before INTEGER NOT NULL CHECK(tokens_before >= 0), tokens_after INTEGER NOT NULL CHECK(tokens_after >= 0),
+      created_at TEXT NOT NULL
+    )`)
+    tx.execute('CREATE INDEX harness_context_compactions_session ON harness_context_compactions(session_id, created_at, id)')
+    tx.execute(`CREATE TRIGGER harness_context_compactions_immutable BEFORE UPDATE ON harness_context_compactions
+      BEGIN SELECT RAISE(ABORT, 'native records are immutable'); END`)
+    tx.execute(`CREATE TRIGGER harness_context_compactions_retained BEFORE DELETE ON harness_context_compactions
+      BEGIN SELECT RAISE(ABORT, 'native records are retained'); END`)
+    tx.execute(`ALTER TABLE harness_runs ADD COLUMN compaction_id TEXT REFERENCES harness_context_compactions(id)
+      CHECK(compaction_id IS NULL OR application_prefix = 1)`)
+    tx.execute(`CREATE TRIGGER harness_runs_compaction_immutable BEFORE UPDATE OF compaction_id ON harness_runs
+      BEGIN SELECT RAISE(ABORT, 'Run input history is immutable'); END`)
+  },
 }]
 
 function environmentSelection(reader: StorageReader, id: string, fallback: readonly string[], session = false): EnvironmentSelection {
@@ -341,7 +366,7 @@ function runResume(reader: StorageReader, id: string): RunResumeRecord | undefin
   const initialization = reader.get('SELECT payload_json FROM harness_native_initializations WHERE id = ?', [required(row, 'initialization_id')])!
   const parentContextRef = optional(row, 'parent_context_ref') ?? null
   const parentNodeId = run.history.kind === 'tree' ? run.history.parentNodeId : null
-  const portable = row.application_prefix === 1 && parentNodeId !== null ? applicationHistory(reader, run.sessionId, parentNodeId) : undefined
+  const portable = row.application_prefix === 1 && parentNodeId !== null ? applicationHistory(reader, run.sessionId, parentNodeId, run.compactionId) : undefined
   const history = !portable && parentNodeId !== null ? nativeHistory(reader, run.sessionId, parentNodeId) : undefined
   if ((portable?.contextRef ?? history?.contextRef ?? null) !== parentContextRef) throw treeError('invalid-history')
   return Object.freeze({ run, access: readRunAccess(reader, id), projectId: required(session, 'project_id'), initialization: JSON.parse(required(initialization, 'payload_json')) as NativeInitialization,
@@ -494,6 +519,8 @@ function completedPath(reader: StorageReader, sessionId: string, parentNodeId: s
     modelSnapshot: NativeModelSnapshot
     checkpoint: string
     applicationPrefix: boolean
+    compactionId?: string
+    parentContextRef: string | null
   }[] = []
   const seen = new Set<string>()
   let nodeId: string | null = parentNodeId, expectedRef: string | undefined
@@ -509,7 +536,8 @@ function completedPath(reader: StorageReader, sessionId: string, parentNodeId: s
     if (run.protocolBinding?.protocolId !== protocolId || run.modelSnapshot?.schemaVersion !== 3 || run.modelSnapshot.protocolId !== protocolId ||
       (child && !child.applicationPrefix && child.binding.protocolId !== protocolId)) throw treeError('invalid-history')
     steps.push({ runId: run.id, contextRef, binding: run.protocolBinding, modelSnapshot: run.modelSnapshot,
-      checkpoint: required(row, 'checkpoint_json'), applicationPrefix: row.application_prefix === 1 })
+      checkpoint: required(row, 'checkpoint_json'), applicationPrefix: row.application_prefix === 1,
+      ...(run.compactionId === undefined ? {} : { compactionId: run.compactionId }), parentContextRef: nextRef ?? null })
     expectedRef = nextRef
     nodeId = nextNode ?? null
   }
@@ -529,10 +557,43 @@ function portablePath(reader: StorageReader, steps: readonly CompletedStep[]): r
   return Object.freeze(steps.flatMap(step => portableHistory(readCompletedRecords(reader, step))))
 }
 
-function applicationHistory(reader: StorageReader, sessionId: string, parentNodeId: string): ApplicationHistory {
+function compactionFromRow(row: StorageRow): ContextCompaction {
+  const tokens = (key: string) => {
+    const value = row[key]
+    if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 0) throw treeError('invalid-history')
+    return value
+  }
+  const compaction: ContextCompaction = { id: required(row, 'id'), sessionId: required(row, 'session_id'), coveredNodeId: required(row, 'covered_node_id'),
+    coveredContextRef: required(row, 'covered_context_ref'), summary: required(row, 'summary'), instructionVersion: tokens('instruction_version'),
+    modelId: required(row, 'model_id'), modelRevision: tokens('model_revision'), protocolId: required(row, 'protocol_id'),
+    tokensBefore: tokens('tokens_before'), tokensAfter: tokens('tokens_after'), createdAt: required(row, 'created_at') }
+  if (!validSummary(compaction.summary) || !knownSummaryVersion(compaction.instructionVersion)) throw treeError('invalid-history')
+  return Object.freeze(compaction)
+}
+
+/** A compaction is usable only on the exact context it was generated for. */
+function requireCompaction(reader: StorageReader, sessionId: string, id: string, coveredContextRef: string): ContextCompaction {
+  const row = reader.get('SELECT * FROM harness_context_compactions WHERE id = ? AND session_id = ?', [id, sessionId])
+  if (!row) throw treeError('invalid-history')
+  const compaction = compactionFromRow(row)
+  if (compaction.coveredContextRef !== coveredContextRef) throw treeError('invalid-history')
+  return compaction
+}
+
+function spanEvents(reader: StorageReader, sessionId: string, span: HistorySpan<CompletedStep>): readonly PortableHistoryEvent[] {
+  if (!span.compaction) return portablePath(reader, span.steps)
+  const compaction = requireCompaction(reader, sessionId, span.compaction.id, span.compaction.coveredContextRef)
+  return Object.freeze([summaryEvent(compaction.summary, compaction.instructionVersion), ...portablePath(reader, span.steps)])
+}
+
+/** With `compactionId`, the history a new Run on this parent starts from: that summary alone. */
+function applicationHistory(reader: StorageReader, sessionId: string, parentNodeId: string, compactionId?: string): ApplicationHistory {
   const path = completedPath(reader, sessionId, parentNodeId)
   if (!path) throw treeError('invalid-history')
-  return Object.freeze({ contextRef: path.steps.at(-1)!.contextRef, events: portablePath(reader, path.steps),
+  const contextRef = path.steps.at(-1)!.contextRef
+  const span = compactionId === undefined ? applicationSpan(path.steps) : { compaction: { id: compactionId, coveredContextRef: contextRef }, steps: [] }
+  // Every ancestor's provider scope still applies: a summary is derived from all of them.
+  return Object.freeze({ contextRef, events: spanEvents(reader, sessionId, span),
     modelSnapshots: Object.freeze(path.steps.map(step => step.modelSnapshot)) })
 }
 
@@ -540,11 +601,9 @@ function nativeHistory(reader: StorageReader, sessionId: string, parentNodeId: s
   const path = completedPath(reader, sessionId, parentNodeId)
   if (!path) return undefined
   const last = path.steps.at(-1)!
-  // The latest translated Run fixes the prefix representation of the following native suffix.
-  let prefixBoundary = path.steps.length - 1
-  while (prefixBoundary >= 0 && !path.steps[prefixBoundary]!.applicationPrefix) prefixBoundary--
-  const applicationPrefix = prefixBoundary > 0 ? portablePath(reader, path.steps.slice(0, prefixBoundary)) : undefined
-  const records = path.steps.slice(Math.max(0, prefixBoundary)).flatMap(step => readCompletedRecords(reader, step))
+  const span = nativeSpan(path.steps)
+  const applicationPrefix = span.prefix && spanEvents(reader, sessionId, span.prefix)
+  const records = span.steps.flatMap(step => readCompletedRecords(reader, step))
   return Object.freeze({ contextRef: last.contextRef, initialization: path.initialization, modelSnapshot: last.modelSnapshot,
     binding: last.binding, records: Object.freeze(records), checkpoint: JSON.parse(last.checkpoint) as JsonValue,
     ...(applicationPrefix ? { applicationPrefix } : {}) })
@@ -692,6 +751,7 @@ function runFromRow(row: StorageRow): Run {
     ...(optional(row, 'native_input_json') ? { nativeInput: JSON.parse(required(row, 'native_input_json')) as NativeRunInput } : {}),
     ...(optional(row, 'unit_bindings_json') ? { units: validateRunUnitBindings(JSON.parse(required(row, 'unit_bindings_json'))) } : {}),
     ...(typeof row.estimated_input_tokens === 'number' ? { estimatedInputTokens: row.estimated_input_tokens } : {}),
+    ...(optional(row, 'compaction_id') ? { compactionId: required(row, 'compaction_id') } : {}),
     ...(legacyModelSnapshot ? { legacyModelSnapshot } : {}),
     ...(optional(row, 'output') === undefined ? {} : { output: optional(row, 'output') }),
     ...(optional(row, 'error') === undefined ? {} : { error: optional(row, 'error') }),
@@ -933,6 +993,7 @@ export async function openSqliteSessionRecords(
         if (session.historyMode !== 'native-local-v1') throw treeError('legacy-session-readonly')
         if (!native || model.schemaVersion !== 3 || (input.parentNodeId === null) !== (native.parentContextRef === null) ||
           (native.applicationPrefix !== undefined && (native.applicationPrefix !== true || input.parentNodeId === null)) ||
+          (native.compactionId !== undefined && (typeof native.compactionId !== 'string' || !native.compactionId || native.applicationPrefix !== true)) ||
           (native.estimatedInputTokens !== undefined && (!Number.isSafeInteger(native.estimatedInputTokens) || native.estimatedInputTokens < 0))) throw treeError('invalid-history')
         if (session.toolEnvironments && native.initialization.schemaVersion !== 3) throw treeError('history-incompatible')
         if (native.initialization.schemaVersion !== 1 && !isDeepStrictEqual(native.initialization.toolSelection, session.toolSelection)) throw treeError('history-incompatible')
@@ -953,6 +1014,9 @@ export async function openSqliteSessionRecords(
             (!native.applicationPrefix && optional(parent, 'context_protocol_id') !== binding.protocolId)) throw treeError('invalid-history')
           initializationId = required(parent, 'initialization_id')
           if (!savedInitialization || required(savedInitialization, 'id') !== initializationId) throw treeError('invalid-history')
+          // The summary must have been generated for exactly this parent node and its context.
+          if (native.compactionId !== undefined &&
+            requireCompaction(tx, input.sessionId, native.compactionId, native.parentContextRef!).coveredNodeId !== input.parentNodeId) throw treeError('invalid-history')
         } else if (savedInitialization) {
           initializationId = required(savedInitialization, 'id')
         } else {
@@ -992,12 +1056,12 @@ export async function openSqliteSessionRecords(
           id, session_id, idempotency_key, input, status, created_at, updated_at,
           prompts_json, model_snapshot_json, history_kind, parent_node_id, context_version, model_id, requested_model_id,
           binding_json, native_input_json, initialization_id, parent_context_ref, execution_json, unit_bindings_json,
-          application_prefix, estimated_input_tokens
-        ) VALUES (?, ?, ?, ?, 'running', ?, ?, ?, ?, 'tree', ?, 'native-local-v1', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, [
+          application_prefix, estimated_input_tokens, compaction_id
+        ) VALUES (?, ?, ?, ?, 'running', ?, ?, ?, ?, 'tree', ?, 'native-local-v1', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, [
           id, input.sessionId, input.idempotencyKey, input.input, now, now,
           serialize(prompts), serialize(model), input.parentNodeId, model.modelId, input.modelId ?? null,
           serialize(binding), serialize(native.input), initializationId, native.parentContextRef, serialize(execution), units ? serialize(units) : null,
-          native.applicationPrefix ? 1 : 0, native.estimatedInputTokens ?? null,
+          native.applicationPrefix ? 1 : 0, native.estimatedInputTokens ?? null, native.compactionId ?? null,
         ])
         if (manager) {
           if (!native.access || native.access.agentId !== session.agentId ||
@@ -1046,7 +1110,54 @@ export async function openSqliteSessionRecords(
       return Object.freeze(JSON.parse(required(initialization, 'payload_json')) as NativeInitialization)
     }) },
     loadNativeHistory(sessionId, parentNodeId) { return db.read(reader => nativeHistory(reader, sessionId, parentNodeId)) },
-    loadApplicationHistory(sessionId, parentNodeId) { return db.read(reader => applicationHistory(reader, sessionId, parentNodeId)) },
+    loadApplicationHistory(sessionId, parentNodeId, compactionId) { return db.read(reader => applicationHistory(reader, sessionId, parentNodeId, compactionId)) },
+    loadCompactionSource(sessionId, nodeId) {
+      return db.read(reader => {
+        const path = completedPath(reader, sessionId, nodeId)
+        if (!path) throw treeError('invalid-history')
+        const span = applicationSpan(path.steps)
+        const prior = span.compaction && requireCompaction(reader, sessionId, span.compaction.id, span.compaction.coveredContextRef)
+        return Object.freeze({ contextRef: path.steps.at(-1)!.contextRef, ...(prior ? { priorSummary: prior.summary } : {}),
+          events: portablePath(reader, span.steps), modelSnapshots: Object.freeze(path.steps.map(step => step.modelSnapshot)) })
+      })
+    },
+    findContextCompaction(sessionId, nodeId) {
+      return db.read(reader => {
+        requireSession(reader, sessionId)
+        const row = reader.get('SELECT * FROM harness_context_compactions WHERE session_id = ? AND covered_node_id = ?', [sessionId, nodeId])
+        return row ? compactionFromRow(row) : undefined
+      })
+    },
+    getContextCompaction(sessionId, id) {
+      return db.read(reader => {
+        requireSession(reader, sessionId)
+        const row = reader.get('SELECT * FROM harness_context_compactions WHERE session_id = ? AND id = ?', [sessionId, id])
+        return row ? compactionFromRow(row) : undefined
+      })
+    },
+    saveContextCompaction(input) {
+      return db.transaction(tx => {
+        const session = tx.get('SELECT archived_at, history_mode FROM harness_sessions WHERE id = ?', [input.sessionId])
+        if (!session) throw new Error(`unknown session ${input.sessionId}`)
+        if (required(session, 'history_mode') !== 'native-local-v1') throw treeError('legacy-session-readonly')
+        // A summary that finishes after archival is discarded with its model output.
+        if (optional(session, 'archived_at') !== undefined) throw treeError('session-archived')
+        const node = completedNode(tx, input.sessionId, input.coveredNodeId)
+        if (!node) throw treeError('node-not-found')
+        if (!optional(node, 'id') || optional(node, 'context_id') !== input.coveredContextRef) throw treeError('invalid-history')
+        const existing = tx.get('SELECT * FROM harness_context_compactions WHERE covered_node_id = ?', [input.coveredNodeId])
+        // Concurrent generations for one node keep the first committed summary.
+        if (existing) return { compaction: compactionFromRow(existing), created: false }
+        const counts = [input.modelRevision, input.tokensBefore, input.tokensAfter]
+        if (!validSummary(input.summary) || !knownSummaryVersion(input.instructionVersion) || !input.id || !input.modelId || !input.protocolId ||
+          counts.some(value => !Number.isSafeInteger(value) || value < 0)) throw treeError('invalid-history')
+        tx.execute(`INSERT INTO harness_context_compactions (id, session_id, covered_node_id, covered_context_ref, summary, instruction_version,
+          model_id, model_revision, protocol_id, tokens_before, tokens_after, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          [input.id, input.sessionId, input.coveredNodeId, input.coveredContextRef, input.summary, input.instructionVersion,
+            input.modelId, input.modelRevision, input.protocolId, input.tokensBefore, input.tokensAfter, input.createdAt])
+        return { compaction: compactionFromRow(tx.get('SELECT * FROM harness_context_compactions WHERE id = ?', [input.id])!), created: true }
+      })
+    },
     getCompletedContextRef(sessionId, nodeId, runId) { return db.read(reader => {
       const parent = completedNode(reader, sessionId, nodeId)
       if (!parent) return undefined

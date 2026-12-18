@@ -21,6 +21,14 @@ export function native(value: unknown): NativeObject { if (!record(value) || !js
 export function string(value: unknown): string { if (typeof value !== 'string') throw modelsError('invalid-response'); return value; }
 export function nonempty(value: unknown): string { const result = string(value); if (!result.trim()) throw modelsError('invalid-response'); return result; }
 export function array(value: unknown): JsonValue[] { if (!Array.isArray(value)) throw modelsError('invalid-response'); return value; }
+/** Only a provider's structured code identifies a context-window overflow; error messages are never parsed. */
+export function contextWindowExceeded(error: unknown): boolean { return record(error) && error.code === 'context_length_exceeded'; }
+/** Projection for HTTP error bodies of OpenAI-compatible endpoints; every other body keeps the default category. */
+export const contextWindowRequestOptions = Object.freeze({
+  classifyHttpError: (body: unknown) => record(body) && contextWindowExceeded(body.error) ? 'context-window-exceeded' as const : undefined,
+  // An overflow is a rejected request. Server failures keep their body unread and their category.
+  classifyHttpStatus: (status: number) => status >= 400 && status < 500,
+});
 export function parseJson(value: string): unknown { try { return JSON.parse(value) as unknown; } catch { throw modelsError('invalid-response'); } }
 export function index(value: unknown): number { if (!Number.isSafeInteger(value) || Number(value) < 0) throw modelsError('invalid-response'); return Number(value); }
 export function validateProvider(provider: ProviderSettingsInput, protocolId: string): void {

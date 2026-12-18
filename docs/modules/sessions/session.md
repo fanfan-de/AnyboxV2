@@ -67,7 +67,10 @@ Agent 工具选择使用统一工具库的稳定 toolId，可跨 Codex、Claude 
 | `registerRun(id, input, now, prompts, model, native)` | 原子复核并接受 Run，返回 `{ run, created }`；`native.units` 存在时经单元附着组件 `requireApprovedIn` 复核并固定到 Run |
 | `loadNativeInitialization(sessionId)` | 读取首次接受后固定的 instruction/context 与工具声明 |
 | `loadNativeHistory(sessionId, parentNodeId)` | 校验所选成功路径，临时物化其原生记录、绑定、快照和 checkpoint |
-| `loadApplicationHistory(sessionId, parentNodeId)` | 从所选成功祖先链转换应用事件，并提供父上下文及各轮的非秘密模型快照 |
+| `loadApplicationHistory(sessionId, parentNodeId, compactionId?)` | 从所选成功祖先链转换应用事件，并提供父上下文及各轮的非秘密模型快照；路径上有压缩边界时从最近一次的摘要开始。带 `compactionId` 时只返回该摘要消息，它必须正好覆盖 `parentNodeId` |
+| `loadCompactionSource(sessionId, nodeId)` | 返回为该节点生成摘要所需的材料：路径上最近一次摘要的正文（如果有）、其后的应用事件、上下文引用和各轮模型快照 |
+| `findContextCompaction(sessionId, nodeId)` | 返回覆盖该节点的已完成摘要 |
+| `saveContextCompaction(record)` | 保存一条已完成的摘要并返回 `{ compaction, created }`；同一节点已有记录时返回已有的那条 |
 | `getCompletedContextRef(sessionId, nodeId, runId?)` | 核对已提交成功节点，返回可作缓存键的不可变引用 |
 | `startOperation(runId, operation, at)` | running 接受正常操作；cancelling 仅接受显式 cleanup:true 且 kind:operation 的清理操作；保存 intent、初始记录及 started 事件，返回是否准入 |
 | `observeOperation(runId, operationId, observation, at)` | 允许 running/cancelling 的已开始操作提交结果、错误或清理失败事实 |
@@ -97,9 +100,26 @@ run-state v10 新增独立版本化 RunResumeState，不复活旧 Run phase 写�
 
 每次 operation 先保存 intent 和 started，再保存 observation；取消不会删除已经发生的操作。成功结算要求没有仍为 started 的操作，必须有 checkpoint 和非空、不重复且属于本 Run 的结果记录引用。事务同时写入 Run 终态、记录、执行状态、终态事件、context 链节、完整节点、结果引用及 resultNodeId；任一步失败全部回滚。重复结算返回既有终态，不创建第二个节点。
 
+## 上下文压缩边界
+
+`run-state` v16 新增 `harness_context_compactions`，并在 `harness_runs` 增加可空的 `compaction_id`。每条压缩记录是一个成功节点的已完成摘要：覆盖的节点（每个节点最多一条）、该节点的上下文引用、摘要正文（非空，最多 32 KiB）、总结指令版本、生成摘要的模型配置身份、压缩前的上下文估算和摘要估算。表受不可变和保留触发器保护；`compaction_id` 不可修改，并约束为非空时 `application_prefix = 1`。迁移只增加表和可空列，不改写旧数据。进行中的摘要不入库，由[上下文压缩组件](../execution/context-compaction.md)持有。
+
+压缩沿用切换模型时已有的 `application_prefix` 边界，只改变前缀的内容。带 `compaction_id` 的 Run 以一条用户角色的摘要消息为前缀，不再是父路径的全部应用事件；初始指令和工具声明照常保留。节点、原生记录和事件都不改写，压缩只决定下一次模型请求加载哪些内容。
+
+历史组包规则是 [`history-boundary.ts`](../../../packages/app-harness/src/core/session/history-boundary.ts) 中的两个纯函数，`loadNativeHistory`、`loadApplicationHistory`、`loadCompactionSource` 和重启恢复（`loadRunResume`）都经它们取得前缀，因此新 Run 准备、后代续接和重启恢复得到相同的内容：
+
+- `applicationSpan(steps)`：应用历史从路径上最近一个压缩边界的摘要开始，加上边界 Run 及其后的应用事件；没有压缩边界时是全部事件。
+- `nativeSpan(steps)`：原生续接从最近一个 `application_prefix` 边界开始重放记录。该边界带压缩时前缀只有摘要；不带压缩（切换模型）时前缀是它之前那段路径的应用历史，其中更早的压缩边界同样生效。
+
+`saveContextCompaction` 在事务中核对会话未归档且为原生历史模式、覆盖节点是本会话的成功节点、上下文引用与该节点一致，并校验摘要与版本；同一节点的并发保存保留先提交的记录。归档后完成的摘要在这里以 `session-archived` 被丢弃。`registerRun` 接受带 `compactionId` 的 Run 时核对：必须同时带 `applicationPrefix`，记录属于本会话，覆盖节点等于本次 Run 的父节点，覆盖的上下文引用等于 `parentContextRef`；任何一项不符以 `invalid-history` 拒绝。读取路径时还会核对边界 Run 的摘要确实覆盖它被接受时的父上下文。
+
+应用历史返回的 `modelSnapshots` 始终包含整条路径上各轮的快照：摘要由它们的内容生成，提供方的账户范围和端点规则继续对全部祖先生效。
+
+公开的 Run 带可选的 `compactionId`。摘要正文不随 Run 返回，经 `SessionPort.getContextCompaction(sessionId, id)` 单独读取；`findContextCompaction(sessionId, nodeId)` 按覆盖节点查询。
+
 ## 表、通知与资源归属
 
-`run-state` v13 在 `harness_runs` 中保存不可变的 `application_prefix` 和 `estimated_input_tokens`。旧 Run 默认使用原生历史，输入估算缺省，无需改写旧 JSON。该组件拥有 `harness_run_resumes`、`harness_agent_tool_settings`、`harness_session_defaults`、`harness_sessions`、`harness_runs`、`harness_nodes`、`harness_run_events`、`harness_native_initializations`、`harness_native_records`、`harness_run_operations`、`harness_native_contexts`、`harness_native_results` 的领域规则。节点、原生记录和恢复链受不可变约束保护。SQLite 连接与排他锁归[存储组件](../infrastructure/local-sqlite.md)。
+`run-state` v13 在 `harness_runs` 中保存不可变的 `application_prefix` 和 `estimated_input_tokens`。旧 Run 默认使用原生历史，输入估算缺省，无需改写旧 JSON。该组件拥有 `harness_context_compactions`、`harness_run_resumes`、`harness_agent_tool_settings`、`harness_session_defaults`、`harness_sessions`、`harness_runs`、`harness_nodes`、`harness_run_events`、`harness_native_initializations`、`harness_native_records`、`harness_run_operations`、`harness_native_contexts`、`harness_native_results` 的领域规则。节点、原生记录和恢复链受不可变约束保护。SQLite 连接与排他锁归[存储组件](../infrastructure/local-sqlite.md)。
 
 每次 Run 变更提交后发送 `harness.run.changed`，载荷为 sessionId、runId、revision。监听失败只记录警告，不回滚已提交事实。原生记录可能含签名、加密续接和工具原生 ID，属于受信恢复面；浏览器必须使用白名单投影。Key、认证头、凭据引用和运行句柄不得写入历史。
 

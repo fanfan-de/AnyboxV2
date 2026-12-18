@@ -8,8 +8,6 @@ import { rpcFailure } from '@anybox/host/desktop/rpc'
 import { createExecutionHost } from '@anybox/host/execution'
 import { parseHarnessServerConfig } from '@anybox/app-harness/server-config'
 import { harnessServerApplication } from '@anybox/app-harness/registration'
-import { parseClaudeAgentConfig } from '@anybox/app-claude-agent/config'
-import { claudeAgentServerApplication } from '@anybox/app-claude-agent/registration'
 import { personalAgentServerApplication } from '@anybox/app-personal-agent/registration'
 import { parsePersonalAgentServerConfig } from '@anybox/app-personal-agent/server-config'
 import { hostAccessServiceKey } from '@anybox/host/access'
@@ -26,7 +24,7 @@ export async function startDesktopExecution(options: DesktopWorkerStart, rpc: De
   const personalAgent = parsePersonalAgentServerConfig({ ANYBOX_PERSONAL_AGENT_EXECUTION_DATABASE: paths.personalAgentExecution,
     ANYBOX_PERSONAL_AGENT_MODELS_CONFIG: paths.personalAgentModels, ANYBOX_PERSONAL_AGENT_MODELS_NAMESPACE: `${options.namespace}.personal-agent.models` }, paths.client)
   const host = await createExecutionHost({ databasePath: paths.harness, port: 0, name: '本机 Anybox Harness', host: '127.0.0.1',
-    applications: [harnessServerApplication(config), claudeAgentServerApplication(parseClaudeAgentConfig(process.env)), personalAgentServerApplication(personalAgent)] })
+    applications: [harnessServerApplication(config), personalAgentServerApplication(personalAgent)] })
   const access = () => {
     const service = host.root.get<HostAccessPort>(hostAccessServiceKey)
     if (!service) throw rpcFailure('service-unavailable')
@@ -34,7 +32,7 @@ export async function startDesktopExecution(options: DesktopWorkerStart, rpc: De
   }
   const managedOwner = (value: unknown) => {
     const appId = (value as { appId?: unknown } | undefined)?.appId ?? 'agent'
-    if (appId !== 'agent' && appId !== 'claude-agent' && appId !== 'personal-agent') throw rpcFailure('invalid-input')
+    if (appId !== 'agent' && appId !== 'personal-agent') throw rpcFailure('invalid-input')
     return appId === 'agent' ? 'anybox.desktop.local' : `anybox.desktop.local.${appId}`
   }
   rpc.handle('issue', async value => (await access().issueManaged(managedOwner(value), 'Anybox 桌面本机连接')).token)

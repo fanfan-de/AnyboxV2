@@ -52,8 +52,7 @@ export async function createLocalWebHost(options: {
     }
     const target = execution ? { endpoint: execution.url, instanceId: execution.instance.instanceId } : undefined
     client = await createClientHost({ ...options.client, root,
-      ...(target ? { localInstanceId: target.instanceId, localPairing: createLocalPairingOptions(access, target, 'agent'),
-        claudeAgent: { ...options.client.claudeAgent, localInstanceId: target.instanceId, localPairing: createLocalPairingOptions(access, target, 'claude-agent') } } : {}),
+      ...(target ? { localInstanceId: target.instanceId, localPairing: createLocalPairingOptions(access, target, 'agent') } : {}),
       ...(target && execution?.products.get('personal-agent') ? {
         personalAgent: { ...options.client.personalAgent, localInstanceId: target.instanceId, localPairing: createLocalPairingOptions(access, target, 'personal-agent') },
       } : {}),

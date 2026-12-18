@@ -1,10 +1,17 @@
+import { randomUUID } from 'node:crypto'
 import { createProtocolAgentsComponent, createProtocolAgentBindingComponent } from '../../packages/app-harness/dist/core/protocol-agents/registry.js'
+import { createContextCompactionComponent } from '../../packages/app-harness/dist/core/compaction/component.js'
 import { modelSnapshot } from './controlled-models.mjs'
 
+/** The execution-side components a hand-assembled Run admission depends on besides Session and Runtime. */
 export async function installTestProtocolAgents(root) {
-  if (root.get('harness.protocol-agents')) return
-  await root.installComponent(createProtocolAgentsComponent())
-  await root.installComponent(createProtocolAgentBindingComponent('chat-completions'))
+  if (!root.get('harness.protocol-agents')) {
+    await root.installComponent(createProtocolAgentsComponent())
+    await root.installComponent(createProtocolAgentBindingComponent('chat-completions'))
+  }
+  if (!root.get('harness.context-compaction')) {
+    await root.installComponent(createContextCompactionComponent({ now: () => new Date().toISOString(), newId: randomUUID }, []))
+  }
 }
 export function nativeRegistration(input, snapshot = modelSnapshot(), prompts = [], parentContextRef = null, initialization) {
   return { binding: { protocolId: snapshot.protocolId, generationId: 'test-binding', driverVersion: snapshot.protocolVersion,

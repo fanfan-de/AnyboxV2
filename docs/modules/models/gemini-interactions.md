@@ -38,7 +38,7 @@ intent 包含新增 `input`、可选初始 `system_instruction` 字符串与 `to
 
 `textGeneration` 纯函数适配器把可选 instruction 映射到 system_instruction，把原样 input 放入 user_input 的 text 块；validateParameters 保留已保存 generation_config，不隐式关闭推理。readText 要求 completed，只读取 model_output 中的 text 块，按原生顺序以换行连接并保留格式，忽略 thought、签名和摘要。
 
-响应顶层 error/errors 或步骤 error 中明确的安全阻止 error.code 返回 refused-response；普通传输及服务端失败仍为 provider-failure。incomplete/budget_exceeded 等需续轮结果返回 incomplete-response，function_call 返回 capability-unsupported，未知输出结构或无有效文本返回 invalid-response。`models.generateText()` 使用全新 execution 与一次 complete 请求；原生 Agent Loop 继续处理 requires_action、工具结果与续轮。
+响应顶层 error/errors 或步骤 error 中明确的安全阻止 error.code 返回 refused-response；普通传输及服务端失败仍为 provider-failure；输入超出上下文窗口只在错误消息中说明，没有稳定错误码，同样保持 provider-failure。incomplete/budget_exceeded 等需续轮结果返回 incomplete-response，function_call 返回 capability-unsupported，未知输出结构或无有效文本返回 invalid-response。`models.generateText()` 使用全新 execution 与一次 complete 请求；原生 Agent Loop 继续处理 requires_action、工具结果与续轮。
 
 ## 流式行为
 

@@ -28,6 +28,7 @@ export function openChangeStream(url: string, headers: Readonly<Record<string, s
             if (event === 'ready') handlers.ready()
             else if (event === 'run-changed') handlers.change(data.join('\n'))
             else if (event === 'protocol-view') handlers.view(data.join('\n'))
+            else if (event === 'compaction-changed') handlers.compaction?.(data.join('\n'))
           }
         }
       } finally { await reader.cancel().catch(() => {}); reader.releaseLock() }

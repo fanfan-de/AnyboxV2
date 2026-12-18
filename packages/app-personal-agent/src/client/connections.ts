@@ -10,7 +10,8 @@ import type { InstanceInfo } from './connection-failure.js'
 
 export const connectionsServiceKey = 'personal-agent.client.connections'
 export interface Connection { readonly id: string; readonly name: string; readonly endpoint: string; readonly instanceId: string; readonly revision: number; readonly credentialConfigured: boolean }
-interface Stored extends Omit<Connection, 'credentialConfigured'> { readonly credentialRef: string }
+/** A record without credentialRef is the launcher-owned local connection; its token is never persisted. */
+interface Stored extends Omit<Connection, 'credentialConfigured'> { readonly credentialRef?: string }
 export interface ConnectionInput { readonly id?: string; readonly name: string; readonly endpoint: string; readonly token?: string; readonly expectedRevision?: number }
 export interface ConnectionLease { readonly connection: Connection; readonly token: string }
 /** Trusted desktop callbacks. Tokens never appear in the public pairing projection. */
@@ -83,6 +84,9 @@ export function createConnectionsComponent(options: ClientConnectionsOptions = {
     let pairingStartsService = false
     let requestedStart: Promise<LocalPairingStatus> | undefined
     const controllers = new Set<AbortController>(), pending = new Set<Promise<unknown>>()
+    // Launcher-issued tokens of the local connection, by connection id. They belong to this component
+    // generation only: never written to the system Vault or SQLite, and issued again after a restart.
+    const localTokens = new Map<string, string>()
     const track = <T>(work: () => Promise<T>): Promise<T> => {
       if (!accepting) return Promise.reject(hostFailure('service-unavailable', 503))
       const result = work(); pending.add(result)
@@ -108,7 +112,12 @@ export function createConnectionsComponent(options: ClientConnectionsOptions = {
       return JSON.parse(String(row.record)) as Stored
     }
     const tokenFor = async (record: Stored) => {
-      const token = await credential(store => store.read(record.credentialRef))
+      const held = localTokens.get(record.id)
+      if (held) return held
+      // The local connection has no stored credential; without this generation's pairing it is unavailable.
+      const ref = record.credentialRef
+      if (!ref) throw hostFailure('connection-unavailable', 503)
+      const token = await credential(store => store.read(ref))
       if (!token) throw hostFailure('credential-unavailable', 503)
       return token
     }
@@ -143,20 +152,27 @@ export function createConnectionsComponent(options: ClientConnectionsOptions = {
         if (previous && (await get(previous.id)).revision !== previous.revision) throw hostFailure('conflict', 409)
         const duplicates = await db.read(r => r.all('SELECT record FROM personal_agent_client_connections'))
         if (duplicates.some(row => { const other = JSON.parse(String(row.record)); return other.id !== previous?.id && other.instanceId === info.instanceId })) throw hostFailure('instance-already-connected', 409)
-        const ref = input.token !== undefined || !previous ? randomUUID() : previous.credentialRef
-        const record: Stored = { id: previous?.id ?? randomUUID(), name: input.name.trim(), endpoint, instanceId: info.instanceId, revision: (previous?.revision ?? 0) + 1, credentialRef: ref }
-        if (ref !== previous?.credentialRef) {
+        // The launcher-owned local connection keeps its token in memory: nothing reaches the system Vault.
+        // Its revision follows the public record only, so a new token or a retired stored credential keeps it.
+        const owned = ownedInstanceId !== undefined, name = input.name.trim()
+        const ref = owned ? undefined : input.token !== undefined || !previous ? randomUUID() : previous.credentialRef
+        const revision = owned && previous && previous.name === name && previous.endpoint === endpoint ? previous.revision : (previous?.revision ?? 0) + 1
+        const record: Stored = { id: previous?.id ?? randomUUID(), name, endpoint, instanceId: info.instanceId, revision, ...(ref ? { credentialRef: ref } : {}) }
+        if (ref && ref !== previous?.credentialRef) {
           await db.transaction(tx => { tx.execute('INSERT INTO personal_agent_client_credential_intents VALUES(?)', [ref]) })
           try { await credential(store => store.write(ref, token)) } catch (error) { await cleanup(); throw error }
         }
         try {
           await db.transaction(tx => {
             tx.execute('INSERT INTO personal_agent_client_connections VALUES(?,?) ON CONFLICT(id) DO UPDATE SET record=excluded.record', [record.id, JSON.stringify(record)])
-            if (ownedInstanceId !== undefined) tx.execute('INSERT INTO personal_agent_client_local_connection VALUES(1,?,?) ON CONFLICT(slot) DO UPDATE SET connection_id=excluded.connection_id, instance_id=excluded.instance_id', [record.id, record.instanceId])
-            tx.execute('DELETE FROM personal_agent_client_credential_intents WHERE id=?', [ref])
-            if (previous && previous.credentialRef !== ref) tx.execute('INSERT INTO personal_agent_client_credential_intents VALUES(?)', [previous.credentialRef])
+            if (owned) tx.execute('INSERT INTO personal_agent_client_local_connection VALUES(1,?,?) ON CONFLICT(slot) DO UPDATE SET connection_id=excluded.connection_id, instance_id=excluded.instance_id', [record.id, record.instanceId])
+            if (ref) tx.execute('DELETE FROM personal_agent_client_credential_intents WHERE id=?', [ref])
+            // A previously stored credential, including one adopted from an earlier version, is retired.
+            if (previous?.credentialRef && previous.credentialRef !== ref) tx.execute('INSERT OR IGNORE INTO personal_agent_client_credential_intents VALUES(?)', [previous.credentialRef])
           })
         } catch (error) { await cleanup(); throw error }
+        // An explicitly entered token replaces the launcher's until the next pairing adopts the connection again.
+        if (owned) localTokens.set(record.id, token); else if (input.token !== undefined) localTokens.delete(record.id)
         await cleanup()
         if (local.state === 'ready' && local.connectionId === record.id) local = Object.freeze({ ...local, connectionRevision: record.revision })
         return view(record)
@@ -173,7 +189,7 @@ export function createConnectionsComponent(options: ClientConnectionsOptions = {
     })
     const ensureLocal = async (signal: AbortSignal, start: boolean): Promise<LocalPairingStatus> => {
       const pair = options.localPairing!
-      let issued: string | undefined, committed = false, previouslyRetained: string | undefined
+      let issued: string | undefined, committed = false, held: string | undefined
       try {
         signal.throwIfAborted()
         if (start) { await pair.start?.(signal); signal.throwIfAborted() }
@@ -190,38 +206,38 @@ export function createConnectionsComponent(options: ClientConnectionsOptions = {
         const previous = (owner ? records.find(item => item.id === owner.connection_id) : undefined) ?? records.find(item => item.instanceId === target.instanceId)
         if (previous && previous.instanceId !== target.instanceId) throw hostFailure('instance-mismatch', 409)
         local = Object.freeze({ enabled: true, state: 'pending', instanceId: target.instanceId, connectionId: previous?.id ?? null })
-        let saved: Connection
-        if (previous) {
-          // Read before reconciling: a locked Vault must not revoke a valid retained token.
-          const lease = await service.acquire(previous.id)
-          previouslyRetained = lease.token
+        // The launcher that composed this client with its execution host is the trust source. Its managed
+        // token is issued per component generation and held in memory; the system Vault is never read or
+        // written, so a locked or missing credential store cannot block the local connection.
+        let current = previous, saved: Connection | undefined
+        held = previous && localTokens.get(previous.id)
+        if (current && held) {
           try {
-            const info = await inspect(endpoint, lease.token, signal)
+            const info = await inspect(endpoint, held, signal)
             if (info.instanceId !== target.instanceId) throw hostFailure('instance-mismatch', 409)
-            saved = previous.endpoint === endpoint ? previous : await save({ ...previous, endpoint, expectedRevision: previous.revision }, signal, target.instanceId)
-            await retainLocal(saved, signal)
+            if (current.endpoint !== endpoint) current = await save({ ...current, endpoint, expectedRevision: current.revision }, signal, target.instanceId)
+            await retainLocal(current, signal)
+            saved = current
           } catch (error) {
             if (!error || typeof error !== 'object' || !('code' in error) || !['authentication-failed', 'invalid-managed-token'].includes(String(error.code))) throw error
-            // A revoked or unmanaged retained token cannot be retained by the host's managed ledger.
-            // Reconciliation only removes desktop-owned tokens, leaving unrelated credentials alone.
-            previouslyRetained = undefined
-            issued = await pair.issue(signal); signal.throwIfAborted()
-            saved = await save({ ...previous, endpoint, token: issued, expectedRevision: previous.revision }, signal, target.instanceId)
-            committed = true
-            await retainLocal(saved, signal)
+            // A revoked token cannot be retained by the host's managed ledger; its replacement is issued below.
+            held = undefined
           }
-        } else {
+        }
+        if (!saved) {
+          // Tokens of earlier generations are unrecoverable by design. Reconciliation only revokes this
+          // launcher's own managed tokens, leaving unrelated credentials alone.
           await pair.reconcile(undefined, signal); signal.throwIfAborted()
           issued = await pair.issue(signal); signal.throwIfAborted()
-          saved = await save({ name: '本机', endpoint, token: issued }, signal, target.instanceId)
+          saved = await save(current ? { ...current, endpoint, token: issued, expectedRevision: current.revision } : { name: '本机', endpoint, token: issued }, signal, target.instanceId)
           committed = true
           await retainLocal(saved, signal)
         }
         local = Object.freeze({ enabled: true, state: 'ready', instanceId: target.instanceId, connectionId: saved.id, connectionRevision: saved.revision })
       } catch (error) {
-        // A failed save has no retained credential. If cancellation interrupts this cleanup,
+        // A failed save holds no token. If cancellation interrupts this cleanup,
         // the host's durable managed ownership is reconciled on the next attempt.
-        if (issued && !committed) await pair.reconcile(previouslyRetained, signal).catch(() => {})
+        if (issued && !committed) await pair.reconcile(held, signal).catch(() => {})
         const code = signal.aborted ? 'cancelled' : error && typeof error === 'object' && 'code' in error && typeof error.code === 'string' && /^[a-z0-9-]{1,64}$/.test(error.code) ? error.code : 'connection-unavailable'
         local = Object.freeze({ ...local, state: 'failed', error: Object.freeze({ code }) })
       }
@@ -261,13 +277,14 @@ export function createConnectionsComponent(options: ClientConnectionsOptions = {
       retryLocal: signal => pairLocal(signal, true),
       remove: (id, revision) => queue(async () => {
         const record = await get(id); if (record.revision !== revision) throw hostFailure('conflict', 409)
-        await db.transaction(tx => { tx.execute('DELETE FROM personal_agent_client_connections WHERE id=?', [id]); tx.execute('INSERT INTO personal_agent_client_credential_intents VALUES(?)', [record.credentialRef]) })
+        await db.transaction(tx => { tx.execute('DELETE FROM personal_agent_client_connections WHERE id=?', [id]); if (record.credentialRef) tx.execute('INSERT OR IGNORE INTO personal_agent_client_credential_intents VALUES(?)', [record.credentialRef]) })
+        localTokens.delete(id)
         if (local.enabled && local.connectionId === id) local = Object.freeze({ ...local, state: 'failed', error: Object.freeze({ code: 'local-connection-removed' }) })
         await cleanup()
       }),
     }
     await cleanup()
-    ctx.effect(() => async () => { accepting = false; for (const controller of controllers) controller.abort(); await Promise.allSettled([...pending]); await tail; await vault?.close() }, 'cancel and join Personal Agent connection operations')
+    ctx.effect(() => async () => { accepting = false; for (const controller of controllers) controller.abort(); await Promise.allSettled([...pending]); await tail; localTokens.clear(); await vault?.close() }, 'cancel and join Personal Agent connection operations')
     ctx.provide(connectionsServiceKey, service)
     // Bootstrap is owned by this component generation and never holds up application readiness.
     if (options.localPairing) void Promise.resolve().then(() => pairLocal(undefined, false)).catch(() => {})

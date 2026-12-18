@@ -48,6 +48,7 @@ export interface HarnessChangeHandlers {
   refresh(id: string): void
   view(snapshot: ProtocolViewSnapshot): void
   incompatibleView?(sessionId: string, runId: string): void
+  compaction?(sessionId: string, nodeId: string, state: string): void
   connected(ids: readonly string[], value: boolean): void
 }
 export interface HarnessClient extends Api {
@@ -208,6 +209,7 @@ export function createHarnessClient(inputConnections: readonly HarnessConnection
           refresh: id => handlers.refresh(qualify(id)),
           view: snapshot => handlers.view(mapResourceIds(snapshot, qualify) as ProtocolViewSnapshot),
           incompatibleView: (sessionId, runId) => handlers.incompatibleView?.(qualify(sessionId), qualify(runId)),
+          compaction: (sessionId, nodeId, state) => handlers.compaction?.(qualify(sessionId), qualify(nodeId), state),
           connected: value => handlers.connected(ids.map(qualify), value),
         })
         return { update(all: readonly string[]) { ids = all.flatMap(id => { const ref = splitScopedId(id); return ref?.instanceId === connection.instanceId ? [ref.id] : [] }); change.update(ids) }, dispose: () => change.dispose() }

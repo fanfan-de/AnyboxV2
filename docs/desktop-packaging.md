@@ -28,7 +28,7 @@ npm run check
 ANYBOX_KEYRING_TESTS=1 npm run desktop:smoke
 ```
 
-`desktop:smoke` 需要显式设置 `ANYBOX_KEYRING_TESTS=1`，否则启动前退出。完整 smoke 的本机自动配对和测试模型配置会使用系统 Vault；测试使用独立 userData 和测试 namespace，原生凭据探针使用随机 namespace，不读取用户已有 Key。它在真实 Electron utility process 中覆盖 SQLite、JPEG/PNG/WebP、共享页面、本机配对以及凭据写入、读取、删除，并通过离线模型验证原图字节上传、文件引用快照、SSE 与取消、Bash/Apply Patch、本机任务隐藏后继续、退出时取消与实际 worker 退出、远端任务继续以及数据库/图片锁释放。重复相同 userData 的 smoke 还验证本机连接身份复用和端口变更修订。普通 Node 测试通过不能替代 Electron 和成品包验证。
+`desktop:smoke` 需要显式设置 `ANYBOX_KEYRING_TESTS=1`，否则启动前退出。完整 smoke 的测试模型配置和原生凭据探针会使用系统 Vault，本机自动配对不使用；测试使用独立 userData 和测试 namespace，原生凭据探针使用随机 namespace，不读取用户已有 Key。它在真实 Electron utility process 中覆盖 SQLite、JPEG/PNG/WebP、共享页面、本机配对以及凭据写入、读取、删除，并通过离线模型验证原图字节上传、文件引用快照、SSE 与取消、Bash/Apply Patch、本机任务隐藏后继续、退出时取消与实际 worker 退出、远端任务继续以及数据库/图片锁释放。重复相同 userData 的 smoke 还验证本机连接身份复用和端口变更修订。普通 Node 测试通过不能替代 Electron 和成品包验证。
 
 安装到“应用程序”后，从仓库根目录执行以下成品验收。`open` 通过 LaunchServices 启动 `.app`，向应用显式提供只含 macOS 系统命令的 PATH；运行用户无需外部 Node。报告位于指定目录的 `smoke-report.json`，必须同时为 `passed: true` 和 `installed: true`。再次执行同一命令验证连接复用。
 

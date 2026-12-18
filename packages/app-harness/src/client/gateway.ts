@@ -18,14 +18,14 @@ const id = '[^/]+'
 const paths: Record<string, readonly RegExp[]> = {
   GET: [ /^\/(instance|agents|projects|models|prompts|tools|tool-environments|computer-environments|mcp-connections|access\/tokens|changes)$/, /^\/products(?:\/[^/]+)?$/, new RegExp(`^/projects/${id}/(sessions|workspaces)$`),
     new RegExp(`^/agents/${id}/(prompts|session-defaults|tools)$`), new RegExp(`^/agents/${id}/environment-access(/changes/${id})?$`), new RegExp(`^/prompts/${id}(/versions)?$`),
-    new RegExp(`^/sessions/${id}(/runs(/by-key/${id})?|/nodes(/${id}(/path)?)?|/images/${id}/content|/project-files/(search|preview|snapshots/${id}))?$`),
+    new RegExp(`^/sessions/${id}(/runs(/by-key/${id})?|/nodes(/${id}(/path|/compaction)?)?|/compactions/${id}|/images/${id}/content|/project-files/(search|preview|snapshots/${id}))?$`),
     new RegExp(`^/runs/${id}(/(view|events|wait))?$`),
     new RegExp(`^/models/(templates|protocols|catalog|providers|definitions|provider-settings|settings)(/${id}(/(history|models))?)?$`),
     /^\/units\/(attachments|local-computer\/attachments)$/ ],
   POST: [ /^\/mcp-connections$/, new RegExp(`^/mcp-connections/${id}/(refresh|disable)$`), /^\/(projects|sessions|prompts|access\/tokens)$/, /^\/products\/[^/]+\/(open|stop|retry)$/, new RegExp(`^/access/tokens/${id}/revoke$`),
     /^\/projects\/directories\/(browse|close|create)$/, new RegExp(`^/projects/${id}/workspaces(/${id}/(rename|remove))?$`),
     new RegExp(`^/agents/${id}/(prompts|session-defaults|tools)$`), new RegExp(`^/agents/${id}/environment-access/(grants|preferences)$`), new RegExp(`^/prompts/${id}(/publish)?$`),
-    new RegExp(`^/sessions/${id}/(model|archive|restore|runs|images(/renew)?|project-files/(preview|prepare|renew|tree/(open|page|close)))$`), new RegExp(`^/runs/${id}/cancel$`),
+    new RegExp(`^/sessions/${id}/(model|archive|restore|runs|nodes/${id}/compaction(/cancel)?|images(/renew)?|project-files/(preview|prepare|renew|tree/(open|page|close)))$`), new RegExp(`^/runs/${id}/cancel$`),
     /^\/models\/catalog\/refresh$/, new RegExp(`^/models/(providers|definitions|provider-settings|settings)(/${id}(/(retry|key|key/delete|delete|discover|check))?)?$`),
     // Owner-side unit attachment control; unit-side `/units/unit/*` is never proxied, units dial the harness server directly.
     /^\/units\/(attach-codes|local-computer\/attachments)$/, new RegExp(`^/units/(attachments|local-computer/attachments)/${id}/revoke$`) ],

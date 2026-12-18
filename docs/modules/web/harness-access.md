@@ -4,7 +4,7 @@
 
 `packages/app-harness/src/server-access.ts` 的 `createHarnessServerAccessComponent(name?)` 创建 `harness-access`，提供 `harness.access: HarnessServerAccessPort`，只注入 `local-storage`。它由 Harness 独立服务安装；Anybox 集成仍由宿主的 `host-access` 提供该组合实例身份，不在同一数据连接重复安装两种所有者。
 
-组件拥有稳定实例 UUID、设备令牌摘要和内存认证索引。`apply` 在既有业务连接登记 `host-access` v2 迁移，读取 `host_identity` 与 `host_access_tokens` 后返回，不运行长期循环。保持原表、迁移账本、`managed_owner` 元数据、令牌 `UUID.secret` 格式及 SHA-256 常量时间比较；原 v1/v2 数据、实例和已发行令牌可供独立入口继续使用。新服务键不改变持久标识。
+组件拥有稳定实例 UUID、设备令牌摘要和内存认证索引。`apply` 在既有业务连接登记 `host-access` v2 迁移，读取 `host_identity` 与 `host_access_tokens` 后返回，不运行长期循环。保持原表、迁移账本、`managed_owner` 元数据、令牌 `UUID.secret` 格式及 SHA-256 常量时间比较；原 v1/v2 数据、实例和已发行令牌可供独立入口继续使用。`reconcileManaged` 与宿主实现一致地清理同一 owner 在以前对账中已撤销的行。新服务键不改变持久标识。
 
 端口提供 `instance`、`authenticate`、令牌发行/列表/撤销、受信托管令牌收敛和离线身份重置。完整令牌只在发行本次返回，列表不包含秘密、摘要或 owner；设备令牌沿用拥有者权限。Computer 单元凭据由单元组件独立认证，不进入本组件令牌索引。
 

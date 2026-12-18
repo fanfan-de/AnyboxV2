@@ -58,6 +58,15 @@ test('managed access migrates legacy tokens, persists ownership and reconciles o
   assert.equal(access.authenticate(`Bearer ${other.token}`), other.record.id)
   assert.equal(access.authenticate(`Bearer ${ordinary.token}`), ordinary.record.id)
   assert.equal(access.authenticate(`Bearer ${legacyToken}`), tokenId)
+  // Launchers issue a managed token per launch: only the latest reconciliation's revocations stay listed.
+  let ledger = await access.list()
+  assert.equal(ledger.some(record => record.id === orphan.record.id), false, 'a managed token revoked by an earlier reconciliation is pruned')
+  assert.ok(ledger.find(record => record.id === retained.record.id).revokedAt)
+  await access.revoke(ordinary.record.id); await access.reconcileManaged('desktop:one', undefined)
+  ledger = await access.list()
+  assert.equal(ledger.some(record => record.id === retained.record.id), false)
+  assert.ok(ledger.find(record => record.id === ordinary.record.id).revokedAt, 'ordinary revoked tokens keep their history')
+  assert.ok(ledger.some(record => record.id === other.record.id && !record.revokedAt), 'another owner is unaffected')
 })
 
 test('managed reconciliation commits before observer cleanup and component shutdown joins it', async t => {

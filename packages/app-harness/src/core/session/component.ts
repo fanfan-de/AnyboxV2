@@ -239,6 +239,8 @@ export function createSessionComponent(inputs: RuntimeInputs, agents: readonly A
         listRuns: (sessionId, query) => track(() => records.listRuns(sessionId, query)),
         getRunEvents: (id, afterSeq) => track(() => records.getRunEvents(id, afterSeq)),
         getRunRecords: id => track(() => records.getRunRecords(id)),
+        findContextCompaction: (sessionId, nodeId) => track(() => records.findContextCompaction(sessionId, nodeId)),
+        getContextCompaction: (sessionId, id) => track(() => records.getContextCompaction(sessionId, id)),
       }
       const runs: SessionRunPort = {
         readFileSnapshots: (id, ids, signal) => resourceCall(id, signal, async signal => files.read(id, ids, signal), 'file'),
@@ -250,7 +252,10 @@ export function createSessionComponent(inputs: RuntimeInputs, agents: readonly A
         loadSessionAccess: id => track(() => records.loadSessionAccess(id)),
         loadNativeInitialization: sessionId => track(() => records.loadNativeInitialization(sessionId)),
         loadNativeHistory: (sessionId, parentNodeId) => track(() => records.loadNativeHistory(sessionId, parentNodeId)),
-        loadApplicationHistory: (sessionId, parentNodeId) => track(() => records.loadApplicationHistory(sessionId, parentNodeId)),
+        loadApplicationHistory: (sessionId, parentNodeId, compactionId) => track(() => records.loadApplicationHistory(sessionId, parentNodeId, compactionId)),
+        loadCompactionSource: (sessionId, nodeId) => track(() => records.loadCompactionSource(sessionId, nodeId)),
+        findContextCompaction: (sessionId, nodeId) => track(() => records.findContextCompaction(sessionId, nodeId)),
+        saveContextCompaction: input => track(() => records.saveContextCompaction(input)),
         getCompletedContextRef: (sessionId, nodeId, runId) => track(() => records.getCompletedContextRef(sessionId, nodeId, runId)),
         loadRunResume: id => track(() => records.loadRunResume(id)),
         loadRunResumeState: id => track(() => records.loadRunResumeState(id)),

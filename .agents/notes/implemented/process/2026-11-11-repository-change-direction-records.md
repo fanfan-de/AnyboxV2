@@ -1,6 +1,7 @@
 # Agent Note: 每次独立变更在仓库记录方向
 
 Status: implemented
+Superseded: [只记录有决策的变更](2026-12-17-docs-governance.md)（2026-12-17）
 
 ## 问题
 

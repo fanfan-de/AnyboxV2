@@ -19,7 +19,7 @@ Anybox 是应用的安装和承载平台。只安装宿主时，用户可以查�
 | 最小宿主核心 | 应用身份、包校验与版本管理、加载入口、有界面应用的展示与切换、退出协调、宿主自己的设置与管理记录 | 所有应用遵守最小接入规则；界面和后台入口分别按需提供 |
 | 可选公共能力 | 系统目录选择、SQL 存储提供方、系统凭据适配 | 按应用及运行入口的真实需要选择 |
 | Anybox Harness 应用 | 本应用的设备连接、凭据、转发与连接管理；项目、会话、Prompt、模型配置与模型 Key、Agent Run、工具、Computer worker 及附着管理 | 随 Harness 包提供 |
-| Claude Agent 应用 | 本应用的设备连接、凭据、转发与连接管理；项目与会话界面、Claude 调用、审批及结果展示 | 随 Claude Agent 包提供 |
+| Personal Agent 应用 | 本应用的设备连接、凭据、转发与连接管理；Agent 目录、唯一 Session、Models、工具与独立 Computer worker | 随 Personal Agent 包提供 |
 
 “可以被多个应用复用”不等于“必须进入宿主核心”。包管理是宿主管理应用的职责，不要求应用自己调用安装服务；目录选择等则是供应用按需调用的能力。宿主只管理自身的全局设置，应用业务设置及其数据归所属应用。
 
@@ -34,7 +34,7 @@ Anybox 是应用的安装和承载平台。只安装宿主时，用户可以查�
 - 可选提供方只在已启用消费者确有需要时初始化。空宿主不初始化设备连接、连接 Vault、应用目录窗口、Models、应用业务表或 worker 数据目录。
 - 首期只接纳官方受信签名包。可选库不是独立用户应用、插件市场或新常驻服务；包名、能力声明和 Nya 服务名均不构成代码权限隔离。
 
-以上是完整发行目标。D0a 已完成源码包边界，根构建按工作区依赖顺序构建各包。D0a.1 先完成业务服务脱离宿主，独立入口不要求安装 host、distribution 或另一应用。默认客户端与执行端组合均包含 Harness、Claude Agent 和 [Personal Agent](modules/personal-agent/README.md)。Personal Agent 声明客户端、执行端和独立 Computer worker 入口，执行数据、模型配置和 Key 由应用独立持有，并在打开时装配。D1.3 已有独立本地文件安装入口，版本正式加载仍须经过 D1.4 生效协调。
+以上是完整发行目标。D0a 已完成源码包边界，根构建按工作区依赖顺序构建各包。D0a.1 先完成业务服务脱离宿主，独立入口不要求安装 host、distribution 或另一应用。默认客户端与执行端组合均包含 Harness 和 [Personal Agent](modules/personal-agent/README.md)；原 Claude Agent 已于 2026-12-16 退役移除，由[开发工作台计划](coding-workbench-plan.md)接续。Personal Agent 声明客户端、执行端和独立 Computer worker 入口，执行数据、模型配置和 Key 由应用独立持有，并在打开时装配。D1.3 已有独立本地文件安装入口，版本正式加载仍须经过 D1.4 生效协调。
 
 ## 2 现有基础与需要补齐的边界
 
@@ -49,7 +49,7 @@ Anybox 是应用的安装和承载平台。只安装宿主时，用户可以查�
 | [directory-picker](../packages/directory-picker/) | 原生目录组件、Electron 取消适配与原生源码独立；默认组合只注册延迟工厂，应用按本代选择条件注入原服务；未消费或不支持时不创建 | 已覆盖缺失、降级与最后消费者实际退出；正式原生窗口和平台验收单列 |
 | [storage-sqlite](../packages/storage-sqlite/) | 存储端口与提供方已独立，服务名、路径、排他连接、迁移账本和跨领域事务未变 | 不在本阶段分库或搬表；提供方选择按后续消费者模型推进 |
 | [distribution](../packages/distribution/) | 持有正式静态目录、CLI/桌面角色入口和默认兼容组合；应用包不反向依赖它，host 不依赖具体应用 | D1 最小宿主已从已验证安装快照选择入口；D0b 已按启用消费者选择基础提供方；distribution 默认完整组合迁入仍由 D3 推进 |
-| [Harness 服务](../packages/app-harness/src/server.ts)、[Claude Agent 服务](../packages/app-claude-agent/src/server.ts) | D0a.1 在各自包内提供独立业务入口、HTTP/认证与关闭，复用 Anybox 接入使用的业务装配 | 保持原命令默认组合；不把业务独立运行等同于独立桌面、host-only 发行或应用下载安装 |
+| [Harness 服务](../packages/app-harness/src/server.ts) | D0a.1 在包内提供独立业务入口、HTTP/认证与关闭，复用 Anybox 接入使用的业务装配 | 保持原命令默认组合；不把业务独立运行等同于独立桌面、host-only 发行或应用下载安装 |
 | [package.json](../package.json)、[build-workspaces.mjs](../scripts/build-workspaces.mjs) | 根工作区编排，各包独立声明依赖、exports、构建与测试；浏览器资源仍沿用稳定 HTTP 地址 | 默认发行保持完整静态组合；D1.2 已独立构建 host-only 与完整应用生产闭包，D1.3 接本地安装 |
 | [stage-application.mjs](../scripts/stage-application.mjs)、[verify-staged-application.mjs](../scripts/verify-staged-application.mjs) | 适配工作区产物，保持现有 Node/桌面发行流程 | 默认 staging 不等同签名应用包；D1.2 独立构建和 D1.3 文件安装另有验证路径 |
 
@@ -85,7 +85,7 @@ Anybox 是应用的安装和承载平台。只安装宿主时，用户可以查�
 
 | 层次 | 含义 | 示例 |
 | --- | --- | --- |
-| 应用与源码包 | 用户业务产品与独立开发边界 | `app-harness`（稳定 ID `agent`）、`app-claude-agent`（ID `claude-agent`）、`app-personal-agent`（ID `personal-agent`） |
+| 应用与源码包 | 用户业务产品与独立开发边界 | `app-harness`（稳定 ID `agent`）、`app-personal-agent`（ID `personal-agent`） |
 | 共享库与提供方 | 被明确选择的公共实现；本身不进入用户应用列表 | SQL 提供方、目录选择、系统凭据适配 |
 | 运行角色 | 进程与生命周期所有权边界 | 桌面界面、客户端服务、执行端服务、Computer worker |
 | 部署单元 | Harness 已有的资源组合与附着边界 | harness server、Models、Computer |
@@ -142,11 +142,11 @@ flowchart TB
 
 基础依赖随实际使用者的发行闭包交付。SQL 排他连接、原生窗口等真实公共资源按明确所有权和消费者选择装配；依赖撤销与实际退出由 Nya 管理，不复制依赖图。目录适配与其原生取消代码由桌面主进程通过固定 RPC 提供；客户端不直接加载主进程原生模块，取消须等待窗口实际退出。
 
-Harness 使用私有 `client.connections`，Claude Agent 使用私有 `claude-agent.connections`。两者随应用打开和停止装配、清理；各自拥有连接表和凭据 namespace，分别提供管理 UI。旧共享表与 namespace 只读迁入，保留连接 ID、instanceId、revision，秘密首次使用时按应用复制，不删除尚可能被另一应用读取的来源。迁入失败可重试。详见[应用客户端业务独立归属](application-client-isolation.md)。
+Harness 使用私有 `client.connections`，Personal Agent 使用私有 `personal-agent.client.connections`。各自随应用打开和停止装配、清理，拥有连接表和凭据 namespace，分别提供管理 UI。旧共享表与 namespace 由 Harness 只读迁入，保留连接 ID、instanceId、revision，秘密首次使用时复制，不删除来源。迁入失败可重试。详见[应用客户端业务独立归属](application-client-isolation.md)。
 
 ### 4.3 应用业务与数据归属
 
-Harness 包拥有项目、Session、Run、Prompt、Models 接入、图片、工具及 Computer worker；Claude Agent 包拥有自己的项目、会话、SDK 适配、审批和界面。各应用拥有业务 HTTP、认证、流式连接和正常关闭实现；Anybox 接入适配增加注册、宿主忙碌保护和统一启停协调，不使应用独立启动依赖 `app.activity` 或 `host.access`。本阶段不将应用 HTTP 与认证抽成公共模块。Models 保持独立库，Claude Agent 继续使用用户自己的 Claude 环境，排除不使用的 SDK 平台 Claude 二进制。各应用自己的连接组件管理设备访问凭据，Models 管理模型 Key，worker 管理自己的附着凭据，Claude 认证继续沿用其用户环境。
+Harness 包拥有项目、Session、Run、Prompt、Models 接入、图片、工具及 Computer worker；Personal Agent 包拥有自己的 Agent 目录、Session、Run、Models 与 worker。各应用拥有业务 HTTP、认证、流式连接和正常关闭实现；Anybox 接入适配增加注册、宿主忙碌保护和统一启停协调，不使应用独立启动依赖 `app.activity` 或 `host.access`。本阶段不将应用 HTTP 与认证抽成公共模块。Models 保持独立库。各应用自己的连接组件管理设备访问凭据，Models 管理模型 Key，worker 管理自己的附着凭据。
 
 宿主约定应用数据身份、保留与删除流程；应用选择 JSON、SQL 或远端存储，并负责业务结构、迁移与数据兼容。此约定不构成文件系统或 SQL 权限隔离。宿主管理的程序目录、私有数据目录和凭据引用不直接暴露给浏览器；项目选择和显式路径输入等业务需要的路径按应用契约返回。
 
@@ -225,7 +225,7 @@ AnyboxV2/
       src/                         client core http web 专属角色入口
       web/                         模板 样式 图标
       tests/
-    app-claude-agent/              @anybox/app-claude-agent
+    app-personal-agent/            @anybox/app-personal-agent 稳定应用ID personal-agent
       package.json
       anybox.app.json              D1.2 已有归档配方，由构建器补全目标与资源
       src/
@@ -255,7 +255,6 @@ SQL 与目录两个基础包从现有实现提取，不是新的用户应用、�
 | `storage-sqlite` | Nya、平台内置 SQLite | 自带 SQL 端口与迁移工厂，不接收集中领域迁移列表，不导入宿主/应用 |
 | `directory-picker` | 明确的平台适配与按需 Nya 适配 | 不依赖任一业务应用；桌面桥只暴露明确的系统窗口操作 |
 | `app-harness` | 最小接入 API、Models、自己的连接实现及按需 SQL/目录/凭据基础库及自己的依赖 | 所有业务与 worker 归应用；不依赖另一应用或 host 实现 |
-| `app-claude-agent` | 最小接入 API、SDK、自己的连接实现及按需 SQL/目录/凭据基础库 | 不要求安装 Harness；Claude 认证保持外部用户环境 |
 | `app-personal-agent` | 最小接入 API、Models、工具、连接与按需 SQL/目录/凭据基础库 | 应用自有客户端、执行端、worker、业务数据、Models JSON 和 Vault，部署无需其他应用 |
 | `models`、`api-key-manager` | 保持既有独立依赖与公开契约 | Models 自有 Vault、系统凭据要求及旧凭据兼容边界不变 |
 
@@ -274,7 +273,7 @@ SQL 与目录两个基础包从现有实现提取，不是新的用户应用、�
 | `packages/storage-sqlite/` | 保留端口、排他连接、迁移账本、路径和事务；宿主与应用仍复用原连接 |
 | 两应用的 `src/client/` | 各自拥有连接、凭据与转发；原共享包已移除，兼容只保留旧格式迁入 |
 | `packages/directory-picker/` | 目录窗口与原生取消适配；安装器自己的文件选择仍由后续宿主流程负责 |
-| `packages/app-harness/`、`packages/app-claude-agent/` | 业务源码、资源、依赖、构建与包内测试；worker 仍归 Harness |
+| `packages/app-harness/`、`packages/app-personal-agent/` | 业务源码、资源、依赖、构建与包内测试；worker 仍归 Harness |
 | `packages/distribution/` | 当前 CLI、桌面主入口、默认兼容组合和跨包 smoke；通用桌面适配归 host；保持旧命令，由后续安装快照替代静态目录 |
 
 
@@ -304,7 +303,7 @@ Agent 可以在项目内直接写可运行的纯界面 JavaScript、清单和资
 
 纯界面应用可以只提供 `web` 声明及其资源，不提供 Node 注册、业务 HTTP、执行端、worker 或数据迁移文件；安装器不能为满足当前类型而要求它添加空后台。
 
-清单 schema v1 已固化，下面展示当前 Harness 产物的接入声明。两个源码配方位于 [Harness](../packages/app-harness/anybox.app.json) 和 [Claude Agent](../packages/app-claude-agent/anybox.app.json)，构建器补入目标平台和实际载荷路径；纯界面包可省略 Node 入口与运行条件：
+清单 schema v1 已固化，下面展示当前 Harness 产物的接入声明。源码配方位于 [Harness](../packages/app-harness/anybox.app.json) 和 [Personal Agent](../packages/app-personal-agent/anybox.app.json)，构建器补入目标平台和实际载荷路径；纯界面包可省略 Node 入口与运行条件：
 
 ```json
 {
@@ -456,7 +455,7 @@ Agent 可以在项目内直接写可运行的纯界面 JavaScript、清单和资
 
 最小 `anybox-host serve` 与 `@anybox/host/desktop/main` 复用不持 Nya、注册库或业务资源的父监督器。客户端是唯一包管理写入者，执行角色经私有 RPC 接账本；父进程先持交接锁，旧角色实际退出后新客户端接管写锁、登记新 reservation，再交给新角色。固定回环代理保持 origin，桌面由固定 utility entry 接同一协议，不使用 RunAsNode，渲染器不持启动或传输秘密。角色不被选中时不启动进程。
 
-正式受管客户端可经通用私有角色通道访问同 appId、确切包身份且实际 ready 的 execution，消息由应用自己定义。宿主传播准入、冻结和取消，等待 handler 实际退出，不解释连接、令牌或业务路由。Claude Agent 通过该通道实现本机独立目标与内存 HTTP/SSE，不保存本机连接或访问凭据；远端仍由应用私有连接实现管理。准备阶段没有通道，旧 distribution 默认完整发行尚未整体迁入此路径，详见[同包角色私有通道](modules/package-management/activation.md#同包角色私有通道)。
+正式受管客户端可经通用私有角色通道访问同 appId、确切包身份且实际 ready 的 execution，消息由应用自己定义。宿主传播准入、冻结和取消，等待 handler 实际退出，不解释连接、令牌或业务路由。当前正式目录没有应用使用该通道（已退役的 Claude Agent 曾用它实现本机目标与内存 HTTP/SSE）。准备阶段没有通道，旧 distribution 默认完整发行尚未整体迁入此路径，详见[同包角色私有通道](modules/package-management/activation.md#同包角色私有通道)。
 
 含独立 worker 的包须声明签名 `lifecycleVersion: 1`。运行期 `startRole` 只启动同一包声明的 Computer worker main，调用必须属于存活的应用运行入口；父子 usage 连续交接后转为独立所有权，关闭宿主不停止它。其协议、数据、附着和凭据仍归应用。旧 worker 包可验证/保留安装，但正式加载要求升级；当前独立启动只支持 Unix Node。
 
@@ -470,7 +469,7 @@ Agent 可以在项目内直接写可运行的纯界面 JavaScript、清单和资
 
 新角色 ready 后，remove 批次进入 reclaiming，而非 completed。新客户端的 [reclamation.ts](../packages/host/src/package-management/reclamation.ts) 逐身份经注册库 withReclamation 核对全部使用、排他锚及永久凭证栅栏后，删除固定身份容器；不扫描其他目录，不触碰业务数据。注册库从初始化持有固定真实根 fd/dev/ino，回调前与文件适配器捕获根比较，不能通过 fresh realpath 重定向到新根；目录根或祖先链接、实际目录身份变化、特殊文件、删除或 fsync 失败均进入恢复；内部符号链接和硬链接只 unlink 容器内目录项，不跟随到外部目标。记录、使用锚及 removed 墓碑保留，应用安装列表排除 removed，不把 reclaiming 伪装成已卸载。原根 fd 随注册库 Effect 在工作退出后释放；Windows 当前目录句柄保障不可用时只拒绝回收，不影响原账本和纯界面安装，不扩大平台验收。
 
-每个版本删除成功后提交 removed/remove 操作 completed；只有所有目标都满足才 completeRemoval 原批次。回收失败关闭失败角色后进入空管理客户端供显式恢复，保留已成功和未确认的事实。GET/inspect 不重放删除；activation resume 使用原 ID 重新保护及交接，不重新发起未知卸载。默认保留业务 SQLite、Models 配置、Vault、worker 账本/凭据、项目、图片、Claude 环境及远端实例，不提供 delete-data 开关。
+每个版本删除成功后提交 removed/remove 操作 completed；只有所有目标都满足才 completeRemoval 原批次。回收失败关闭失败角色后进入空管理客户端供显式恢复，保留已成功和未确认的事实。GET/inspect 不重放删除；activation resume 使用原 ID 重新保护及交接，不重新发起未知卸载。默认保留业务 SQLite、Models 配置、Vault、worker 账本/凭据、项目、图片、原生引擎用户环境及远端实例，不提供 delete-data 开关。
 
 “应用管理”及在线 `anybox-host uninstall <appId> --endpoint <显式回环origin> --request-id <id>` 已接入该流程。所有页面只在原 remove 批次 completed 后按 appId 去重清除对应 workspace tabs，并 replace 已卸载活动路由后 reload；其他应用顺序和路由保持。重启核对旧记录还要求当前全部安装 removed、selected/pending 为空，历史卸载不能误清重新安装应用的位置。回收未完成、独立占用或待恢复均保留页面位置且明确尚未卸载。完整接口和测试见[生效与卸载手册](modules/package-management/activation.md#d15-本机卸载与代码回收)。
 
@@ -518,7 +517,7 @@ Agent 可以在项目内直接写可运行的纯界面 JavaScript、清单和资
 
 卸载沿用显式 remove 批次协调停止与目录切换，遵守同样的忙碌检查和实际退出等待。有后台入口时将其运行目标设为关闭，纯界面应用关闭并清理界面。只有各使用进程已退出或切换、不再持有版本凭证时，才回收对应代码并把安装事实登记为 removed；耐久历史、使用锚及操作记录保留，系统服务尚在使用时保持阻塞。
 
-默认按声明保留应用业务数据。对于当前两个应用，包含业务库、Models JSON、Vault 项、worker 账本及凭据、图片、项目文件和 Claude 用户环境；不要求其他应用采用同样布局。既有共享 SQLite 不能通过删整库实现单应用卸载，各应用只操作自己的私有凭据，旧共享迁入来源不随任一应用卸载而自动删除。删除用户数据是独立显式动作，由实际所有者执行。
+默认按声明保留应用业务数据。对于当前应用，包含业务库、Models JSON、Vault 项、worker 账本及凭据、图片和项目文件；已退役 Claude Agent 的索引数据与用户 Claude 环境同样不被删除；不要求其他应用采用同样布局。既有共享 SQLite 不能通过删整库实现单应用卸载，各应用只操作自己的私有凭据，旧共享迁入来源不随任一应用卸载而自动删除。删除用户数据是独立显式动作，由实际所有者执行。
 
 客户端卸载仅改变本设备安装；远端服务、已接受 Run 和附着状态仍由所属设备管理。卸载旧代码的回收失败保留 reclaiming/recovery-required，显式恢复原批次，不宣称已卸载或已释放磁盘空间。
 
@@ -564,7 +563,7 @@ API 不接收任意下载 URL、服务端磁盘路径或执行命令。桌面用
 
 | 场景 | 处理 |
 | --- | --- |
-| 全新安装宿主 | 安装记录为空，显示可安装应用，不创建 Harness/Claude 业务资源 |
+| 全新安装宿主 | 安装记录为空，显示可安装应用，不创建任何应用业务资源 |
 | 开发环境 | Agent 或开发者直接生成可运行应用目录，以显式本地信任安装并复制为不可变版本；无需先签名或压缩，不自动编译任意源码或扩展发布者信任 |
 | 已安装完整旧版 | 迁移发行提供对应的受信应用包；核对原有 ID 和配置后登记，保留运行目标与数据 |
 | 旧应用包暂时不可获得 | 保留业务数据与打开目标，显示缺失代码或待恢复，不启动替代实现，也不偷偷下载 |
@@ -572,7 +571,7 @@ API 不接收任意下载 URL、服务端磁盘路径或执行命令。桌面用
 
 旧完整发行向新宿主升级时，应先准备所需的签名应用包或提供完整离线迁移介质，再替换宿主。更新程序不能先删除旧程序、再要求用户在线补齐才能恢复原应用。也不能把任意旧目录复制出来便视作已验证发布包。
 
-稳定应用 ID `agent`、`claude-agent`，服务名、路由兼容别名、环境变量、业务迁移域、数据库路径、凭据引用与命名空间继续保留。安装来源和版本另有宿主账本，不改写 Session 历史、Models 原生记录、worker owner/epoch 或单元附着身份。
+稳定应用 ID `agent`、`personal-agent`，服务名、路由兼容别名、环境变量、业务迁移域、数据库路径、凭据引用与命名空间继续保留。安装来源和版本另有宿主账本，不改写 Session 历史、Models 原生记录、worker owner/epoch 或单元附着身份。
 
 目录及 SQL 作为基础依赖按消费者选择时，保留旧共享 SQL 的单实例、路径与事务，基础库归属变化不自动改变存储位置。连接业务已归各应用，旧共享连接记录和 Keyring namespace 仅作为只读迁入来源，首次需要时按应用复制到自己的 namespace 并保留写入意图；详见[私有连接迁入规则](application-client-isolation.md)。包管理不再次搬运凭据或合并连接业务。旧部署所需基础能力在兼容迁入时继续启用，按真实消费者和明确的运行目标释放。
 
@@ -591,7 +590,7 @@ Computer worker 可独立于桌面继续运行；升级宿主前需确认其固�
 | 可选目录适配 | [directory-picker.ts](../packages/directory-picker/src/index.ts)、[native-dialog.ts](../packages/directory-picker/src/desktop.ts) | 提取明确的平台端口和桥；两个应用改为声明依赖、检查支持并提供明确降级 |
 | 组合与依赖 | [host/client.ts](../packages/host/src/client.ts)、[host/execution.ts](../packages/host/src/execution.ts)、[component.ts](../packages/host/src/applications/component.ts)、[activity.ts](../packages/host/src/applications/activity.ts) | 按启用入口和消费者集合选择兼容提供方，同名资源唯一；不复制 Nya 组件依赖图 |
 | 启动器与运行角色 | [client-main.ts](../packages/distribution/src/entrypoints/client-main.ts)、[desktop-execution.ts](../packages/distribution/src/entrypoints/desktop-execution.ts)、[anybox-main.ts](../packages/distribution/src/entrypoints/anybox-main.ts)、[serve.ts](../packages/distribution/src/entrypoints/serve.ts) | 消除具体应用默认导入、Harness 路径和 RunAdmission 特判；纯界面入口不创建业务后台，历史命令兼容分派 |
-| 两个应用及 worker | [harness/](../packages/app-harness/src/)、[claude-agent/](../packages/app-claude-agent/src/) | 各自包拥有业务及真实依赖；连接 UI 不再要求 Harness；worker 独占资源、凭据与未知退出规则保持 |
+| 应用及 worker | [harness/](../packages/app-harness/src/)、[personal-agent/](../packages/app-personal-agent/src/) | 各自包拥有业务及真实依赖；连接 UI 不再要求 Harness；worker 独占资源、凭据与未知退出规则保持 |
 | 桌面激活与退出 | [desktop-main.ts](../packages/distribution/src/entrypoints/desktop-main.ts)、[worker.ts](../packages/host/src/desktop/worker.ts)、[desktop-client.ts](../packages/distribution/src/entrypoints/desktop-client.ts) | 版本快照包含所选提供方及消费者，协调受控重启、目录代次与最后消费者清理 |
 | 静态资源与界面 | [http-server.ts](../packages/host/src/http-server.ts)、[host/web/client.ts](../packages/host/src/web/client.ts)、[application-workspace.ts](../packages/host/src/web/application-workspace.ts)、[build-web-vendors.mjs](../packages/app-harness/scripts/build-web-vendors.mjs) | 最小外壳和版本资源图；业务路由按需，纯界面应用不强依赖 apiBase；Markdown parser 归 Harness |
 | 包管理与发行 | [包注册库](../packages/host/src/package-management/component.ts)、[使用凭证](../packages/host/src/package-management/usage-locks.ts)、[stage-application.mjs](../scripts/stage-application.mjs)、[release.mjs](../scripts/release.mjs)、[desktop-package.mjs](../scripts/desktop-package.mjs)、[verify-staged-application.mjs](../scripts/verify-staged-application.mjs) | D1.1 已建立独立账本、写入所有权和使用证明，D1.2 已增加[独立产物](../scripts/application-artifacts.mjs)、[签名归档](../packages/host/src/package-management/archive.ts)和[准备验证](../packages/host/src/package-management/preparation.ts)；D1.3 的[文件安装器](../packages/host/src/package-management/installer.ts)接不可变目录与显式恢复，D1.4 的[生效与加载](../packages/host/src/package-management/activation.ts)接正式角色与全部页面保护，D1.5 的[卸载回收](../packages/host/src/package-management/reclamation.ts)逐版本回收固定身份容器 |
@@ -607,7 +606,7 @@ Computer worker 可独立于桌面继续运行；升级宿主前需确认其固�
 | --- | --- | --- |
 | D0a 最小契约与源码包（已实施） | 工作区、核心/应用/已有共享库职责拆分、最小接入 API 和按入口能力声明；`distribution` 保留当前默认组合 | 各包独立构建；无 app→host 实现依赖；SQL/连接/目录端口不进入必需 API，现有路径与持久事实保留 |
 | D0a.1 应用业务服务独立运行（已实施） | 两个应用各自提供可复用业务装配、自己的 HTTP/认证与服务入口；Anybox 适配复用同一套业务实现 | 仓库外只安装目标应用及其声明依赖即可完成认证业务调用、流式、取消与正常退出；不安装 host、distribution 或另一应用；旧数据和命令兼容 |
-| D0a.2 客户端业务独立归属（已实施） | 移除应用间共享连接包；各应用私有连接、凭据、配对、转发、管理 UI 与启停 | 旧共享数据只读迁入；按应用独立改删与实际退出；Claude Agent 不要求 Harness |
+| D0a.2 客户端业务独立归属（已实施） | 移除应用间共享连接包；各应用私有连接、凭据、配对、转发、管理 UI 与启停 | 旧共享数据只读迁入；按应用独立改删与实际退出；其他应用不要求 Harness |
 | D0b 生命周期接入与基础能力按需装配（已实施） | 明确入口就绪、可关闭、准入冻结、实际退出和失败语义；完成基础能力按消费者装配及真实平台加载实验 | 空宿主与纯界面样例不初始化业务 SQL/设备/密钥/后台；基础提供方缺失、降级和退出通过；Nya 实例无重复；宿主只读取通用保护结果 |
 | D1 本地包闭环 | 依次完成下列 D1.1–D1.5：账本与版本归属、独立产物与校验、本地安装、受控生效及启闭、卸载保留数据 | 无源码/npm 安装；坏包拒绝；故障恢复和代码使用锁有效；新装默认关闭；同进程其他应用与草稿受保护 |
 | D2 在线分发 | 官方目录、缓存、目标选择、下载与重试 | 相同包通过在线/文件安装得到相同事实；离线仍可使用已安装应用和导入包 |
@@ -662,7 +661,7 @@ D0a 当时保留静态默认组合与常驻共享连接；现已将连接业务�
 
 2026-10-17 D1.3：已接入本地文件安装、任务查询、取消和显式恢复，覆盖预身份幂等账本、同应用串行绑定、工作锚历史、不可变目录提交与同身份重新导入复核。真实 SIGKILL 用例覆盖已接受意图、上传完成、rename 后、登记前，以及同步准备工厂阻塞期间的管理者死亡；子进程资源退出与锚证明另有生命周期验证。最终 `npm run check` 通过：1700 项测试，1686 通过、14 跳过、0 失败（约 159 秒），界面迟到响应回归已纳入最终编译产物，详见[阶段记录](harness-server-plan.md#d13-本地文件安装与中断恢复2026-10-17)。实际 macOS arm64 Node 24.16.0 HTTP 实验安装 D1.2 的完整 Harness（37,986,120 字节）和 Claude Agent（36,026,566 字节）归档，两者 installed、selected 为 null、pending 固定各自身份，关闭重开后保留。Products 仍为空，Models、Run、Session、Computer 与连接业务服务没有初始化。本阶段不切换当前运行目录、不打开业务或卸载；macOS Node 范围不扩大为 Electron/Windows 后台准备或跨平台成品验收。
 
-D1 必须具备安装崩溃恢复、旧数据保护和实际退出等待；D3 补齐完整升级策略，不推迟基础正确性。Windows 桌面、Claude Agent、Computer worker 各自声明真实支持范围；每个服务进程一个根、无头服务独立部署及生命周期管理者规则保持，不另建角色专属产品。
+D1 必须具备安装崩溃恢复、旧数据保护和实际退出等待；D3 补齐完整升级策略，不推迟基础正确性。Windows 桌面、各应用、Computer worker 各自声明真实支持范围；每个服务进程一个根、无头服务独立部署及生命周期管理者规则保持，不另建角色专属产品。
 
 2026-10-17 D1.4：已接入正式加载、v3 生效批次、父子连续使用锁、角色安全重启与实际 ready、全部同源页面关闭保护及显式恢复。macOS arm64 的隔离最小 Electron 隐藏窗口通过稳定协议、空目录及纯界面包首次生效/1→2 切换实验：草稿拒绝保留旧版本，真实 dispose 退出后新角色 ready，再 reload 恢复原工作区，utility 与父进程正常退出；Node/故障行为、最终全量检查及真实应用范围见[阶段记录](harness-server-plan.md)。此记录不扩大为旧默认桌面完成迁入、所有平台支持或 D1.5 卸载验收。
 
@@ -680,7 +679,7 @@ D1 必须具备安装崩溃恢复、旧数据保护和实际退出等待；D3 �
 | 可降级能力缺失 | 目录窗口不支持时，相关应用可用明确路径输入或停用该操作，其他功能可用；没有 Key/远端离线仍可打开相应设置 |
 | 基础提供方与应用隔离 | SQL/原生适配按真实资源归属管理；应用不共享连接、凭据、配对与转发服务，停止或修改一个不影响另一个 |
 | 版本冲突 | 不兼容提供方不能覆盖旧实例或暗建同名资源；新入口阻塞、旧运行保持；代码租约与回收覆盖共享依赖 |
-| 仅装 Claude Agent | 不安装 Harness 也可使用自己的连接管理并运行；Computer 管理不进入它的面板；Claude 环境与安装失败分开报告 |
+| 仅装非 Harness 应用 | 不安装 Harness 也可使用自己的连接管理并运行；Harness 的 Computer 管理不进入它的面板 |
 | 存储兼容 | 可选 SQL 抽包保留既有排他连接、路径、迁移域和 Harness 原子事务；没有第二写入者，也不把数据归属误当权限隔离 |
 | 离线与在线安装 | 本地可安装显式受信目录或签名归档，无 npm/编译或外部依赖下载；在线下载来源/大小/签名/摘要匹配；目录失败不破坏旧安装 |
 | 包损坏与越界 | 在业务装配前拒绝无效签名、文件/路径/资源冲突；入口按声明核对，不需要的能力不初始化 |

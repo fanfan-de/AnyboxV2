@@ -10,7 +10,7 @@ Run 把外部请求验证为一个已接受的执行计划，并把所有权交�
 - 工厂：`createRunComponent(inputs, agents, isHarnessServerClosing?, closingSignal?)`；组件名：`harness-runs`；配置类型：`void`。
 - `inputs` 提供 `now()`、`newId()`；`agents` 是已验证的只读 Agent 定义；可选 `isHarnessServerClosing()` 默认为 false，用于区分整个应用关闭与依赖失效。
 - 提供 `harness.runs: RunPort` 和受信宿主控制服务 `harness.run-admission: RunAdmissionPort`。
-- 注入 `harness.sessions`、`harness.session-runs`、`harness.agent-prompts`、`models`、`harness.protocol-agents`、`harness.run-runtime`、`harness.projects`、`harness.computer-operations`、`harness.unit-attachments`。
+- 注入 `harness.sessions`、`harness.session-runs`、`harness.agent-prompts`、`models`、`harness.protocol-agents`、`harness.run-runtime`、`harness.projects`、`harness.computer-operations`、`harness.unit-attachments`、`harness.context-compaction`。
 
 ## 服务接口
 
@@ -33,7 +33,23 @@ Run 把外部请求验证为一个已接受的执行计划，并把所有权交�
 
 [协议注册表](protocol-agent-registry.md) 为这些输入创建 `PreparedRunProgram`。Session 的 `registerRun` 事务复核父上下文引用、协议、初始化和单元附着引用（仍为 approved 且 epoch 相同），并通过图片与项目文件组件的同步 retainIn 固定资源引用，再保存接受结果；引用与 Run 一起提交或回滚。只有 `created: true` 的 Run 会交给 Runtime。事务返回已有幂等结果时，当前多余 program 仍需关闭和释放。
 
-兼容父上下文可使用 Run 进程内缓存，最多 16 个上下文，合计估算上限 16 MiB。缓存按 Session 和不可变父上下文引用查找，并校验模型、协议、初始化、单元和 Models 兼容条件。需要重组时，Session 只读取所选祖先链。用量估算以最近实测输入和后续增量为基准，模型上下文上限由提供方判断。
+兼容父上下文可使用 Run 进程内缓存，最多 16 个上下文，合计估算上限 16 MiB。缓存按 Session 和不可变父上下文引用查找，并校验模型、协议、初始化、单元和 Models 兼容条件。需要重组时，Session 只读取所选祖先链。用量估算以最近实测输入和后续增量为基准。
+
+## 上下文压缩
+
+准入用 program 的输入估算和模型快照中的 `limits.context` 判断上下文压力，阈值见[预算](context-compaction.md#预算)。上限未知时不做自动判断，行为与没有压缩时一致。
+
+- **父节点已有摘要**：直接使用。准入经 `loadApplicationHistory(sessionId, parentNodeId, compactionId)` 取得只含摘要消息的前缀，只准备一次，不查进程内上下文缓存。接受时在 `registerRun` 中写入 `applicationPrefix` 和 `compactionId`，这个 Run 成为一个压缩边界；它的后代从边界起按原生记录续接。
+- **达到硬阈值且尚无摘要**：关闭刚准备的 program，调用[上下文压缩](context-compaction.md)的 `compact()` 等待摘要，摘要模型是本次 Run 的模型；随后从摘要重新准备。等待期间这次准入保持忙碌，随准入一起被中止。同父并发的 Run 加入同一次生成。
+- **摘要失败**：估算仍低于上限时按完整历史重新准备并发送；估算已达到上限时拒绝。
+- **达到上限**：无父节点、摘要失败，或使用摘要后仍达到上限时，在接受之前抛出 `context-window-exceeded`。没有 Run 被接受，幂等键没有被占用，输入由调用方保留。
+- **介于软硬阈值之间且摘要尚未完成**：按完整历史发送，不等待。
+
+已接受的幂等请求在以上判断之前返回，不触发压缩。
+
+Run 成功结算后，Runtime 调用准入提供的 `onCompleted(run, report)`。回调用结算报告中的 `estimatedContinuationTokens`（下一次 Run 将发送的估算）与该 Run 模型的预算比较，达到软阈值时调用 `compactions.start()` 为结果节点安排后台摘要，摘要模型取会话当时生效的模型。后台生成归压缩组件所有，不延迟结算，失败不影响已结算的 Run。恢复执行的 Run 没有这个估算，不触发后台摘要，由下一次准入处理。同一回调继续负责登记进程内上下文缓存。
+
+压缩只发生在 Run 之间。一个 Run 内部的工具循环超出窗口时仍会失败；提供方以结构化错误码报告的超窗归为 `context-window-exceeded`，没有稳定错误码的保持原类别。
 
 ## 所有权、取消和关闭
 
@@ -49,11 +65,13 @@ Effect 清理先关闭新准入、中止正在准备的 execution，取消已接
 
 ## 边界与故障
 
-项目不可用、模型不可用、协议不匹配、历史不兼容或准备失败发生在接受前时，不生成新 Run。接受后即使同步交接被拒绝，Run 和幂等键仍保留并结算为失败。一次接受固定的模型快照和协议代不能在 Runtime 启动时被替换。Run 只消费已准备的程序，不解释 stop reason，不缓存凭据。
+项目不可用、模型不可用、协议不匹配、历史不兼容、估算达到上下文上限或准备失败发生在接受前时，不生成新 Run。接受后即使同步交接被拒绝，Run 和幂等键仍保留并结算为失败。一次接受固定的模型快照和协议代不能在 Runtime 启动时被替换。Run 只消费已准备的程序，不解释 stop reason，不缓存凭据。
 
 ## 验证
 
 [harness server 核心测试](../../../tests/harness-server-core.test.mjs) 验证幂等、未知模型、同步交接拒绝、快照不匹配、依赖替换与关闭，以及本机单元附着固定与失效附着的恢复结算；[工具库协议测试](../../../tests/native-tool-library.test.mjs) 验证初始 Chat 请求使用 `system` 角色传入 Computer 平台和目录，同时保留用户 Prompt 的角色；[会话树测试](../../../tests/conversation-tree.test.mjs) 验证同父并发、启动窗口取消、等待者中止与分支隔离；[原生 Session 测试](../../../tests/native-session.test.mjs) 验证父引用二次检查和首次初始化竞争；[恢复等待测试](../../../tests/computer-run-wait.test.mjs) 验证跨 Run 等待隔离、观察中止不取消原操作，以及 Effect 仍等待全部恢复与遗留 scope 实际退出。统一执行 `npm run check`。
+
+[上下文上限准入测试](../../../tests/context-window-admission.test.mjs)验证上限未知、低于上限和达到上限三种准入结果，以及提供方报告超窗时的固定类别；[压缩接入测试](../../../tests/context-compaction-runs.test.mjs)验证后台触发、已有摘要只准备一次且请求不含旧历史、硬阈值等待与同父共享、等待期间关闭、摘要失败的回退与拒绝、重启和切换协议后的前缀。
 
 项目文件只接受已准备的 snapshotId，幂等比较包含 ID 及顺序。新 Run 经 session-runs.readFileSnapshots 获取并校验有界文本，取消使用准入 AbortController，读取后等待 done；协议绑定在模板处理之后附加用户文件资料。已接受幂等请求不重新查草稿期限或源路径，详见[文件引用设计](../../project-file-references-design.md)。
 

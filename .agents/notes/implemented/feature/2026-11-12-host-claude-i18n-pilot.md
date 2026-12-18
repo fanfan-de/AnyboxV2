@@ -32,7 +32,7 @@ Status: implemented
 
 宿主偏好与 shell 集成聚焦测试 41/41 通过，包含来源失效/清理、只读快照、独立实例、复数/纯文本插值、双窗口交错写、旧宿主/未接入应用及无生命周期副作用；Claude 新 i18n、资源与既有客户端/转录等聚焦检查共 64/64 通过。这些是总测试的子集，不能相加作为另一份总数；最小 DOM 测试不等同于浏览器排版验收。
 
-最终构建后重新启动[隔离浏览器夹具](../../../../tests/helpers/claude-agent-browser-host.mjs)，用实际 Chrome 156 执行两组驱动验证：中英切换、草稿/选区/原文节点身份、真实跨窗口通知与焦点、刷新记忆、审批输入及一次 deny；项目选择后原样提交，恰好创建一个 thread/Run，运行中切语言无额外 mutation，正常完成，第二轮一次 Stop/cancel 后进入 Cancelled。两组均无 pageerror；语言切换本身无业务 mutation。已视觉检查 1280px 与 520px 英文界面、审批及取消后布局；补齐英文侧栏标题与数量的间距后重新构建、完整检查并复验实际 8px 间距和窄窗无横向滚动。
+最终构建后重新启动[隔离浏览器夹具](https://github.com/fanfan-de/AnyboxV2/blob/5e3abcd7c980d8ed1d099e071c75a967e8120d16/tests/helpers/claude-agent-browser-host.mjs)，用实际 Chrome 156 执行两组驱动验证：中英切换、草稿/选区/原文节点身份、真实跨窗口通知与焦点、刷新记忆、审批输入及一次 deny；项目选择后原样提交，恰好创建一个 thread/Run，运行中切语言无额外 mutation，正常完成，第二轮一次 Stop/cancel 后进入 Cancelled。两组均无 pageerror；语言切换本身无业务 mutation。已视觉检查 1280px 与 520px 英文界面、审批及取消后布局；补齐英文侧栏标题与数量的间距后重新构建、完整检查并复验实际 8px 间距和窄窗无横向滚动。
 
 这两组浏览器验证使用真实构建资源和内存业务样本，没有启动真实 Claude、读取真实凭据或操作业务数据；未验收 macOS/Windows、原生 Electron 菜单/偏好桥或全产品双语。首次根检查的缺失 PATH 工具和 vendor 类型重导出问题已修正，并在最终源码上完整复跑通过。最终 9 个相关 Markdown 文件的 212 个本地链接目标存在，记录状态、归档位置与必备章节一致，无行尾空白；`git diff --check` 通过。
 
@@ -41,6 +41,6 @@ Status: implemented
 ## 关联
 
 - [当前规划](../../../../docs/i18n-governance-design.md)、[试点优先方向](../../proposed/architecture/2026-11-12-i18n-pilot-first.md)。
-- [公共 Web 契约](../../../../packages/application-api/src/web.ts)、[宿主界面](../../../../packages/host/src/web/client.ts)、[Claude Agent 入口](../../../../packages/app-claude-agent/src/web/app.ts)。
-- [宿主语言测试](../../../../packages/host/tests/locale.test.mjs)、[Shell 集成测试](../../../../tests/application-shell.test.mjs)、[Claude 语言测试](../../../../packages/app-claude-agent/tests/i18n.test.mjs)。
-- [应用接入](../../../../docs/application-development.md#界面语言与应用归属)、[宿主组件手册](../../../../docs/modules/web/client-shell.md)、[Claude 模块说明](../../../../docs/modules/claude-agent/README.md#界面语言试点)。
+- [公共 Web 契约](../../../../packages/application-api/src/web.ts)、[宿主界面](../../../../packages/host/src/web/client.ts)、[Claude Agent 入口](https://github.com/fanfan-de/AnyboxV2/blob/5e3abcd7c980d8ed1d099e071c75a967e8120d16/packages/app-claude-agent/src/web/app.ts)。
+- [宿主语言测试](../../../../packages/host/tests/locale.test.mjs)、[Shell 集成测试](../../../../tests/application-shell.test.mjs)、[Claude 语言测试](https://github.com/fanfan-de/AnyboxV2/blob/5e3abcd7c980d8ed1d099e071c75a967e8120d16/packages/app-claude-agent/tests/i18n.test.mjs)。
+- [应用接入](../../../../docs/application-development.md#界面语言与应用归属)、[宿主组件手册](../../../../docs/modules/web/client-shell.md)、[Claude 模块说明](https://github.com/fanfan-de/AnyboxV2/blob/5e3abcd7c980d8ed1d099e071c75a967e8120d16/docs/modules/claude-agent/README.md#界面语言试点)。

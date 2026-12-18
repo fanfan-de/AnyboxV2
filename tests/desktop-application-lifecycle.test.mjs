@@ -5,21 +5,21 @@ import { createDesktopApplicationLifecycle } from '../packages/host/dist/desktop
 
 test('desktop status includes every application guard and a status probe releases protection without cancellation', async () => {
   const activity = createProductActivity(), paused = new Set()
-  let busy = 'claude-agent', cancelled = false
-  for (const id of ['agent', 'claude-agent', 'notes']) activity.registerGuard(id, () => {
+  let busy = 'personal-agent', cancelled = false
+  for (const id of ['agent', 'personal-agent', 'notes']) activity.registerGuard(id, () => {
     if (busy === id) return undefined
     paused.add(id); return () => paused.delete(id)
   })
-  const desktop = createDesktopApplicationLifecycle(() => activity, () => ['agent', 'claude-agent', 'notes'])
+  const desktop = createDesktopApplicationLifecycle(() => activity, () => ['agent', 'personal-agent', 'notes'])
   assert.deepEqual(desktop.inspect(), { busy: true }); assert.deepEqual([...paused], [])
   assert.deepEqual(await desktop.inspectForQuit(), { busy: true }); assert.deepEqual([...paused], [])
   busy = 'notes'; assert.deepEqual(desktop.inspect(), { busy: true }); assert.deepEqual([...paused], [])
   busy = undefined
   const observer = activity.enter('notes', { blocking: false, cancel() { cancelled = true } })
   assert.deepEqual(desktop.inspect(), { busy: false }); assert.deepEqual([...paused], []); assert.equal(cancelled, false)
-  const accepted = activity.enter('claude-agent'); accepted.release()
+  const accepted = activity.enter('personal-agent'); accepted.release()
   assert.deepEqual(await desktop.inspectForQuit(), { busy: false })
-  assert.deepEqual([...paused], ['agent', 'claude-agent', 'notes']); assert.equal(cancelled, false)
+  assert.deepEqual([...paused], ['agent', 'personal-agent', 'notes']); assert.equal(cancelled, false)
   for (const id of paused) assert.throws(() => activity.enter(id), { code: 'product-unavailable' })
   assert.deepEqual(desktop.inspect(), { busy: false })
   assert.deepEqual(await desktop.inspectForQuit(), { busy: false })

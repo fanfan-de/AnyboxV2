@@ -12,7 +12,7 @@ D1.2 已增加[空宿主与完整签名应用包](modules/package-management/arc
 
 ## 1. 发行原则
 
-Windows、macOS、Linux 保持统一 Anybox 产品与宿主入口。用户首次只下载安装 Anybox 宿主，Anybox Harness、Claude Agent 等具体应用按需通过在线目录下载或从本地应用包安装；宿主不再要求捆绑全部应用及其专属依赖。应用包与安装流程见[设计文档](application-packages-design.md)。
+Windows、macOS、Linux 保持统一 Anybox 产品与宿主入口。用户首次只下载安装 Anybox 宿主，Anybox Harness、Personal Agent 等具体应用按需通过在线目录下载或从本地应用包安装；宿主不再要求捆绑全部应用及其专属依赖。应用包与安装流程见[设计文档](application-packages-design.md)。
 
 各运行角色支持单独部署；单机 `web:local` 将客户端与执行端装配到同一个 Node.js 进程及唯一 Nya 根，桌面现有角色入口仍分进程；桌面负责把已安装的运行能力组合成易用的产品。应用安装与角色启用分别管理，其他角色无需运行。首期按完整逻辑应用提供平台包，进一步按客户端、执行端或 worker 分别下载属于后续优化。无头设备必须能完成宿主及应用的安装、配置和服务启动，无需启动 Electron 窗口、桌面会话或客户端服务。
 
@@ -55,7 +55,7 @@ Web 访问可以用浏览器替代桌面界面。独立客户端服务和 harnes
 
 包的安装状态与各入口运行状态分别管理；安装记录不等于进程已运行，当前 `desiredEnabled` 也不是已安装记录。目标中的关闭应用需协调其受管界面与运行入口；“关闭界面”或关闭观察连接不能作为后台退出证明。卸载先阻止该应用新的打开，等待受影响的受管入口实际退出，并确认所有进程已释放安装版本，再删除代码和安装记录。清理失败、退出未确认或仍有使用者时保留等待及失败事实，不先宣称已关闭或已卸载。卸载默认保留业务数据；显式删除业务数据由数据所有者实施。独立远端实例不因本机卸载客户端而被停止。
 
-Anybox Harness 客户端经现有认证的 HTTP/SSE 接口访问 harness server；每次请求固定连接版本和实例，不跨实例重试。Computer 继续使用已有本机 worker 接口或远端附着与拨出传输，保持身份、epoch、Run 归属与未知结果处理规则。正式安装的 Claude Agent 本机客户端和执行端通过应用内部协议使用宿主固定的同包角色私有通道，复用应用的 HTTP/SSE handler 与 DTO，无须设备连接、访问令牌或 Vault 配对；宿主只传送有界不透明 JSON、传播取消并等待真实退出。远端继续由 Claude Agent 自己管理连接和认证。该受管路径不表示旧 distribution 完整默认发行已迁入 D3。其他应用按自己的入口与通信契约运行。桌面可以使用私有 IPC 进行原生适配和管理它启动的进程，但服务的独立启动与业务执行不得要求该 IPC 存在。
+Anybox Harness 客户端经现有认证的 HTTP/SSE 接口访问 harness server；每次请求固定连接版本和实例，不跨实例重试。Computer 继续使用已有本机 worker 接口或远端附着与拨出传输，保持身份、epoch、Run 归属与未知结果处理规则。正式安装的应用可通过应用内部协议使用宿主固定的同包角色私有通道衔接本机客户端和执行端，无须设备连接、访问令牌或 Vault 配对；宿主只传送有界不透明 JSON、传播取消并等待真实退出。当前正式目录没有应用使用该通道（已退役的 Claude Agent 曾使用）。该受管路径不表示旧 distribution 完整默认发行已迁入 D3。其他应用按自己的入口与通信契约运行。桌面可以使用私有 IPC 进行原生适配和管理它启动的进程，但服务的独立启动与业务执行不得要求该 IPC 存在。
 
 下表的取消、结算和恢复描述所属应用的业务保证。宿主只发起统一生命周期操作并等待结果，不解析 Run 或工具状态，不替应用执行取消或恢复。
 
@@ -74,13 +74,13 @@ Linux systemd、macOS launchd 与 Windows 服务的配置分别验收独立启�
 
 单机 `web:local` 直接装配两侧组件，不再创建客户端或执行端子进程。SIGINT/SIGTERM 与继承 IPC 的关闭请求在初始化前登记；关闭先停止两侧产品控制、业务及监听器准入，再由唯一根取消并等待全部组件和 HTTP 保留操作退出。Computer worker 仍由独立设备服务拥有，单机服务关闭不停止 idle worker。
 
-单机共根时通过 Nya 安装 `bindings` 为执行端存储、Products/Activity 及 Harness Models 指定独立服务名；框架继续负责真实依赖快照及撤销，根查询须使用确切服务名。应用本机配对使用进程内私有回调，保留原 managed owner、实例和凭据；不新增公开配对端口，不自动打开执行端 Agent。独立 `client`/`web` 与 `harness:server` 入口继续可单独部署；客户端不接管其他进程已打开的数据文件。
+单机共根时通过 Nya 安装 `bindings` 为执行端存储、Products/Activity 及 Harness Models 指定独立服务名；框架继续负责真实依赖快照及撤销，根查询须使用确切服务名。应用本机配对使用进程内私有回调，保留原 managed owner 与实例；本机令牌每次启动重新发行并只保存在内存，不依赖系统 Vault；不新增公开配对端口，不自动打开执行端 Agent。独立 `client`/`web` 与 `harness:server` 入口继续可单独部署；客户端不接管其他进程已打开的数据文件。
 
 ## 5. 产品组合与实现范围
 
 桌面负责宿主及应用安装后的默认组合、本机角色选择、状态展示和有归属的启停；后台角色也提供无界面入口。包安装、版本激活与业务启停分别管理，更新需协调受影响进程的实际退出；技术方案见[应用包设计](application-packages-design.md)。面向用户统一使用 Anybox、Anybox Harness、harness server 与 Computer 等现有名称，不因为拆包或多进程另建产品品牌。当前 CLI 命令见[部署说明](harness-server-deployment.md)，桌面默认纯客户端，本机服务经明确操作启用。
 
-这次确定四种运行角色，不采纳独立 Models 服务、拨入传输、节点发现或额外节点应用等扩展。Models 远端与共用仍按[可组合部署单元设计](composable-units-design.md)后续阶段另行推进；[节点程序设计](anybox-node-program-design.md)中独立于本次决定的提议继续保留为未采纳草案。
+这次确定四种运行角色，不采纳独立 Models 服务、拨入传输、节点发现或额外节点应用等扩展。Models 远端与共用仍按[可组合部署单元设计](composable-units-design.md)后续阶段另行推进；[节点程序设计](https://github.com/fanfan-de/AnyboxV2/blob/5e3abcd7c980d8ed1d099e071c75a967e8120d16/docs/anybox-node-program-design.md)中独立于本次决定的提议未被采纳，该草案已于 2026-12-17 从文档树移除，链接指向最后一版。
 
 ## 6. 当前实现与差距
 
@@ -88,7 +88,7 @@ Linux systemd、macOS launchd 与 Windows 服务的配置分别验收独立启�
 | --- | --- | --- |
 | 桌面与后台分进程 | [desktop-main.ts](../packages/distribution/src/entrypoints/desktop-main.ts) 默认仅创建客户端；连接管理或原生菜单启动本机服务，`--local` 显式组合；Computer 另有进程 | 独立常驻服务管理与完整角色配置 |
 | 服务独立入口 | [anybox-main.ts](../packages/distribution/src/entrypoints/anybox-main.ts) 按角色动态分派到 [client-main.ts](../packages/distribution/src/entrypoints/client-main.ts)、[harness-server-main.ts](../packages/distribution/src/entrypoints/harness-server-main.ts)、[computer-worker-main.ts](../packages/distribution/src/entrypoints/computer-worker-main.ts)；Node 发行同步提供入口 | 桌面成品包内的独立无头运行时及平台服务管理 |
-| 单应用业务服务 | Harness 的 `anybox-harness-server` 与 Claude Agent 的 `anybox-claude-agent` 由应用包提供；应用自己拥有 HTTP、认证、业务装配与关闭；无需安装 host、distribution 或另一应用，原默认组合命令保留 | 自包含应用发行与正式平台服务管理仍由后续阶段完成；独立服务能力不等于独立桌面或下载安装 |
+| 单应用业务服务 | Harness 的 `anybox-harness-server` 由应用包提供；应用自己拥有 HTTP、认证、业务装配与关闭；无需安装 host、distribution 或另一应用，原默认组合命令保留 | 自包含应用发行与正式平台服务管理仍由后续阶段完成；独立服务能力不等于独立桌面或下载安装 |
 | 角色按需加载 | 客户端注册与服务端注册分离，桌面分别使用 [desktop-client.ts](../packages/distribution/src/entrypoints/desktop-client.ts)、[desktop-execution.ts](../packages/distribution/src/entrypoints/desktop-execution.ts)；纯客户端子进程测试禁止执行端导入及子进程启动；2026-10-17 在真实 Electron utility process 复验纯客户端资源归属及独立执行端启停 | 系统 Vault、完整桌面 smoke 和三平台成品包验收 |
 | 最小核心与可选模块 | D0a 已拆分 host、application-api、两个应用和共享库；API 不强制后台/HTTP/SQL/设备，distribution 保留默认静态组合；两个应用各自管理连接与凭据 | D0b 已完成基础提供方按需装配与版本门禁；待完成 D1 host-only、本地安装与卸载和 D2 在线下载 |
 | 应用完整生命周期 | 现有目录接口为 list/get/open/stop/retry；运行时组件装配、界面关闭与后台停止已有各自边界；没有包下载、安装、卸载或卸载恢复 | 按[目标状态图](products-v1.md)补齐包状态、版本使用证明、关闭/卸载协调和失败恢复；实施依赖统一见[路线图](application-packages-design.md) |

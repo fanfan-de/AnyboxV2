@@ -6,11 +6,11 @@ import { join } from 'node:path'
 import { Context } from '@nya/core'
 import { createLocalSqliteComponent } from '../packages/storage-sqlite/dist/sqlite.js'
 import { createConnectionsComponent as harnessConnections } from '../packages/app-harness/dist/client/connections.js'
-import { createConnectionsComponent as claudeConnections } from '../packages/app-claude-agent/dist/client/connections.js'
+import { createConnectionsComponent as personalConnections } from '../packages/app-personal-agent/dist/client/connections.js'
 import { createClientHost } from '../packages/distribution/dist/entrypoints/client-main.js'
 import { startDesktopExecution } from '../packages/distribution/dist/entrypoints/desktop-execution.js'
 
-const instance = { instanceId: '10000000-0000-0000-0000-000000000001', name: 'Device', apiVersion: 1, capabilities: ['claude-agent.v1'] }
+const instance = { instanceId: '10000000-0000-0000-0000-000000000001', name: 'Device', apiVersion: 1, capabilities: ['personal-agent.v1', 'products.v2'] }
 const token = '20000000-0000-0000-0000-000000000002.' + 'A'.repeat(43)
 const replacementToken = '30000000-0000-0000-0000-000000000003.' + 'B'.repeat(43)
 const tick = () => new Promise(resolve => setImmediate(resolve))
@@ -34,38 +34,38 @@ test('connections belong to each application, start on open, persist independent
   try {
     client = await createClientHost({ path: join(directory, 'client.sqlite'), openEntry: memoryKeys(keys), fetch: async () => Response.json(instance) })
     assert.equal(client.root.get('client.connections'), undefined)
-    assert.equal(client.root.get('claude-agent.connections'), undefined)
-    await client.products.open('claude-agent')
-    assert.equal(client.root.get('client.connections'), undefined, 'Claude Agent never loads Harness business')
-    const claude = client.root.get('claude-agent.connections')
-    const base = '/api/client/v1/apps/claude-agent'
-    const saved = await request(client, base + '/connections', { name: 'Claude device', endpoint: 'https://device.example', token })
+    assert.equal(client.root.get('personal-agent.client.connections'), undefined)
+    await client.products.open('personal-agent')
+    assert.equal(client.root.get('client.connections'), undefined, 'Personal Agent never loads Harness business')
+    const personal = client.root.get('personal-agent.client.connections')
+    const base = '/api/client/v1/apps/personal-agent'
+    const saved = await request(client, base + '/connections', { name: 'Personal device', endpoint: 'https://device.example', token })
     assert.equal((await request(client, `${base}/connections/${saved.id}/check`, {})).instanceId, instance.instanceId)
     await client.products.open('agent')
     const harness = client.root.get('client.connections')
     assert.deepEqual(await harness.list(), [])
     const other = await harness.save({ name: 'Harness device', endpoint: 'https://device.example', token: replacementToken })
-    assert.equal((await claude.list())[0].name, 'Claude device')
-    assert.equal((await claude.acquire(saved.id)).token, token)
+    assert.equal((await personal.list())[0].name, 'Personal device')
+    assert.equal((await personal.acquire(saved.id)).token, token)
     assert.equal((await harness.acquire(other.id)).token, replacementToken)
     assert.ok([...keys.keys()].some(key => key.startsWith('anybox.client.agent:')))
-    assert.ok([...keys.keys()].some(key => key.startsWith('anybox.client.claude-agent:')))
+    assert.ok([...keys.keys()].some(key => key.startsWith('anybox.client.personal-agent:')))
     await client.products.disable('agent')
     assert.equal(client.root.get('client.connections'), undefined)
-    assert.equal((await claude.acquire(saved.id)).token, token)
+    assert.equal((await personal.acquire(saved.id)).token, token)
     await assert.rejects(harness.list(), { code: 'service-unavailable' })
     await client.products.open('agent')
     assert.equal((await client.root.get('client.connections').list())[0].id, other.id)
     await request(client, `${base}/connections/${saved.id}/delete`, { expectedRevision: saved.revision })
-    assert.deepEqual((await request(client, base + '/connections')).connections, [])
+    assert.deepEqual(await request(client, base + '/connections'), [])
     assert.equal((await client.root.get('client.connections').acquire(other.id)).token, replacementToken)
-    await client.products.disable('claude-agent')
-    assert.equal(client.root.get('claude-agent.connections'), undefined)
+    await client.products.disable('personal-agent')
+    assert.equal(client.root.get('personal-agent.client.connections'), undefined)
     assert.ok(client.root.get('client.connections'))
   } finally { await client?.close(); await rm(directory, { recursive: true, force: true }) }
 })
 
-test('legacy shared records import once per application and credentials copy privately without deleting the source', async () => {
+test('legacy shared records import once and credentials copy privately without deleting the source', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'anybox-legacy-connections-')), file = join(directory, 'client.sqlite'), keys = new Map([['anybox.client:legacy-ref', token]])
   let root
   const open = async () => {
@@ -84,24 +84,18 @@ test('legacy shared records import once per application and credentials copy pri
       tx.execute('INSERT INTO client_local_connection VALUES(1,?,?)', ['saved', instance.instanceId])
     })
     const options = { openEntry: memoryKeys(keys), fetch: async () => Response.json(instance) }
-    await root.installComponent(harnessConnections(options)); await root.installComponent(claudeConnections(options))
-    const harness = root.get('client.connections'), claude = root.get('claude-agent.connections')
+    await root.installComponent(harnessConnections(options))
+    const harness = root.get('client.connections')
     assert.equal(keys.size, 1, 'listing and startup do not open or copy credentials')
-    assert.deepEqual(await harness.list(), await claude.list())
     assert.equal((await harness.list())[0].revision, 7)
     assert.equal(JSON.stringify(await harness.list()).includes('legacy-ref'), false)
     assert.equal((await harness.acquire('saved')).token, token)
     await harness.remove('saved', 7)
-    assert.equal(keys.get('anybox.client:legacy-ref'), token, 'removing one application never deletes the legacy source')
-    assert.equal((await claude.acquire('saved')).token, token, 'the other application can still import after that removal')
-    await claude.save({ ...(await claude.list())[0], name: 'Claude only', expectedRevision: 7 })
+    assert.equal(keys.get('anybox.client:legacy-ref'), token, 'removing the imported connection never deletes the legacy source')
     await root.fiber.dispose()
     await open()
-    await root.installComponent(harnessConnections(options)); await root.installComponent(claudeConnections(options))
+    await root.installComponent(harnessConnections(options))
     assert.deepEqual(await root.get('client.connections').list(), [], 'a removed connection is not imported again')
-    assert.equal((await root.get('claude-agent.connections').list())[0].name, 'Claude only')
-    keys.delete('anybox.client:legacy-ref')
-    assert.equal((await root.get('claude-agent.connections').acquire('saved')).token, token, 'completed imports no longer depend on the source')
     assert.equal((await readFile(file)).includes(Buffer.from(token)), false)
   } finally { await root?.fiber.dispose(); await rm(directory, { recursive: true, force: true }) }
 })
@@ -121,28 +115,27 @@ test('stopping one connection component waits for its requests to exit without c
     await root.installComponent(createLocalSqliteComponent(join(directory, 'client.sqlite')))
     const fiber = root.installComponent(harnessConnections(options))
     await fiber
-    await root.installComponent(claudeConnections(options))
-    const harness = root.get('client.connections'), claude = root.get('claude-agent.connections')
+    await root.installComponent(personalConnections(options))
+    const harness = root.get('client.connections'), personal = root.get('personal-agent.client.connections')
     const a = await harness.save({ name: 'A', endpoint: 'https://harness.test', token })
-    const b = await claude.save({ name: 'B', endpoint: 'https://claude.test', token })
+    const b = await personal.save({ name: 'B', endpoint: 'https://personal.test', token })
     block = true
-    const checkA = assert.rejects(harness.check(a.id), { code: 'cancelled' }), checkB = claude.check(b.id)
+    const checkA = assert.rejects(harness.check(a.id), { code: 'cancelled' }), checkB = personal.check(b.id)
     while (waiting.size !== 2) await tick()
     let stopped = false
     const closing = fiber.dispose().then(() => { stopped = true })
     await tick()
     assert.equal(waiting.get('harness.test').signal.aborted, true)
-    assert.equal(waiting.get('claude.test').signal.aborted, false)
+    assert.equal(waiting.get('personal.test').signal.aborted, false)
     assert.equal(stopped, false, 'cancellation is not actual request exit')
     waiting.get('harness.test').release(); await checkA; await closing
-    waiting.get('claude.test').release(); assert.equal((await checkB).instanceId, instance.instanceId)
-    assert.equal((await claude.acquire(b.id)).token, token)
+    waiting.get('personal.test').release(); assert.equal((await checkB).instanceId, instance.instanceId)
+    assert.equal((await personal.acquire(b.id)).token, token)
   } finally { for (const item of waiting.values()) item.release(); await root.fiber.dispose(); await rm(directory, { recursive: true, force: true }) }
 })
 
 for (const [app, factory, service, table] of [
   ['Harness', harnessConnections, 'client.connections', 'harness_client_credential_intents'],
-  ['Claude Agent', claudeConnections, 'claude-agent.connections', 'claude_agent_client_credential_intents'],
 ]) test(`${app}: a failed legacy credential copy and cleanup can retry without restarting`, async () => {
   const directory = await mkdtemp(join(tmpdir(), 'anybox-credential-import-')), root = new Context()
   const keys = new Map([['anybox.client:old-ref', token]])
@@ -172,18 +165,18 @@ for (const [app, factory, service, table] of [
   } finally { blocked = false; await root.fiber.dispose(); await rm(directory, { recursive: true, force: true }) }
 })
 
-test('desktop local pairing reconciles Harness and Claude Agent managed tokens independently', async () => {
+test('desktop local pairing reconciles Harness and Personal Agent managed tokens independently', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'anybox-pairing-owners-')), handlers = new Map()
   let host
   try {
     host = await startDesktopExecution({ kind: 'execution', userData: directory, namespace: 'anybox.pairing-test' }, { handle(name, handler) { handlers.set(name, handler) } })
-    const harness = await handlers.get('issue')({ appId: 'agent' }), claude = await handlers.get('issue')({ appId: 'claude-agent' })
+    const harness = await handlers.get('issue')({ appId: 'agent' }), personal = await handlers.get('issue')({ appId: 'personal-agent' })
     await handlers.get('reconcile')({ appId: 'agent', token: harness })
-    await handlers.get('reconcile')({ appId: 'claude-agent', token: claude })
+    await handlers.get('reconcile')({ appId: 'personal-agent', token: personal })
     const authenticate = async credential => (await fetch(host.ready.url + '/api/v1/instance', { headers: { Authorization: `Bearer ${credential}` } })).status
-    assert.equal(await authenticate(harness), 200); assert.equal(await authenticate(claude), 200)
+    assert.equal(await authenticate(harness), 200); assert.equal(await authenticate(personal), 200)
     await handlers.get('reconcile')({ appId: 'agent' })
-    assert.equal(await authenticate(harness), 401); assert.equal(await authenticate(claude), 200)
+    assert.equal(await authenticate(harness), 401); assert.equal(await authenticate(personal), 200)
     await assert.rejects(handlers.get('issue')({ appId: 'other' }), { code: 'invalid-input' })
   } finally { await host?.close(); await rm(directory, { recursive: true, force: true }) }
 })

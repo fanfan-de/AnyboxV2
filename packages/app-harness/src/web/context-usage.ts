@@ -59,15 +59,44 @@ export function contextUsage(state: Pick<SessionSnapshot, 'session' | 'position'
     detail: `${active(run) ? '本次运行' : '当前分支'}最近一次模型返回的统计。输入 + 输出用于估算占用，不累加历次请求；不含未发送草稿或下一次请求新增的内容。${used === undefined ? '模型尚未报告完整的输入与输出用量。' : ''}${limit === undefined ? '此模型的上下文上限未知。' : '上限来自此运行固定的模型定义。'}` }
 }
 
-/** Local, read-only UI. Its listeners share the panel lifetime and create no requests or timers. */
-export function createContextUsageView(container: HTMLElement, id: string, signal: AbortSignal): { render(value: ContextUsage): void; close(): void; position(): void } {
+export interface ContextCompactionAction {
+  /** `hidden` offers nothing: no viewed node, a read-only session, or a device without compaction. */
+  readonly state: 'hidden' | 'idle' | 'running' | 'completed' | 'failed'
+  readonly detail: string
+}
+
+const compactionFailures: Readonly<Record<string, string>> = {
+  'context-window-exceeded': '对话超出了摘要模型的上下文上限',
+  'refused-response': '模型拒绝生成摘要', 'incomplete-response': '摘要被截断', 'invalid-response': '模型返回的摘要无效',
+  'unsupported-request': '所选模型无法生成纯文本摘要', timeout: '模型响应超时', 'provider-failure': '提供方请求失败',
+  'model-unavailable': '会话当前模型不可用', 'credential-missing': '提供方尚未配置 API Key', 'credential-unavailable': '无法读取 API Key',
+  'history-incompatible': '此分支的历史不能发送到当前连接配置', 'session-archived': '会话已归档',
+}
+
+/** What the composer offers for the viewed node; manual compaction never needs a known model limit. */
+export function contextCompactionAction(state: Pick<SessionSnapshot, 'session' | 'position' | 'loading' | 'compaction'>): ContextCompactionAction {
+  const status = state.compaction
+  if (!state.session || state.session.archivedAt || state.session.historyMode === 'dialogue-v1' || state.loading ||
+      state.position.viewNodeId === null || !status) return { state: 'hidden', detail: '' }
+  if (status.state === 'running') return { state: 'running', detail: '正在压缩上下文…完成后，从这里发送的消息将以摘要开头。' }
+  if (status.state === 'completed') return { state: 'completed',
+    detail: `此处已有摘要：约 ${number(status.compaction.tokensAfter)} tokens，替代此前约 ${number(status.compaction.tokensBefore)} tokens 的上下文。从这里发送的消息将以摘要开头，历史仍可查看。` }
+  if (status.state === 'failed') return { state: 'failed', detail: `上次压缩未完成：${compactionFailures[status.category] ?? '请稍后重试'}。` }
+  return { state: 'idle', detail: '把到此为止的对话压缩为一份摘要。之后从这里发送的消息以摘要开头；此前的轮次、轨迹和分支保持不变。' }
+}
+
+/** Local UI. Its listeners share the panel lifetime and create no requests or timers; actions belong to the controller. */
+export function createContextUsageView(container: HTMLElement, id: string, signal: AbortSignal,
+  actions?: { compact(): void; cancel(): void }): { render(value: ContextUsage, compaction?: ContextCompactionAction): void; close(): void; position(): void } {
   const root = document.createElement('div')
   root.className = 'context-usage'
   root.innerHTML = `<button class="context-usage-button" type="button" aria-expanded="false" aria-label="上下文用量未知">
     <svg viewBox="0 0 20 20" fill="none" aria-hidden="true"><circle class="context-usage-track" cx="10" cy="10" r="7"/><circle class="context-usage-fill" cx="10" cy="10" r="7" pathLength="100" stroke-dasharray="0 100"/></svg>
-    </button><div class="context-usage-popover" role="tooltip"><strong>上下文用量</strong><p class="context-usage-headline"></p>
+    </button><div class="context-usage-popover" role="group" aria-label="上下文用量"><strong>上下文用量</strong><p class="context-usage-headline"></p>
     <dl><div><dt>已用（估算）</dt><dd data-context-used></dd></div><div><dt>上下文上限</dt><dd data-context-limit></dd></div><div><dt>输入 tokens</dt><dd data-context-input></dd></div><div><dt>输出 tokens</dt><dd data-context-output></dd></div></dl>
-    <p class="context-usage-detail"></p></div>`
+    <p class="context-usage-detail"></p>
+    <div class="context-compaction" hidden><p class="context-compaction-detail" role="status"></p>
+    <button type="button" data-compact-context>压缩上下文</button><button type="button" data-cancel-compaction hidden>取消压缩</button></div></div>`
   const get = <T extends Element>(selector: string) => root.querySelector<T>(selector)!
   const button = get<HTMLButtonElement>('button'), popup = get<HTMLElement>('.context-usage-popover')
   popup.id = id
@@ -112,9 +141,19 @@ export function createContextUsageView(container: HTMLElement, id: string, signa
     if (event.key === 'Escape' && open) { event.preventDefault(); event.stopPropagation(); close() }
   }, { signal })
   globalThis.window?.addEventListener('resize', position, { signal })
+  get<HTMLButtonElement>('[data-compact-context]').addEventListener('click', () => actions?.compact(), { signal })
+  get<HTMLButtonElement>('[data-cancel-compaction]').addEventListener('click', () => actions?.cancel(), { signal })
   signal.addEventListener('abort', close, { once: true })
   container.querySelector('.composer-model-row')!.prepend(root)
-  return { close, position, render(value) {
+  return { close, position, render(value, compaction = { state: 'hidden', detail: '' }) {
+    const section = get<HTMLElement>('.context-compaction'), start = get<HTMLButtonElement>('[data-compact-context]'), stop = get<HTMLButtonElement>('[data-cancel-compaction]')
+    section.hidden = compaction.state === 'hidden' || !actions
+    section.dataset.state = compaction.state
+    get('.context-compaction-detail').textContent = compaction.detail
+    start.hidden = compaction.state !== 'idle' && compaction.state !== 'failed'
+    start.textContent = compaction.state === 'failed' ? '重试压缩' : '压缩上下文'
+    stop.hidden = compaction.state !== 'running'
+    root.dataset.compaction = compaction.state
     root.dataset.tone = value.tone
     button.setAttribute('aria-label', value.label)
     get('.context-usage-fill').setAttribute('stroke-dasharray', `${Math.min(100, Math.max(0, value.percent ?? 0))} 100`)

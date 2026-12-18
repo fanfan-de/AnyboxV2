@@ -32,6 +32,10 @@ import { unitAttachmentsServiceKey } from '../unit/port.js'
 import type { UnitAttachmentsPort, RunUnitBindings } from '../unit/port.js'
 import { isUnitError } from '../unit/domain.js'
 import type { ToolEnvironmentAssembly } from '../tool-environments/port.js'
+import { contextBudget, contextPressure } from '../compaction/budget.js'
+import { contextCompactionServiceKey } from '../compaction/port.js'
+import type { ContextCompactionPort } from '../compaction/port.js'
+import type { ContextCompaction } from '../session/domain.js'
 
 export const runServiceKey = 'harness.runs'
 export const runAdmissionServiceKey = 'harness.run-admission'
@@ -84,17 +88,18 @@ export function createRunComponent(inputs: RuntimeInputs, agents: readonly Agent
   [projectServiceKey]: ProjectPort
   [computerOperationsServiceKey]: ComputerOperationsPort
   [unitAttachmentsServiceKey]: UnitAttachmentsPort
+  [contextCompactionServiceKey]: ContextCompactionPort
 } & Readonly<Record<string, unknown>>> {
   const prepareRun = assembly?.prepareRun ?? createComputerRunPreparation()
   return {
     name: 'harness-runs',
-    inject: [sessionServiceKey, sessionRunServiceKey, agentPromptServiceKey, modelsServiceKey, protocolAgentServiceKey, runRuntimeServiceKey, projectServiceKey, computerOperationsServiceKey, unitAttachmentsServiceKey, ...(assembly ? [environmentManagerKey, modelsSettingsServiceKey, ...assembly.inject] : [])],
+    inject: [sessionServiceKey, sessionRunServiceKey, agentPromptServiceKey, modelsServiceKey, protocolAgentServiceKey, runRuntimeServiceKey, projectServiceKey, computerOperationsServiceKey, unitAttachmentsServiceKey, contextCompactionServiceKey, ...(assembly ? [environmentManagerKey, modelsSettingsServiceKey, ...assembly.inject] : [])],
     apply(ctx, _config, deps) {
       const { catalog: environments, bindings } = assembly?.describe(deps) ?? {}
       const manager = bindings ? deps[environmentManagerKey] : undefined
       const sessions = deps[sessionServiceKey], records = deps[sessionRunServiceKey], prompts = deps[agentPromptServiceKey]
       const models = deps[modelsServiceKey], protocols = deps[protocolAgentServiceKey], runtime = deps[runRuntimeServiceKey], projects = deps[projectServiceKey]
-      const attachments = deps[unitAttachmentsServiceKey]
+      const attachments = deps[unitAttachmentsServiceKey], compactions = deps[contextCompactionServiceKey]
       const owned = new Set<string>(), admissions = new Set<Promise<unknown>>(), opening = new Set<AbortController>()
       const cleanupFailures: unknown[] = []
       const requests = new Map<string, { input: RunInput; result: Promise<Run> }>()
@@ -304,12 +309,13 @@ export function createRunComponent(inputs: RuntimeInputs, agents: readonly Agent
               text: template ? template.content.replace('{{input}}', () => input.input) : input.input, images: Object.freeze(images), files: Object.freeze(files), template })
             const id = inputs.newId()
             const parentNodeId = input.parentNodeId
-            const parentRef = parentNodeId === null || !continuationCache.size ? undefined :
+            // A completed summary of the parent replaces its history; the process-local context it would bypass is not consulted.
+            let compaction: ContextCompaction | undefined = parentNodeId === null ? undefined : await records.findContextCompaction(session.id, parentNodeId)
+            const parentRef = parentNodeId === null || compaction || !continuationCache.size ? undefined :
               await records.getCompletedContextRef(session.id, parentNodeId)
             const cacheKey = parentRef === undefined ? undefined : JSON.stringify([session.id, parentRef])
             const candidate = cacheKey === undefined ? undefined : continuationCache.get(cacheKey)
-            let cached = candidate?.modelId === modelId && candidate.protocolId === protocolId &&
-              isDeepStrictEqual(candidate.units, units) && isDeepStrictEqual(candidate.initialization, initialization) ? candidate : undefined
+            let cached: CachedContinuation | undefined
             let history: NativeHistory | undefined, applicationHistory: ApplicationHistory | undefined
             const preparation = { managedTools: manager && access ? managedModelTools(manager, id, access, initialization, () => {
               if (initialization.schemaVersion === 3) bindings?.assertCurrentTargetedAccess(initialization.toolEnvironments.environments, access)
@@ -330,15 +336,47 @@ export function createRunComponent(inputs: RuntimeInputs, agents: readonly Agent
               history = undefined
               return prepareProgram({ ...preparation, applicationHistory })
             }
-            const program = cached && cacheKey !== undefined
-              ? await prepareProgram({ ...preparation, continuation: cached.continuation,
-                  continuationInputTokens: cached.estimatedInputTokens }).catch(error => {
-                  if (!incompatibleHistory(error)) throw error
-                  if (continuationCache.get(cacheKey) === cached) forgetContinuation(cacheKey)
-                  cached = undefined
-                  return prepareFromRecords()
-                })
-              : await prepareFromRecords()
+            /** The parent's complete history: its reusable process context when valid, its records otherwise. */
+            const prepareFull = async () => {
+              history = undefined; applicationHistory = undefined
+              cached = candidate?.modelId === modelId && candidate.protocolId === protocolId &&
+                isDeepStrictEqual(candidate.units, units) && isDeepStrictEqual(candidate.initialization, initialization) ? candidate : undefined
+              if (!cached || cacheKey === undefined) return prepareFromRecords()
+              const reused = cached
+              return prepareProgram({ ...preparation, continuation: reused.continuation, continuationInputTokens: reused.estimatedInputTokens }).catch(error => {
+                if (!incompatibleHistory(error)) throw error
+                if (continuationCache.get(cacheKey) === reused) forgetContinuation(cacheKey)
+                cached = undefined
+                return prepareFromRecords()
+              })
+            }
+            /** The summary alone, as the application prefix of a new boundary Run. */
+            const prepareCompacted = async (record: ContextCompaction) => {
+              history = undefined; cached = undefined
+              applicationHistory = await records.loadApplicationHistory(session.id, parentNodeId!, record.id)
+              return prepareProgram({ ...preparation, applicationHistory })
+            }
+            const discard = async (unused: PreparedRunProgram) => {
+              try {
+                if ((await unused.close()).cleanup !== 'completed') { const failure = modelFailure('cleanup-failure'); cleanupFailures.push(failure); throw failure }
+              } finally { unused.release() }
+            }
+            const pressureOf = (prepared: PreparedRunProgram) =>
+              contextPressure(contextBudget(prepared.modelSnapshot.limits?.context), prepared.estimatedInputTokens)
+            let program = compaction ? await prepareCompacted(compaction) : await prepareFull()
+            let pressure = pressureOf(program)
+            if (!compaction && parentNodeId !== null && (pressure === 'hard' || pressure === 'exceeded')) {
+              // Hold no execution while the summary is generated; this admission stays busy and is cancelled with it.
+              const estimate = program.estimatedInputTokens
+              await discard(program)
+              try { compaction = await compactions.compact(session.id, parentNodeId, { modelId, tokensBefore: estimate, signal: controller.signal }) }
+              catch { /* A failed summary never fails a Run that still fits. */ }
+              ensureOpen()
+              if (controller.signal.aborted) throw modelFailure('dependency-unavailable')
+              if (!compaction && pressure === 'exceeded') throw modelFailure('context-window-exceeded')
+              program = compaction ? await prepareCompacted(compaction) : await prepareFull()
+              pressure = pressureOf(program)
+            }
             let transferred = false
             untransferred.set(id, controller)
             const closeUntransferred = async () => {
@@ -346,14 +384,18 @@ export function createRunComponent(inputs: RuntimeInputs, agents: readonly Agent
               if (report.cleanup !== 'completed') { const failure = modelFailure('cleanup-failure'); cleanupFailures.push(failure); throw failure }
               return report
             }
+            const boundary = compaction
             try {
               ensureOpen()
               if (controller.signal.aborted || program.signal.aborted) throw modelFailure('dependency-unavailable')
+              // Refuse before the Run is accepted or the provider is contacted; the caller keeps its input.
+              if (pressure === 'exceeded') throw modelFailure('context-window-exceeded')
               const handoff = Promise.resolve().then(async () => {
                 const accepted = await records.registerRun(id, input, inputs.now(), [...initialization.prompts, ...(template ? [template] : [])], program.modelSnapshot,
                   { access, selectionVersion: session.environmentSelection?.version, grantRevision: grants?.revision, binding: program.binding, initialization: program.initialization, input: program.input,
                     parentContextRef: cached?.contextRef ?? history?.contextRef ?? applicationHistory?.contextRef ?? null,
-                    ...(applicationHistory ? { applicationPrefix: true } : {}), estimatedInputTokens: program.estimatedInputTokens, units })
+                    ...(applicationHistory ? { applicationPrefix: true } : {}), ...(boundary ? { compactionId: boundary.id } : {}),
+                    estimatedInputTokens: program.estimatedInputTokens, units })
                 if (!accepted.created) return accepted.run
                 owned.add(id)
                 try {
@@ -365,9 +407,16 @@ export function createRunComponent(inputs: RuntimeInputs, agents: readonly Agent
                   let started: Promise<Run>
                   try {
                     started = runtime.start({ runId: id, program, access,
-                      async publishContinuation(settled, report) {
+                      async onCompleted(settled, report) {
                         const { continuation, estimatedContinuationTokens } = report
-                        if (!accepting || !settled.resultNodeId || !continuation || estimatedContinuationTokens === undefined) return
+                        if (!accepting || !settled.resultNodeId || estimatedContinuationTokens === undefined) return
+                        // The estimate of what the next Run on this node would send decides a background summary.
+                        const next = contextPressure(contextBudget(program.modelSnapshot.limits?.context), estimatedContinuationTokens)
+                        if (next !== 'below' && next !== 'unknown') {
+                          // Owned by the compaction component: it never delays this settlement or blocks stopping.
+                          void compactions.start(session.id, settled.resultNodeId, { tokensBefore: estimatedContinuationTokens }).catch(() => {})
+                        }
+                        if (!continuation) return
                         const ref = await records.getCompletedContextRef(session.id, settled.resultNodeId, settled.id)
                         if (!accepting || ref === undefined) return
                         const parentBytes = cached?.bytes ?? (serializedBytes(history?.records ?? []) +

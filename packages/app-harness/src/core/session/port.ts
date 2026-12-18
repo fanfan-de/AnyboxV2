@@ -2,7 +2,8 @@ import type { TargetedToolManagement } from '@anybox/execution-environments/mana
 import type { EnvironmentTool } from '@anybox/execution-environments/contracts'
 import type { EnvironmentSelection, SelectionInput, AdoptionInput, RunEnvironmentAccess } from '@anybox/execution-environments/bindings'
 import type { FileSelection, FileContent, FileRef, FileSearch, FilePreview, FileRenewal, FileTreePage } from '../project-files/domain.js'
-import type { Session, SessionDefaults, AgentToolsSelection, AgentToolsInput, ConversationNode, NodePage, NodeQuery } from './domain.js'
+import type { Session, SessionDefaults, AgentToolsSelection, AgentToolsInput, ConversationNode, NodePage, NodeQuery, ContextCompaction } from './domain.js'
+import type { PortableHistoryEvent } from './portable-history.js'
 import type { Run, RunInput, RunOutcome, RunQuery } from '../run/domain.js'
 import type { RunEvent, RunExecution } from '../run/execution.js'
 import type { NativeModelSnapshot, JsonValue } from '@anybox/models'
@@ -54,6 +55,9 @@ export interface SessionPort {
   listRuns(sessionId: string, query?: RunQuery): Promise<readonly Run[]>
   getRunEvents(id: string, afterSeq?: number): Promise<readonly RunEvent[] | undefined>
   getRunRecords(id: string): Promise<readonly StoredProtocolRecord[]>
+  /** The completed summary covering a node, if one exists. */
+  findContextCompaction(sessionId: string, nodeId: string): Promise<ContextCompaction | undefined>
+  getContextCompaction(sessionId: string, id: string): Promise<ContextCompaction | undefined>
 }
 
 /** One read of an accepted Run's durable inputs; no live model plan or provider context. */
@@ -75,7 +79,12 @@ export interface SessionRunPort {
   loadSessionAccess(id: string): Promise<RunEnvironmentAccess | undefined>
   loadNativeInitialization(sessionId: string): Promise<NativeInitialization | undefined>
   loadNativeHistory(sessionId: string, parentNodeId: string | null): Promise<NativeHistory | undefined>
-  loadApplicationHistory(sessionId: string, parentNodeId: string): Promise<ApplicationHistory>
+  /** With `compactionId`, the history is that summary alone; it must cover exactly `parentNodeId`. */
+  loadApplicationHistory(sessionId: string, parentNodeId: string, compactionId?: string): Promise<ApplicationHistory>
+  loadCompactionSource(sessionId: string, nodeId: string): Promise<CompactionSource>
+  findContextCompaction(sessionId: string, nodeId: string): Promise<ContextCompaction | undefined>
+  /** Keeps the first committed summary of a node and reports whether this call created it. */
+  saveContextCompaction(input: ContextCompaction): Promise<{ readonly compaction: ContextCompaction; readonly created: boolean }>
   getCompletedContextRef(sessionId: string, nodeId: string, runId?: string): Promise<string | undefined>
   loadRunResume(id: string): Promise<RunResumeRecord | undefined>
   loadRunResumeState(id: string): Promise<RunResumeState | undefined>
@@ -92,6 +101,14 @@ export interface SessionRunPort {
   settleRun(id: string, outcome: RunOutcome, now: string, ownerEpoch?: number): Promise<Run>
 }
 
+/** What a summary of one node is generated from: the latest earlier summary and the application events after it. */
+export interface CompactionSource {
+  readonly contextRef: string
+  readonly priorSummary?: string
+  readonly events: readonly PortableHistoryEvent[]
+  readonly modelSnapshots: readonly NativeModelSnapshot[]
+}
+
 export interface SavedRunOperation {
   readonly start: RunOperationStart
   readonly observation?: RunOperationObservation
@@ -106,6 +123,8 @@ export interface NativeRunRegistration {
   readonly input: NativeRunInput
   readonly parentContextRef: string | null
   readonly applicationPrefix?: true
+  /** Requires `applicationPrefix`; verified against the parent node inside the acceptance transaction. */
+  readonly compactionId?: string
   readonly estimatedInputTokens?: number
   /** Unit attachments the Run runs against; re-verified inside the acceptance transaction when present. */
   readonly units?: RunUnitBindings

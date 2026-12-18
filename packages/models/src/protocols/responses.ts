@@ -4,7 +4,7 @@ import { assert } from '../domain.js';
 import { nativeDiagnostic, terminalDiagnostic, withNativeDiagnostic } from '../diagnostics.js';
 import type { JsonValue } from '../types.js';
 import type { NativeObject, NativeProtocol } from '../native-types.js';
-import { array, captureOptions, connectionFields, conversation, effectiveCapabilities, effortOption, index, mergeTools, native, nonempty, numberOption, object, optionKeys, parseJson, protocolComponent, reasoningEfforts, requireLocalTools, restoreRecords, string, validateProvider, validateServerTools, type ProtocolOptions } from './shared.js';
+import { array, captureOptions, connectionFields, contextWindowExceeded, contextWindowRequestOptions, conversation, effectiveCapabilities, effortOption, index, mergeTools, native, nonempty, numberOption, object, optionKeys, parseJson, protocolComponent, reasoningEfforts, requireLocalTools, restoreRecords, string, validateProvider, validateServerTools, type ProtocolOptions } from './shared.js';
 import { check, discover, request } from './transport.js';
 export type ResponsesIntent = NativeObject;
 export type ResponsesResponse = NativeObject;
@@ -20,7 +20,7 @@ function validateIntent(intent: NativeObject, images = true): void {
 }
 function validateResponse(raw: unknown): NativeObject {
   const response = native(raw);
-  if (response.error != null || response.status === 'failed' || response.status === 'cancelled') throw withNativeDiagnostic(modelsError('provider-failure'), terminalDiagnostic(response));
+  if (response.error != null || response.status === 'failed' || response.status === 'cancelled') throw withNativeDiagnostic(modelsError(contextWindowExceeded(response.error) ? 'context-window-exceeded' : 'provider-failure'), terminalDiagnostic(response));
   if (!['completed', 'incomplete'].includes(string(response.status))) throw modelsError('invalid-response');
   const ids = new Set<string>();
   for (const value of array(response.output)) {
@@ -119,7 +119,9 @@ export function createResponsesProtocol(options: ProtocolOptions = {}): NativePr
             const event = native(parseJson(data)), type = string(event.type);
             if (type === 'error' || type === 'response.failed' || type === 'response.cancelled') {
               const raw = event.response === undefined ? event : object(event.response);
-              throw withNativeDiagnostic(modelsError('provider-failure'), terminalDiagnostic({ ...raw, ...(type === 'error' ? {} : { status: type.slice(9) }) }, { field: 'output', values: partialOutput() }));
+              // A stream error event carries its code at the top level; a failed response nests it.
+              const overflow = contextWindowExceeded(raw.error) || type === 'error' && contextWindowExceeded(raw);
+              throw withNativeDiagnostic(modelsError(overflow ? 'context-window-exceeded' : 'provider-failure'), terminalDiagnostic({ ...raw, ...(type === 'error' ? {} : { status: type.slice(9) }) }, { field: 'output', values: partialOutput() }));
             }
             if (type === 'response.completed' || type === 'response.incomplete') {
               const response = object(event.response); if (response.status !== type.slice(9)) throw modelsError('invalid-response'); terminal = validateResponse(response); input.onEvent(event); return true;
@@ -169,7 +171,7 @@ export function createResponsesProtocol(options: ProtocolOptions = {}): NativePr
         } catch (error) {
           throw withNativeDiagnostic(normalizeError(error), nativeDiagnostic(error) ?? (received.size ? terminalDiagnostic({}, { field: 'output', values: partialOutput() }) : undefined));
         }
-      }));
+      }, contextWindowRequestOptions));
     },
     commit: input => commit(input.state, input.intent, input.response),
     discover: input => discover(options, input), check: input => check(options, input),

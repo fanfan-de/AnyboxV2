@@ -3,7 +3,8 @@ import type { FileRef, FileSelection, FileSearch, FilePreview, FileContent, File
 import { pendingFilesValid, pendingFileDrafts } from './file-client.js'
 import type { RunnableModelSummary } from '@anybox/models'
 import { canUseModel } from './models-client.js'
-import type { Api, ApiError, PendingSubmission, RunEventView, RunView, SessionView, NodeView, NodePage, SessionPosition, SessionViewMode } from './client-types.js'
+import type { Api, ApiError, PendingSubmission, RunEventView, RunView, SessionView, NodeView, NodePage, SessionPosition, SessionViewMode,
+  ContextCompactionStatusView, ContextCompactionView } from './client-types.js'
 import type { SessionRef } from './workspace-layout.js'
 import type { ProtocolViewSnapshot } from '../core/view/types.js'
 import { getProtocolWebModule } from './protocols/modules.js'
@@ -92,6 +93,14 @@ export interface SessionSnapshot {
   readonly expanded: ReadonlySet<string>
   readonly views: ReadonlyMap<string, ProtocolViewSnapshot>
   readonly traceLoading: TraceLoading
+  /** Compaction of the viewed node; absent at the session start, while unknown, or when the device does not offer it. */
+  readonly compaction?: ContextCompactionStatusView
+  /** Loaded summaries by compaction id; `null` marks one that could not be read. */
+  readonly summaries: ReadonlyMap<string, string | null>
+  /** The submitted message is waiting for the device to summarize its parent. */
+  readonly compacting: boolean
+  /** Whether the current notice is the context-limit refusal, which offers its own next steps. */
+  readonly contextLimit: boolean
 }
 export interface FileMention { readonly start: number; readonly end: number; readonly text: string }
 /** The target and original chip are captured before a sidebar action can outlive its composer. */
@@ -121,6 +130,10 @@ export interface SessionController {
   setDefaultModel(modelId: string): Promise<void>
   protocolView(snapshot: ProtocolViewSnapshot): void
   incompatibleView(runId: string): void
+  notifyCompaction(nodeId: string, state: string): void
+  /** Summarize everything up to the viewed node. */
+  compactContext(): Promise<void>
+  cancelCompaction(): Promise<void>
   setDraft(value: string): void
   addImages(files: readonly File[]): void
   removeImage(id: string): void
@@ -181,6 +194,10 @@ export function createSessionController(ref: SessionRef, env: SessionEnvironment
   const eventRevisions = new Map<string, number>(), traceErrors = new Map<string, string>()
   const terminalTrace = new Set<string>()
   let traceViewport: readonly string[] = [], traceSearch = '', traceActive = 0
+  // Compaction: the durable status of the viewed node, live hints for any node, and summaries read on demand.
+  let compaction: ContextCompactionStatusView | undefined, compactionNode: string | null = null, compactionSupported = true
+  let compactionRead = 0, contextLimit = false, submittingParent: string | null | undefined
+  const compactionHints = new Map<string, string>(), summaries = new Map<string, string | null>(), summaryReads = new Set<string>()
   interface TraceJob {
     readonly id: string
     readonly version: number
@@ -375,6 +392,7 @@ export function createSessionController(ref: SessionRef, env: SessionEnvironment
   }
   const syncTraceReads = () => {
     cancelQueuedTrace()
+    syncSummaries()
     if (!attached() || busy || env.hidden()) return
     for (const id of [...traceWanted()].sort((a, b) => tracePriority(a) - tracePriority(b))) {
       const run = runs.find(value => value.id === id)
@@ -382,6 +400,41 @@ export function createSessionController(ref: SessionRef, env: SessionEnvironment
       if (run && !traceReady(run)) void loadTrace(id, generation, false)
     }
     pumpTrace()
+  }
+  const compactionPath = (nodeId: string) => `${path}/nodes/${encodeURIComponent(nodeId)}/compaction`
+  const readCompaction = async (): Promise<void> => {
+    const nodeId = position.viewNodeId, request = ++compactionRead
+    if (nodeId !== compactionNode) { compaction = undefined; compactionNode = nodeId }
+    if (nodeId === null || !compactionSupported || !session || session.historyMode === 'dialogue-v1') { compaction = undefined; return }
+    try {
+      const status = await read<ContextCompactionStatusView>(compactionPath(nodeId), generation)
+      if (request !== compactionRead || position.viewNodeId !== nodeId) return
+      compaction = status && ['none', 'running', 'completed', 'failed'].includes(status.state) ? status : undefined
+    } catch (error) {
+      // A superseded read keeps the last known status until the next location read.
+      if (request !== compactionRead || !attached() || (error instanceof Error && error.name === 'AbortError')) return
+      // An execution device from before this route simply offers no compaction.
+      if (isApiError(error) && error.status === 404 && error.code === 'not-found') compactionSupported = false
+      compaction = undefined
+    }
+    emit()
+  }
+  /** Summaries shown in the visible dialogue or the focused trajectory are read once each. */
+  const syncSummaries = () => {
+    if (!attached() || env.hidden()) return
+    const visible = new Set(pathNodes.map(node => node.sourceRunId))
+    for (const run of runs) {
+      const id = run.compactionId
+      if (!id || summaries.has(id) || summaryReads.has(id)) continue
+      const here = run.history.kind === 'tree' && run.history.parentNodeId === position.viewNodeId && (isActive(run) || isUnsuccessful(run))
+      if (!visible.has(run.id) && !here && !(position.viewMode === 'runs' && (run.id === position.focusedRunId || expanded.has(run.id) || traceViewport.includes(run.id)))) continue
+      summaryReads.add(id)
+      const version = generation
+      void read<ContextCompactionView>(`${path}/compactions/${encodeURIComponent(id)}`, version)
+        .then(value => { summaries.set(id, typeof value.summary === 'string' ? value.summary : null) },
+          error => { if (!(error instanceof Error && error.name === 'AbortError')) summaries.set(id, null) })
+        .finally(() => { summaryReads.delete(id); if (version === generation) emit() })
+    }
   }
   const readLocation = async (append = false): Promise<void> => {
     const version = generation, location = locationVersion, nodeId = position.viewNodeId
@@ -399,6 +452,7 @@ export function createSessionController(ref: SessionRef, env: SessionEnvironment
       }
       if (location !== locationVersion) return
       loading = false
+      void readCompaction()
     } catch (error) {
       if (version !== generation || location !== locationVersion || !attached()) return
       if (isApiError(error) && error.status === 404 && nodeId !== null) {
@@ -438,6 +492,7 @@ export function createSessionController(ref: SessionRef, env: SessionEnvironment
           notice = ''
           remember()
           emit()
+          void readCompaction()
         } catch (error) {
           if (!current()) return
           notice = env.messageFor(error)
@@ -494,7 +549,8 @@ export function createSessionController(ref: SessionRef, env: SessionEnvironment
     }
     busy = true
     invalidate()
-    notice = ''
+    notice = ''; contextLimit = false
+    submittingParent = submission.parentNodeId ?? null
     emit()
     try {
       if (submission.fileSelections?.length && !submission.files?.length) {
@@ -532,6 +588,7 @@ export function createSessionController(ref: SessionRef, env: SessionEnvironment
       if (pending()?.idempotencyKey === submission.idempotencyKey) save(undefined)
     } catch (error) {
       notice = env.messageFor(error)
+      contextLimit = isApiError(error) && error.code === 'context-window-exceeded'
       if (isApiError(error) && error.code === 'session-archived') {
         restoreUnaccepted(submission); refreshAgain = true
       } else if (isApiError(error) && error.status < 500 && error.code !== 'project-unavailable') {
@@ -543,7 +600,7 @@ export function createSessionController(ref: SessionRef, env: SessionEnvironment
         }
         if (pending()?.idempotencyKey === submission.idempotencyKey) save(undefined)
       }
-    } finally { finishWrite() }
+    } finally { submittingParent = undefined; finishWrite(); void readCompaction() }
   }
   const recover = async (version: number) => {
     const submission = pending()
@@ -568,11 +625,14 @@ export function createSessionController(ref: SessionRef, env: SessionEnvironment
   const controller: SessionController = {
     snapshot: () => ({ session, runs, run: runs.find(item => item.id === position.focusedRunId), position,
       path: pathNodes, children, moreChildren: Boolean(childCursor), pending: pending(), busy, loading, notice, defaultModelId, savingDefaultModel,
-      draft: draftAt(position.viewNodeId).text, images: draftAt(position.viewNodeId).images, files: draftAt(position.viewNodeId).files, events, expanded, views, traceLoading: traceLoading() }),
+      draft: draftAt(position.viewNodeId).text, images: draftAt(position.viewNodeId).images, files: draftAt(position.viewNodeId).files, events, expanded, views, traceLoading: traceLoading(),
+      ...(compaction && compactionNode === position.viewNodeId ? { compaction } : {}), summaries,
+      compacting: busy && typeof submittingParent === 'string' && compactionHints.get(submittingParent) === 'running', contextLimit }),
     attach(value) { listener = value; session = undefined; loading = true; invalidate(); void controller.refresh() },
     detach() {
       listener = undefined
-      defaultRead++
+      defaultRead++; compactionRead++
+      compactionHints.clear(); summaryReads.clear()
       invalidate()
       locationVersion++
       for (const [id, view] of views) if (view.status === 'provisional') views.delete(id)
@@ -708,6 +768,39 @@ export function createSessionController(ref: SessionRef, env: SessionEnvironment
       notice = protocolViewIncompatibilityNotice
       emit()
     },
+    notifyCompaction(nodeId, state) {
+      if (!attached()) return
+      // A terminal hint ends the wait indicator; the viewed node re-reads its durable status.
+      if (state === 'running') compactionHints.set(nodeId, state); else compactionHints.delete(nodeId)
+      if (compactionHints.size > 64) compactionHints.delete(compactionHints.keys().next().value!)
+      if (nodeId === position.viewNodeId && !env.hidden()) void readCompaction()
+      emit()
+    },
+    async compactContext() {
+      const nodeId = position.viewNodeId
+      if (nodeId === null || readOnly() || !attached() || !compactionSupported || compaction?.state === 'running' || compaction?.state === 'completed') return
+      notice = ''; contextLimit = false
+      compaction = { state: 'running', startedAt: new Date().toISOString() }; compactionNode = nodeId; compactionRead++
+      emit()
+      try {
+        const status = await env.api<ContextCompactionStatusView>(compactionPath(nodeId), {})
+        if (position.viewNodeId === nodeId) { compaction = status; compactionNode = nodeId }
+      } catch (error) {
+        if (position.viewNodeId === nodeId) compaction = undefined
+        notice = env.messageFor(error)
+      }
+      emit()
+    },
+    async cancelCompaction() {
+      const nodeId = position.viewNodeId
+      if (nodeId === null || !attached() || compaction?.state !== 'running') return
+      compactionRead++
+      try {
+        const status = await env.api<ContextCompactionStatusView>(`${compactionPath(nodeId)}/cancel`, {})
+        if (position.viewNodeId === nodeId) { compaction = status; compactionNode = nodeId }
+      } catch (error) { notice = env.messageFor(error) }
+      emit()
+    },
     setDraft(value) {
       if (readOnly()) return
       setDraftAt(position.viewNodeId, { ...draftAt(position.viewNodeId), text: value })
@@ -763,7 +856,8 @@ export function createSessionController(ref: SessionRef, env: SessionEnvironment
       if (draft !== undefined) setDraftAt(id, draftFromInput(draft, images, files))
       pathNodes = []; children = []; childCursor = undefined
       loading = true
-      notice = ''
+      notice = ''; contextLimit = false
+      compaction = undefined; compactionNode = id; compactionRead++
       remember()
       emit()
       const job = readLocation()

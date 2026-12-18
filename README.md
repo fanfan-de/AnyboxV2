@@ -2,19 +2,19 @@
 
 本仓库 [AnyboxV2](https://github.com/fanfan-de/AnyboxV2) 是 Anybox 后续开发的维护仓库。旧仓库 [anybox](https://github.com/fanfan-de/anybox) 已停止维护，保留历史代码与资料；新的开发、问题反馈和贡献请在本仓库进行。产品名称仍为 **Anybox**，Agent 产品名称为 **Anybox Harness**。
 
-文档入口：[项目文档](docs/README.md) · [命名与边界](docs/naming.md) · [模块与组件手册](docs/modules/README.md) · [变更方向记录](.agents/notes/README.md)。组件按内聚职责分目录，每个组件有独立的接口、功能、数据归属、生命周期与测试说明；每次独立变更的方向、理由和验证入口保存在仓库的 Agent Notes 中。
+文档入口：[项目文档](docs/README.md) · [命名与边界](docs/naming.md) · [模块与组件手册](docs/modules/README.md) · [决策记录](.agents/notes/README.md)。组件按内聚职责分目录，每个组件有独立的接口、功能、数据归属、生命周期与测试说明；每次独立变更的方向、理由和验证入口保存在仓库的 Agent Notes 中。
 
-Anybox 是 NyaCore 应用的宿主应用，负责受信应用的注册、装配、启停、公共资源与界面承载。正式目录目前提供 **Anybox Harness** 与 **Claude Agent** 两个独立应用包。Anybox Harness 是 Agent 产品，其可部署到本地或远端服务器的通用服务端核心称为 **harness server**；Agent 工作区、模型管理和 Prompt 管理属于 Anybox Harness；执行设备连接、凭据与转发由两个应用各自拥有，不设置应用间共享业务层。源码中通用宿主位于 `packages/host/src/`，Anybox Harness 完整应用位于 `packages/app-harness/src/`，默认目录与进程入口位于 `packages/distribution/src/entrypoints/`；详见 [应用宿主](docs/products-v1.md)与[目录边界](docs/harness-module-boundary.md)。[通用 Models 模块](packages/models/README.md) 已接入 Anybox Harness 与本机 Web：用户在统一模型目录选择 Provider、配置 API Key，适用模型自动加入可用列表；每个会话独立选模并查看流式回答。模块提供 `models`、`models.settings`、`models.protocols`、受信 `models.source-data` 和可选目录刷新服务 `models.catalog`，不依赖 Anybox Harness、业务 Session 或前端框架；[Models 模块手册](docs/modules/models/README.md)说明其资源与扩展边界。
+Anybox 是 NyaCore 应用的宿主应用，负责受信应用的注册、装配、启停、公共资源与界面承载。正式目录目前提供 **Anybox Harness** 与 **Personal Agent** 两个独立应用包；原 Claude Agent 已退役，后续由参照 T3 Code 的[开发工作台](docs/coding-workbench-plan.md)接续。Anybox Harness 是 Agent 产品，其可部署到本地或远端服务器的通用服务端核心称为 **harness server**；Agent 工作区、模型管理和 Prompt 管理属于 Anybox Harness；执行设备连接、凭据与转发由各应用自己拥有，不设置应用间共享业务层。源码中通用宿主位于 `packages/host/src/`，Anybox Harness 完整应用位于 `packages/app-harness/src/`，默认目录与进程入口位于 `packages/distribution/src/entrypoints/`；详见 [应用宿主](docs/products-v1.md)与[目录边界](docs/harness-module-boundary.md)。[通用 Models 模块](packages/models/README.md) 已接入 Anybox Harness 与本机 Web：用户在统一模型目录选择 Provider、配置 API Key，适用模型自动加入可用列表；每个会话独立选模并查看流式回答。模块提供 `models`、`models.settings`、`models.protocols`、受信 `models.source-data` 和可选目录刷新服务 `models.catalog`，不依赖 Anybox Harness、业务 Session 或前端框架；[Models 模块手册](docs/modules/models/README.md)说明其资源与扩展边界。
 
 每个执行实例使用一个 Nya 根 Context，本机客户端另有独立根。Models 配置存储、系统凭据、模型服务、协议和目录组件，与 harness server 的 SQLite、Prompt、Projects、Session、Run、RunRuntime、协议应用绑定、Bash、Apply Patch 直接安装在同一根。Nya 管理依赖、重启和清理顺序；Provider、Model、项目和会话都是数据记录。
 
-当前原生协议框架见[组件说明](docs/harness-server-components.md)与[原生协议迁移设计](docs/native-protocol-agent-framework-design.md)。进程与可组合单元的图示见[架构快照（2026-10-15）](docs/architecture/anybox-harness-architecture-2026-10-15.md)，当前包边界和独立服务装配以[应用包设计](docs/application-packages-design.md)与[独立业务服务](docs/application-standalone-services.md)为准。
+当前原生协议框架见[组件说明](docs/harness-server-components.md)与[原生协议迁移设计](docs/native-protocol-agent-framework-design.md)。当前包边界和独立服务装配以[应用包设计](docs/application-packages-design.md)与[独立业务服务](docs/application-standalone-services.md)为准。
 
 Session 持有完整轮次对话树，允许同一父节点启动多个 Run。新请求必须提供 `parentNodeId`（空会话用 `null`）；成功节点只继承祖先路径，并在资源退出后原子提交。Web 支持节点查看、分支选择、多 Run 状态及最多四个跨项目拖拽分屏，布局与查看位置在当前标签页内恢复。详见[对话树设计](docs/session-conversation-tree.md)。
 
 macOS Apple Silicon 桌面版使用 Electron，完整复用这套 Web 前端和服务。`npm run desktop:dev` 启动开发版，`npm run desktop:make` 生成 `.app`、DMG 和 ZIP；安装用户无需安装 Node.js。桌面内置本机 harness server 并支持远端设备，数据与 Web/CLI 隔离。关闭窗口隐藏应用，明确退出才关闭本机服务。详见[桌面构建与安装](docs/desktop-packaging.md)及[运行边界](docs/desktop-runtime.md)。
 
-源码通过 npm workspaces 拆为 `host`、`app-harness`、`app-claude-agent` 及独立共享包，最小接入契约位于 `application-api`。`distribution` 保留现有 CLI、桌面与默认应用组合；宿主不直接依赖具体应用、设备连接、目录适配或 Vault。纯界面应用无需后台和业务 HTTP。D0a 源码拆包之后，D0a.1 提供[应用业务服务独立运行](docs/application-standalone-services.md)：两个应用拥有各自的 HTTP、认证和独立入口，Anybox 复用同一业务装配；不要求安装 host、distribution 或另一个应用。D0b 已完成生命周期接入、能力版本门禁及按消费者装配，D1.1 已建立独立安装事实、操作账本与跨进程使用凭证；D1.2 提供独立空宿主、完整签名应用包和只读校验/准备工具，构建命令及信任策略见[产物手册](docs/modules/package-management/archives.md)。D1.3 已接入[本地文件安装与中断恢复](docs/modules/package-management/installation.md)：先登记再读取，验证签名与独立准备后提交不可变目录，成功保留为已安装待生效，不启动应用业务。客户端管理入口和离线 CLI 支持查询、取消及显式恢复，信任策略由宿主外部配置；D1.4 已接入[正式角色加载与受控生效](docs/modules/package-management/activation.md)：最小 CLI/桌面宿主通过固定角色入口、连续使用凭证与稳定连接交接；全部相关应用及页面通过关闭保护并实际退出后才重启，全部新代 ready 才显示完成，新装应用保持关闭。宿主始终只管生命周期，业务及数据归各应用。原 distribution 默认完整组合仍保留，旧全量桌面尚未整体迁入按需发行；D1.5 已接入本机卸载和代码回收：全部页面与角色实际退出后回收所有安装版本，默认保留数据，独立使用者阻塞、删除失败显式恢复，其他应用工作区保留；D2 接在线下载，D3 接旧发行迁入，见[应用包设计](docs/application-packages-design.md)。
+源码通过 npm workspaces 拆为 `host`、`app-harness`、`app-personal-agent` 及独立共享包，最小接入契约位于 `application-api`。`distribution` 保留现有 CLI、桌面与默认应用组合；宿主不直接依赖具体应用、设备连接、目录适配或 Vault。纯界面应用无需后台和业务 HTTP。D0a 源码拆包之后，D0a.1 提供[应用业务服务独立运行](docs/application-standalone-services.md)：Anybox Harness 拥有自己的 HTTP、认证和独立入口，Anybox 复用同一业务装配；不要求安装 host、distribution 或另一个应用。D0b 已完成生命周期接入、能力版本门禁及按消费者装配，D1.1 已建立独立安装事实、操作账本与跨进程使用凭证；D1.2 提供独立空宿主、完整签名应用包和只读校验/准备工具，构建命令及信任策略见[产物手册](docs/modules/package-management/archives.md)。D1.3 已接入[本地文件安装与中断恢复](docs/modules/package-management/installation.md)：先登记再读取，验证签名与独立准备后提交不可变目录，成功保留为已安装待生效，不启动应用业务。客户端管理入口和离线 CLI 支持查询、取消及显式恢复，信任策略由宿主外部配置；D1.4 已接入[正式角色加载与受控生效](docs/modules/package-management/activation.md)：最小 CLI/桌面宿主通过固定角色入口、连续使用凭证与稳定连接交接；全部相关应用及页面通过关闭保护并实际退出后才重启，全部新代 ready 才显示完成，新装应用保持关闭。宿主始终只管生命周期，业务及数据归各应用。原 distribution 默认完整组合仍保留，旧全量桌面尚未整体迁入按需发行；D1.5 已接入本机卸载和代码回收：全部页面与角色实际退出后回收所有安装版本，默认保留数据，独立使用者阻塞、删除失败显式恢复，其他应用工作区保留；D2 接在线下载，D3 接旧发行迁入，见[应用包设计](docs/application-packages-design.md)。
 
 ## 最小调用
 
@@ -103,7 +103,7 @@ Anybox Harness 内的“Prompt 管理”可编辑、发布、预览并绑定版�
 
 执行端默认监听 `127.0.0.1:3001`，远端通过 HTTPS 反向代理和拥有者设备令牌接入。SIGINT/SIGTERM 通过应用宿主 `close()` 停止准入并等待整个执行根清理；单独客户端关闭只断开观察。异常退出的在途 Run 重启后结算 `interrupted`，不重放工具。详见 [Web 客户端设计](docs/web-client-design.md)。
 
-只运行单个应用的业务服务时，可使用应用自己的 `anybox-harness-server` 或 `anybox-claude-agent` 命令，均提供 `serve`、`init`、`recover-access` 和 `new-identity`。CLI 默认回环端口分别为 3001 和 3002；原 `anybox harness-server` 与 `npm run harness:server` 继续提供两个应用的默认组合。独立入口沿用既有数据与身份，同一数据文件必须先关闭原托管实例才能打开，不能仅更换端口并发运行。配置、公开工厂和验收边界见[独立业务服务](docs/application-standalone-services.md)。
+只运行 Anybox Harness 的业务服务时，可使用应用自己的 `anybox-harness-server` 命令，提供 `serve`、`init`、`recover-access` 和 `new-identity`，CLI 默认回环端口为 3001；原 `anybox harness-server` 与 `npm run harness:server` 继续提供默认应用组合。独立入口沿用既有数据与身份，同一数据文件必须先关闭原托管实例才能打开，不能仅更换端口并发运行。配置、公开工厂和验收边界见[独立业务服务](docs/application-standalone-services.md)。
 
 ## 本地验证
 
@@ -140,4 +140,4 @@ npm run check
 | `docs/harness-server-components.md` | 组件职责、依赖、状态归属与清理 |
 | `docs/harness-server-plan.md` | 阶段、边界与验收记录 |
 
-通用应用宿主支持按受信目录注册多个 NyaCore 应用，并在 Web 工作区中独立打开、保留界面和停止。正式目录提供 Anybox Harness 与 Claude Agent；开发入口见[应用接入说明](docs/application-development.md)，设计见[应用宿主](docs/products-v1.md)。
+通用应用宿主支持按受信目录注册多个 NyaCore 应用，并在 Web 工作区中独立打开、保留界面和停止。正式目录提供 Anybox Harness 与 Personal Agent；开发入口见[应用接入说明](docs/application-development.md)，设计见[应用宿主](docs/products-v1.md)。

@@ -9,14 +9,14 @@ import { createClientHost } from '../packages/host/dist/client.js'
 import { createExecutionHost } from '../packages/host/dist/execution.js'
 import { createApplicationRuntime } from '../packages/application-api/dist/nya.js'
 import { harnessClientApplication } from '../packages/app-harness/dist/client/registration.js'
-import { claudeAgentClientApplication } from '../packages/app-claude-agent/dist/client/registration.js'
+import { personalAgentClientApplication } from '../packages/app-personal-agent/dist/client/registration.js'
 import { harnessServerApplication } from '../packages/app-harness/dist/registration.js'
 import { parseHarnessServerConfig } from '../packages/app-harness/dist/server-config.js'
 import { createDirectoryPickerComponent, directoryPickerServiceKey } from '../packages/directory-picker/dist/index.js'
 import { testApplication } from './helpers/test-application.mjs'
 
 const instance = { instanceId: '10000000-0000-0000-0000-000000000001', name: 'Device', apiVersion: 1,
-  capabilities: ['claude-agent.v1', 'projects.path', 'projects.local-directories'] }
+  capabilities: ['personal-agent.v1', 'products.v2', 'projects.path', 'projects.local-directories'] }
 const token = '20000000-0000-0000-0000-000000000002.' + 'A'.repeat(43)
 const deferred = () => { let resolve; const promise = new Promise(done => { resolve = done }); return { promise, resolve } }
 const tick = () => new Promise(resolve => setImmediate(resolve))
@@ -54,28 +54,28 @@ test('empty and interface-only default compositions never initialize the native 
   assert.equal((await host.products.open('calculator')).state, 'running')
   assert.equal(host.root.get(directoryPickerServiceKey), undefined)
   assert.equal(host.root.get('client.connections'), undefined)
-  assert.equal(host.root.get('claude-agent.connections'), undefined)
+  assert.equal(host.root.get('personal-agent.client.connections'), undefined)
 })
 
 test('both applications share one selected picker and last-consumer stop waits for actual native dialog exit', async t => {
   const start = await fixture(t), entered = deferred(), exit = deferred()
   let signal
-  const host = await start({ localInstanceId: instance.instanceId, picker: { platform: 'darwin', runDialog: async input => {
+  const host = await start({ localInstanceId: instance.instanceId, personalAgent: { localInstanceId: instance.instanceId }, picker: { platform: 'darwin', runDialog: async input => {
     signal = input; entered.resolve(); await exit.promise; return '/selected'
   } } })
   assert.equal(host.root.get(directoryPickerServiceKey), undefined)
   assert.equal((await host.products.open('agent')).state, 'running')
   const first = host.root.get(directoryPickerServiceKey)
-  assert.equal((await host.products.open('claude-agent')).state, 'running')
+  assert.equal((await host.products.open('personal-agent')).state, 'running')
   assert.equal(host.root.get(directoryPickerServiceKey), first)
-  for (const id of ['agent', 'claude-agent']) assert.equal((await request(host, `/api/client/v1/apps/${id}/local`)).picker, true)
+  for (const id of ['agent', 'personal-agent']) assert.equal((await request(host, `/api/client/v1/apps/${id}/local`)).picker, true)
   const picking = assert.rejects(first.pick(), { code: 'cancelled' })
   await entered.promise
   await host.products.disable('agent')
   assert.equal(host.root.get(directoryPickerServiceKey), first)
   assert.equal(signal.aborted, false)
   let stopped = false
-  const stopping = host.products.disable('claude-agent').then(result => { stopped = true; return result })
+  const stopping = host.products.disable('personal-agent').then(result => { stopped = true; return result })
   await tick()
   assert.equal(signal.aborted, true)
   assert.equal(stopped, false, 'cancel does not prove the native resource exited')
@@ -83,7 +83,7 @@ test('both applications share one selected picker and last-consumer stop waits f
   assert.equal((await stopping).state, 'disabled')
   assert.equal(host.root.get(directoryPickerServiceKey), undefined)
   assert.equal(host.root.get('client.gateway'), undefined)
-  assert.equal(host.root.get('claude-agent.gateway'), undefined)
+  assert.equal(host.root.get('personal-agent.client.gateway'), undefined)
   await host.products.open('agent')
   assert.notEqual(host.root.get(directoryPickerServiceKey), first)
   await assert.rejects(first.pick(), { code: 'unavailable' })
@@ -111,24 +111,22 @@ for (const mode of ['missing', 'unsupported', 'incompatible']) test(`${mode} opt
   // A v2 consumer deliberately keeps its selected provider live. V1 applications must not use it through a root lookup.
   const modern = { definition: { id: 'modern', name: 'Modern', icon: 'folder' }, capabilityRequirements: { required: { 'system.directory-picker': '^2.0.0' } },
     createRuntime(root) { return createApplicationRuntime(root, () => {}) } }
-  const host = await start({ applications: [harnessClientApplication(options), claudeAgentClientApplication(options), ...(mode === 'incompatible' ? [modern] : [])],
+  const host = await start({ applications: [harnessClientApplication(options), personalAgentClientApplication(options), ...(mode === 'incompatible' ? [modern] : [])],
     providers: mode === 'missing' ? [] : [descriptor] }, createClientHost)
   if (mode === 'incompatible') {
     assert.equal((await host.products.open('modern')).state, 'running')
     assert.ok(host.root.get(directoryPickerServiceKey))
   }
-  for (const id of ['agent', 'claude-agent']) {
+  for (const id of ['agent', 'personal-agent']) {
     assert.equal((await host.products.open(id)).state, 'running')
     const base = `/api/client/v1/apps/${id}`
     assert.equal((await request(host, base + '/local')).picker, false)
     const saved = await request(host, base + '/connections', { name: 'Device', endpoint, token })
     assert.equal((await request(host, `${base}/connections/${saved.id}/check`, {})).instanceId, instance.instanceId)
     assert.equal((await request(host, `${base}/connections/${saved.id}/pick`, {}, 403)).error.code, 'picker-unavailable')
-    const route = id === 'agent' ? '/projects' : '/apps/claude-agent/threads'
-    const body = id === 'agent' ? { path: '/explicit/project' } : { projectPath: '/explicit/project', prompt: 'Hello' }
-    const result = await request(host, `${base}/connections/${saved.id}/v1${route}`, body)
-    assert.equal(result.route, `/api/v1${route}`)
-    assert.equal(result.path ?? result.projectPath, '/explicit/project')
+    const result = await request(host, `${base}/connections/${saved.id}/v1/projects`, { path: '/explicit/project' })
+    assert.equal(result.route, id === 'agent' ? '/api/v1/projects' : '/api/v1/apps/personal-agent/projects')
+    assert.equal(result.path, '/explicit/project')
     await host.products.disable(id)
   }
   assert.equal(created, mode === 'incompatible' ? 1 : 0)

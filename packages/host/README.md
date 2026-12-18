@@ -69,7 +69,7 @@ Explicit activation recovery uses the same two-minute preparation timeout. Expir
 Online lifecycle CLI uses the running local manager and never opens a second writer:
 
 ```text
-anybox-host apply --endpoint http://127.0.0.1:3000 --request-id apply-001 [--app agent --app claude-agent]
+anybox-host apply --endpoint http://127.0.0.1:3000 --request-id apply-001 [--app agent --app personal-agent]
 anybox-host uninstall <appId> --endpoint http://127.0.0.1:3000 --request-id remove-001
 anybox-host activation <id> --endpoint http://127.0.0.1:3000 [--action inspect|resume|cancel]
 ```

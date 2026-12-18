@@ -24,6 +24,9 @@ import { createRunRuntimeComponent } from './run/runtime-component.js'
 import { protocolAgentServiceKey } from './run/program.js'
 import { createProtocolAgentsComponent, createProtocolAgentBindingComponent, supportedProtocolIds } from './protocol-agents/registry.js'
 import { createSessionComponent } from './session/component.js'
+import { createContextCompactionComponent } from './compaction/component.js'
+import { contextCompactionServiceKey } from './compaction/port.js'
+import type { ContextCompactionPort } from './compaction/port.js'
 import { sessionServiceKey } from './session/port.js'
 import type { SessionPort } from './session/port.js'
 import { createPromptComponent, promptServiceKey } from './prompt/component.js'
@@ -87,6 +90,10 @@ export interface HarnessServerApi extends RunPort, Omit<SessionPort, 'targetedTo
   Omit<AgentPromptPort, 'resolveRunPrompts' | 'resolveInitialPrompts' | 'resolveTaskTemplate'> {
   listAgents(): readonly Readonly<{ id: string }>[]
   listTools(): ReturnType<typeof listTools>
+  /** Manual compaction of one successful node; automatic compaction belongs to Run admission. */
+  startContextCompaction: ContextCompactionPort['start']
+  getContextCompactionStatus: ContextCompactionPort['status']
+  cancelContextCompaction: ContextCompactionPort['cancel']
   listComputerEnvironments(): Promise<ComputerEnvironments>
   listUnitAttachments(): Promise<readonly UnitAttachment[]>
   createUnitAttachCode(input: AttachCodeInput): Promise<{ readonly attachment: UnitAttachment; readonly code: string }>
@@ -175,6 +182,7 @@ export function createHarnessServerAgentComponents(context: Context, options: Ha
     createComputersComponent(inputs), createWorkspacesComponent(inputs), createComputerOperationsComponent(inputs),
     createSessionComponent(inputs, agents, toolEnvironments,
       () => lookup<ModelsSettingsService>(modelsSettingsServiceKey)?.configuredProviders?.() ?? []),
+    createContextCompactionComponent(inputs, agents),
     createRunRuntimeComponent(inputs, tools.runtime, deps => tools.describe(deps).bindings, toolEnvironments.runTargets),
     createRunComponent(inputs, agents, lifetime.isClosing, lifetime.signal, toolEnvironments)]
 }
@@ -220,6 +228,12 @@ export function createHarnessServerApi(context: Context, options: HarnessServerC
     if (lifetime.isClosing()) throw new Error('harness server is closing')
     const service = lookup<AgentPromptPort>(agentPromptServiceKey)
     if (!service) throw new Error('agent prompt service is unavailable')
+    return service
+  }
+  const currentCompactions = (): ContextCompactionPort => {
+    if (lifetime.isClosing()) throw new Error('harness server is closing')
+    const service = lookup<ContextCompactionPort>(contextCompactionServiceKey)
+    if (!service) throw new Error('context compaction service is unavailable')
     return service
   }
   const currentUnits = (): UnitAttachmentsPort => {
@@ -308,6 +322,11 @@ export function createHarnessServerApi(context: Context, options: HarnessServerC
     listRuns: (id, query) => currentSessions().listRuns(id, query),
     getRunEvents: (id, afterSeq) => currentSessions().getRunEvents(id, afterSeq),
     getRunRecords: id => currentSessions().getRunRecords(id),
+    findContextCompaction: (sessionId, nodeId) => currentSessions().findContextCompaction(sessionId, nodeId),
+    getContextCompaction: (sessionId, id) => currentSessions().getContextCompaction(sessionId, id),
+    startContextCompaction: async (sessionId, nodeId, request) => currentCompactions().start(sessionId, nodeId, request),
+    getContextCompactionStatus: async (sessionId, nodeId) => currentCompactions().status(sessionId, nodeId),
+    cancelContextCompaction: async (sessionId, nodeId) => currentCompactions().cancel(sessionId, nodeId),
     getView: id => current().getView(id),
     cancelRun: id => current().cancelRun(id),
     waitRun: (id, signal) => current().waitRun(id, signal),

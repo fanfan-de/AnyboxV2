@@ -50,7 +50,7 @@ D1.4 将 `host-package-registry` 原地升级至 v3，新增 `package_registry_a
 
 客户端仅在所属运行入口存活时可发起请求；停止、关闭准入和角色交接会撤销准入并取消已接受请求，等待接收方 handler 实际退出。父监督器与两侧角色都跟踪在途调用，取消不能用超时或仅收到 ACK 代替退出。对端尚未 ready、退出、冻结或包身份变化时失败，不回退到旧版本、公开 HTTP、长期访问令牌或另一应用。独立部署与旧 distribution 默认组合不因此自动获得此通道；其迁入仍属 D3。
 
-Claude Agent 在该通道上实现自己的本机请求与 SSE 协议，宿主不解析线程、Run、连接及凭据，见[本机执行组件](../claude-agent/local-execution.md)。
+当前正式目录中没有应用消费该通道。已退役的 Claude Agent 曾在其上实现自己的本机请求与 SSE 协议（[历史实现](https://github.com/fanfan-de/AnyboxV2/blob/5e3abcd7c980d8ed1d099e071c75a967e8120d16/docs/modules/claude-agent/local-execution.md)）；宿主通道契约与测试保留，后续应用自行定义协议，宿主仍不解析业务。
 
 ## 进程所有者与稳定连接
 

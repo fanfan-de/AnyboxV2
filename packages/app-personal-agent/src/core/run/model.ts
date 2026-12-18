@@ -42,6 +42,8 @@ export function normalizeModelFailure(error: unknown): ModelFailure {
     case 'credential-missing': case 'credential-unavailable': case 'timeout':
     case 'invalid-response': case 'cleanup-failure': case 'provider-failure': return modelFailure(error.code)
     case 'resource-unavailable': case 'invalid-resource': case 'request-too-large': return modelFailure(error.code)
+    // Personal Agent has no context compaction yet; a provider-reported overflow keeps its previous category.
+    case 'context-window-exceeded': return modelFailure('provider-failure')
     case 'invalid-config': case 'capability-unsupported': return modelFailure('unsupported-request')
     case 'cancelled': case 'closed': case 'protocol-unavailable': return modelFailure('dependency-unavailable')
     default: return modelFailure('model-unavailable')

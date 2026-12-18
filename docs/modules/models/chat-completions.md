@@ -33,7 +33,7 @@ intent 包含本轮 `messages` 和可选初始 `tools`。消息角色接受 syst
 
 驱动的 `textGeneration` 纯函数适配器把可选 instruction 映射为首条 system 消息，再追加原样 user input；validateParameters 保持已保存生成参数，不隐式关闭 reasoning/thinking。readText 只接受唯一 choice 的 assistant message.content 与 stop，保留原样字符串，不返回 reasoning_content。
 
-refusal 或 content_filter 返回 refused-response，length 等需续轮结果返回 incomplete-response，tool_calls 返回 capability-unsupported，未知输出或空白正文返回 invalid-response。`models.generateText()` 每次使用全新 execution 和 complete；现有原生工具 Loop 与 Chat 恢复规则继续使用完整原生结果。
+refusal 或 content_filter 返回 refused-response，length 等需续轮结果返回 incomplete-response，错误码 `context_length_exceeded`（4xx 错误体、JSON 响应或流内分片的 `error.code`）返回 context-window-exceeded，tool_calls 返回 capability-unsupported，未知输出或空白正文返回 invalid-response。`models.generateText()` 每次使用全新 execution 和 complete；现有原生工具 Loop 与 Chat 恢复规则继续使用完整原生结果。
 
 ## 原生结果与流式行为
 

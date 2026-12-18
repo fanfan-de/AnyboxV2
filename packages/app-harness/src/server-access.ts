@@ -87,6 +87,9 @@ export function createHarnessServerAccessComponent(name = 'harness server'): Com
             if (!row || row.revoked_at !== null || row.managed_owner !== managed ||
               !timingSafeEqual(hash(retained[2]!), Buffer.from(String(row.digest), 'hex'))) throw accessFailure('invalid-managed-token', 409)
           }
+          // Managed tokens are launcher-internal and may be issued once per launch: rows revoked by an
+          // earlier reconciliation carry no user-facing history and are pruned so the ledger stays bounded.
+          tx.execute('DELETE FROM host_access_tokens WHERE managed_owner=? AND revoked_at IS NOT NULL', [managed])
           const rows = tx.all('SELECT id FROM host_access_tokens WHERE managed_owner=? AND revoked_at IS NULL', [managed])
           const ids = rows.map(row => String(row.id)).filter(id => id !== retained?.[1])
           const now = new Date().toISOString()

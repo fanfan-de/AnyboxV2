@@ -19,7 +19,7 @@ Run 通过[注册表](protocol-agent-registry.md) prepare 建立 program。首�
 
 ## Messages 状态转换
 
-循环先检查 stop_reason 与 stop_details：refusal 归为 refused-response；max_tokens 和 model_context_window_exceeded 归为 incomplete-response。content 按原顺序读取：tool_use 产生本地调用，text 提供答案文本；thinking、redacted_thinking、server_tool_use 和 web_search_tool_result 允许经过，其他类型明确拒绝。
+循环先检查 stop_reason 与 stop_details：refusal 归为 refused-response；max_tokens 归为 incomplete-response；model_context_window_exceeded 归为 context-window-exceeded。content 按原顺序读取：tool_use 产生本地调用，text 提供答案文本；thinking、redacted_thinking、server_tool_use 和 web_search_tool_result 允许经过，其他类型明确拒绝。
 
 | stop_reason | 下一步 |
 | --- | --- |

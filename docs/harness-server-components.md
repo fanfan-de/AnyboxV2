@@ -46,10 +46,11 @@ Anybox 宿主与 Anybox Harness 应用的当前目录和依赖方向见 [目录�
 | [执行环境授权](modules/tools/execution-environments.md) | `harness.execution-environments`；注入 local-storage | Agent 逐工具授权、已接纳调用、退出回执与撤权排空 |
 | [MCP 执行环境](modules/tools/mcp-environment.md) | `harness.mcp-environment`，注入 local-storage | 私有 Streamable HTTP 和 stdio 连接、经验证的工具目录、受管本地进程及退出记录 |
 | Session | `harness.sessions`、`harness.session-runs`；注入 local-storage/projects/image-assets/project-files/computer-operations/unit-attachments | 新会话默认值、Agent 工具配置及会话不可变选择、归档状态、Run、节点、原生记录与事务；计算工具意图/观察同事务参与，接受事务复核单元附着引用；等已接受写入与通知 |
+| [上下文压缩](modules/execution/context-compaction.md) | `harness.context-compaction`；注入 sessions/session-runs/models/models.settings | 进行中的摘要生成及其模型调用，同节点合并、并发上限 2；卸载时取消并等待调用实际退出，已完成的摘要归 Session |
 | 协议应用注册 | `harness.protocol-agents`；注入 models/models.settings/models.protocols/image-assets | 固定驱动与 Loop 组合、准备中的资源、Run 租约；撤销后等 program 释放 |
 | 单协议应用绑定 | 注入 protocol-agents/models.protocols | 该驱动代租约；完整安装后发布准入，卸载只撤销本代 |
 | RunRuntime | `harness.run-runtime`；必需 session-runs，其余由本代 binding.inject 声明，Computer 绑定加入 computer-operations | program、工具观察、owner、取消/等待者和临时视图；所有环境 scope 与 program 退出后结算 |
-| Run | `harness.runs`；注入 projects/sessions/session-runs/agent-prompts/models/protocol-agents/run-runtime/computer-operations/unit-attachments | 准入、幂等、单元附着引用（本机或组合固定的远端 Computer 附着）和交接前资源；恢复接管前校验附着引用；停止准入并等交接与在途 Run |
+| Run | `harness.runs`；注入 projects/sessions/session-runs/agent-prompts/models/protocol-agents/run-runtime/computer-operations/unit-attachments/context-compaction | 准入、幂等、单元附着引用（本机或组合固定的远端 Computer 附着）和交接前资源；恢复接管前校验附着引用；停止准入并等交接与在途 Run |
 | Anybox 托管访问管理 | `host.access` | 既有业务库中的实例身份与令牌摘要；撤销观察连接 |
 | Harness 独立访问管理 | `harness.access`；注入 local-storage | 应用自己的认证实现，兼容 host-access v2 迁移、原身份/令牌表；等待写入与撤销观察退出 |
 | Harness 独立监听 | `harness.listener`；注入 harness.access | 应用自己的 socket、认证分派、请求/SSE 与保留操作；业务在其后安装，关闭先取消业务再等待保留请求 |

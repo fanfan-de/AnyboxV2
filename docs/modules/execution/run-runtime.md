@@ -61,7 +61,7 @@ Effect 先停止接收，再取消并等待所有活跃 Run，清空临时视图
 
 ## 进程重启接续
 
-正常运行清理只读取当前 Run 的耐久恢复游标。成功结算后，Runtime 将可用的原生续接句柄交给 Run 的提交后回调，失败时下一轮从持久记录恢复。缓存由 Run 准入按父上下文管理。
+正常运行清理只读取当前 Run 的耐久恢复游标。每次成功结算后，Runtime 调用 `start()` 收到的可选 `onCompleted(run, report)` 一次，把结算后的 Run 和 program 的退出报告交给 Run 准入；回调失败不改变已结算的 Run。准入用它登记可用的原生续接句柄，并判断是否安排[后台上下文摘要](run.md#上下文压缩)；没有续接句柄时下一轮从持久记录恢复。缓存由 Run 准入按父上下文管理。恢复接管的 Run 不带这个回调。
 
 Run 接管 `run-state` v10 的独立 resume 状态，提升 runOwnerEpoch，并先在已使用 worker 安装栅栏，再准备程序。Runtime 的 response 阶段复用完整工具批次、operation ID 和已观察结果；Session 原子消费观察及累计输出统计，恢复时不会因已有统计值超过旧 128 KiB 门槛而终止。cleanup 阶段重查原 close-scope，settling 阶段重用已保存提案。协议 Loop 解释 opaque protocolCursor，先回放已保存原生响应，再固定下一增量请求；不恢复旧 Run phase 写入路径。
 
