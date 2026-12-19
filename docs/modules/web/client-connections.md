@@ -43,3 +43,7 @@ Effect 停止准入、取消握手和本代私有配对操作、等待全部已�
 测试：应用包内 `packages/app-harness/tests/client-connections.test.mjs` 覆盖独立持久化、凭据引用与绑定契约；`tests/remote-harness-server.test.mjs` 的失败写入、重启、身份变化、凭据不可用和元数据无秘密；`tests/desktop-local-pairing.test.mjs` 覆盖自动配对、每代签发且不写凭据库、端口修订、凭据库不可用时本机仍就绪、旧格式本机记录接管、managed orphan 回收、身份变化、并发重试及取消实际退出；`tests/web-local-pairing.test.mjs` 使用真实组合子进程与内存 Vault 验证本机自动配对全程零次凭据库访问、重启保留连接身份、应用隔离、凭据库不可用时仅远端连接保存失败，以及启动期和远端凭据写入期关闭等待；`tests/desktop-local-pairing-ui.test.mjs` 验证配对就绪、版本变化、未保存表单保护与独立 Web 停用配对轮询。真实平台测试由 `ANYBOX_DEPLOYMENT_TESTS=1` 门控，跳过不代表验收通过。根验证 `npm run check`。
 
 旧共享记录及凭据的单次、只读迁入规则见[应用客户端业务独立归属](../../application-client-isolation.md)；旧表与 namespace 不再写入，删除本应用连接不会破坏另一应用尚未完成的迁入。
+
+### 共享终端受管服务
+
+默认组合可[显式启用共享模式](../../cli.md#受管本机服务)。[客户端入口](../../../packages/distribution/src/entrypoints/client-main.ts)选择独立客户端数据库并注入 `managedLocalPairing`，仍由本组件管理本机连接。被动查询不启动执行端，显式启动调用私有控制端口。配对绑定当前服务代次，凭据保留在内存中。切换模式不会重写桌面私有实例的连接记录。[跨客户端测试](../../../packages/distribution/tests/cli-pairing.test.mjs)验证同一会话和独立关闭。

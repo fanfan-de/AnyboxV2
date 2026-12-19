@@ -45,3 +45,13 @@ test('standalone binary shares command metadata and unified entry reports safe u
     assert.match((await execute(process.execPath, [bin, '--version'])).stdout, /anybox 0\.1\.0/)
   }
 })
+
+test('workspace CLI binaries are executable after a clean build', { skip: process.platform === 'win32' }, async () => {
+  const unified = await execute(entry, ['harness', 'chat', '--help'])
+  const independent = await execute(standalone, ['chat', '--help'])
+  for (const result of [unified, independent]) {
+    assert.match(result.stdout, /-p, --print/)
+    assert.match(result.stdout, /--continue/)
+    assert.equal(result.stderr, '')
+  }
+})

@@ -13,3 +13,5 @@
 业务 HTTP 在 `http/harness-http.ts` 中通过集成来源声明 `harness.access` 依赖，使用本轮 `deps` 捕获身份与撤销端口；依赖撤销会关闭旧适配器，不能把旧请求转给新代。[独立监听组件](harness-listener.md) 同样注入此服务，由 Nya 在访问依赖撤销时关闭并重绑。
 
 验证入口：独立服务与隔离安装测试、`tests/host-access-lifecycle.test.mjs`、`tests/remote-harness-server.test.mjs` 及根 `npm run check`。必须验证托管关闭后独立重开旧身份/令牌、撤销观察等待和同数据文件排他失败；真实系统 Vault 或模型未由此证明通过。
+
+[终端受管服务](harness-listener.md#cli-受管启动)使用独立的 `anybox.harness.local` owner。启动时撤销上一代的托管令牌，本代 CLI 令牌只通过私有套接字交付，状态查询不返回令牌。受信 Web 和桌面客户端通过独立的配对令牌接入，入口按客户端数据库身份管理当代令牌 ID，撤销一端不撤销其他客户端。外部部署的 CLI 目标凭据另按[目标配置](../../cli.md#显式配置-harness-目标)管理。

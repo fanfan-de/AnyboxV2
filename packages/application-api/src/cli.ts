@@ -8,6 +8,7 @@ export const cliExit = Object.freeze({ ok: 0, failure: 1, usage: 2, authenticati
 export type CliExitCode = typeof cliExit[keyof typeof cliExit]
 export interface CliOption {
   readonly name: string
+  readonly short?: string
   readonly description: string
   readonly type: 'string' | 'boolean'
   readonly required?: boolean
@@ -15,6 +16,8 @@ export interface CliOption {
 export interface CliArgument { readonly name: string; readonly description: string; readonly required?: boolean }
 export interface CliCommand {
   readonly name: string
+  /** Leaf to invoke for a bare group or its own options and positional input. */
+  readonly defaultCommand?: string
   readonly description: string
   readonly options?: readonly CliOption[]
   readonly arguments?: readonly CliArgument[]
@@ -27,6 +30,7 @@ export interface CliInvocation {
   readonly options: Readonly<Record<string, string | boolean>>
 }
 export interface CliIo {
+  readonly interactive?: boolean
   readonly stdin: AsyncIterable<Uint8Array | string>
   readonly stdout: (text: string) => Promise<void>
   readonly stderr: (text: string) => Promise<void>
@@ -74,7 +78,12 @@ export function registerApplicationClis(registrations: readonly ApplicationCliRe
     for (const option of command.options ?? []) {
       if (!word.test(option.name) || options.has(option.name) || !['string', 'boolean'].includes(option.type) || !option.description.trim()) throw new TypeError('Invalid or duplicate CLI option')
       options.add(option.name)
+      if (option.short !== undefined) {
+        if (!/^[a-z]$/.test(option.short) || option.short === 'h' || options.has('-' + option.short)) throw new TypeError('Invalid or duplicate short option')
+        options.add('-' + option.short)
+      }
     }
+    if (command.defaultCommand !== undefined && !command.commands?.some(child => child.name === command.defaultCommand && !child.commands?.length)) throw new TypeError('Invalid default CLI command')
     if (command.commands?.length && command.arguments?.length) throw new TypeError('CLI groups cannot have positional arguments')
     let optional = false
     const argumentNames = new Set<string>()
@@ -115,11 +124,22 @@ export function parseCli(args: readonly string[], root: CliCommand): ParsedCli {
   let command = root, literal = false
   const path: string[] = [], positionals: string[] = [], options: Record<string, string | boolean> = Object.create(null)
   const available: CliOption[] = [...globals, { name: 'version', type: 'boolean', description: 'Show CLI version' }, ...root.options ?? []]
+  function enter(child: CliCommand) {
+    command = child; path.push(child.name); available.push(...child.options ?? [])
+  }
   for (let index = 0; index < args.length; index++) {
     const token = args[index]!
+    const fallback = command.commands?.find(child => child.name === command.defaultCommand)
+    if (fallback && !literal) {
+      const positional = !token.startsWith('-') && !command.commands!.some(child => child.name === token)
+      const ownOption = fallback.options?.some(option => token === '--' + option.name ||
+        token.startsWith('--' + option.name + '=') || option.short && token === '-' + option.short)
+      if (positional || ownOption || token === '--' || token === '-') enter(fallback)
+    }
     if (!literal && token === '--') { literal = true; continue }
     if (!literal && (token.startsWith('-') && token !== '-')) {
-      const normalized = token === '-h' ? '--help' : token
+      const short = available.find(option => option.short && token === '-' + option.short)
+      const normalized = token === '-h' ? '--help' : short ? '--' + short.name : token
       const match = /^--([a-z][a-z0-9-]*)(?:=(.*))?$/s.exec(normalized)
       const option = match && available.find(option => option.name === match[1])
       // Never reflect raw arguments: a user may accidentally pass a secret as an option.
@@ -135,11 +155,12 @@ export function parseCli(args: readonly string[], root: CliCommand): ParsedCli {
     } else if (command.commands?.length && !literal) {
       const child = command.commands.find(child => child.name === token)
       if (!child) throw usageFailure('Unknown command; use --help')
-      command = child; path.push(child.name); available.push(...child.options ?? [])
+      enter(child)
     } else positionals.push(token)
   }
   const help = options.help === true, version = options.version === true
   if (!help && !version) {
+    if (command.defaultCommand) enter(command.commands!.find(child => child.name === command.defaultCommand)!)
     if (positionals.length > (command.arguments?.length ?? 0) || (command.arguments ?? []).some((arg, i) => arg.required && positionals[i] === undefined)) throw usageFailure('Missing or extra positional arguments; use --help')
     for (const option of available) if (option.required && options[option.name] === undefined) throw usageFailure(`Option --${option.name} is required`)
   }
@@ -150,7 +171,7 @@ export function cliHelp(name: string, parsed: ParsedCli): string {
   const command = parsed.command
   return `Usage: ${[name, ...parsed.invocation.path, ...(command.commands?.length ? ['<command>'] : []), ...(command.arguments ?? []).map(arg => arg.required ? `<${arg.name}>` : `[${arg.name}]`)].join(' ')} [options]\n${command.description}\n` +
     (command.commands?.length ? '\nCommands:\n' + command.commands.map(child => `  ${child.name.padEnd(22)} ${child.description}\n`).join('') : '') +
-    '\nOptions:\n' + parsed.options.map(option => `  --${option.name}${option.type === 'string' ? ' <value>' : ''}${option.required ? ' (required)' : ''}  ${option.description}\n`).join('')
+    '\nOptions:\n' + parsed.options.map(option => `  ${option.short ? '-' + option.short + ', ' : ''}--${option.name}${option.type === 'string' ? ' <value>' : ''}${option.required ? ' (required)' : ''}  ${option.description}\n`).join('')
 }
 
 export async function runApplicationCli(args: readonly string[], registrations: readonly ApplicationCliRegistration[], io: CliIo,

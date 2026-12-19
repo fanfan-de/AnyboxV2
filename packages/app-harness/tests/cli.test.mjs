@@ -7,11 +7,14 @@ import { runApplicationCli } from '@anybox/application-api/cli'
 import { harnessCliRegistration } from '../dist/cli/registration.js'
 import { createHarnessCliHttp, segment } from '../dist/cli/http.js'
 import { endpointOrigin, targetConfigPath, readTargets } from '../dist/cli/config.js'
+import { cliCredentials, credentialId } from '../dist/cli/credentials.js'
+import { installCliVault } from './cli-vault.mjs'
 
 const clientTest = (name, fn) => test(name, { skip: process.platform === 'win32' ? 'Private target storage awaits a Windows ACL adapter' : false }, fn)
 const token = 'cli-secret-DO-NOT-LOG', identity = 'test-instance', endpoint = 'http://127.0.0.1:12345'
 const jsonResponse = (data, status = 200) => new Response(JSON.stringify(data), { status, headers: { 'Content-Type': 'application/json', 'X-Anybox-Instance-Id': identity } })
-async function fixture(t, handler) {
+async function fixture(t, handler, entry) {
+  const secrets = installCliVault(t, entry)
   const directory = await mkdtemp(join(tmpdir(), 'anybox-cli-'))
   t.after(() => rm(directory, { recursive: true, force: true }))
   const path = join(directory, 'private', 'targets.json'), requests = []
@@ -35,7 +38,7 @@ async function fixture(t, handler) {
     return { code, stdout, stderr, rows: stdout.trim() ? stdout.trim().split('\n').map(line => JSON.parse(line)) : [], error: stderr.trim() ? JSON.parse(stderr).error : undefined }
   }
   const add = () => call(['target', 'add', 'local', '--endpoint', endpoint, '--token-stdin'], token + '\n')
-  return { directory, path, requests, controller, call, add }
+  return { directory, path, requests, controller, call, add, secrets }
 }
 
 clientTest('target management uses private atomic files, fixed identity and never emits the token', async t => {
@@ -45,7 +48,12 @@ clientTest('target management uses private atomic files, fixed identity and neve
     assert.equal((await stat(f.path)).mode & 0o777, 0o600)
     assert.equal((await stat(join(f.directory, 'private'))).mode & 0o777, 0o700)
   }
+  const stored = JSON.parse(await readFile(f.path, 'utf8'))
+  assert.deepEqual(stored, { schemaVersion: 2, selected: 'local', targets: [{ name: 'local', endpoint, instanceId: identity }] })
+  assert.deepEqual([...f.secrets.values()], [token])
+  const opens = cliCredentials.open.mock.callCount()
   const listed = await f.call(['target', 'list'])
+  assert.equal(cliCredentials.open.mock.callCount(), opens)
   assert.deepEqual(listed.rows[0].data, { selected: 'local', targets: [{ name: 'local', endpoint, instanceId: identity }] })
   assert.equal((await f.call(['target', 'check'])).code, 0)
   assert.equal((await f.add()).code, 5)
@@ -53,14 +61,16 @@ clientTest('target management uses private atomic files, fixed identity and neve
   assert.equal((await f.call(['target', 'use', 'local'])).code, 0)
   assert.equal((await f.call(['target', 'remove', 'local'])).code, 0)
   assert.equal((await readTargets(f.path)).selected, null)
+  assert.equal(f.secrets.size, 0)
   assert.equal((await f.call(['agents', 'list'])).code, 4)
   assert.deepEqual(await readdir(join(f.directory, 'private')), ['targets.json'])
 })
 
-clientTest('help and completion do not read config, access credentials or send HTTP', async t => {
+clientTest('help and version do not read config, access credentials or send HTTP', async t => {
   const f = await fixture(t)
-  for (const args of [[], ['--help'], ['target', 'add', '--help'], ['run', 'start', '--help']]) assert.equal((await f.call(args)).code, 0)
+  for (const args of [['--version'], ['--help'], ['chat', '--help'], ['target', 'add', '--help'], ['run', 'start', '--help']]) assert.equal((await f.call(args)).code, 0)
   assert.equal(f.requests.length, 0)
+  assert.equal(cliCredentials.open.mock.callCount(), 0)
   assert.deepEqual(await readdir(f.directory), [])
 })
 
@@ -220,4 +230,157 @@ clientTest('oversized and mismatched run responses cannot be mistaken for a succ
 
 test('Windows target storage fails closed pending ACL support', { skip: process.platform !== 'win32' }, async () => {
   await assert.rejects(readTargets('C:\\AnyboxCliTest\\targets.json'), error => error.code === 'target-config-unsupported' && error.exitCode === 6)
+})
+
+const oldConfig = () => ({ schemaVersion: 1, selected: 'local', targets: [
+  { name: 'local', endpoint, instanceId: identity, token },
+  { name: 'other', endpoint: 'https://other.example', instanceId: 'second', token: 'second-credential' },
+] })
+async function legacy(f, config = oldConfig()) {
+  const original = JSON.stringify(config)
+  await mkdir(join(f.directory, 'private'), { mode: 0o700 })
+  await writeFile(f.path, original, { mode: 0o600 })
+  return original
+}
+
+clientTest('v1 migration keeps the original until all Vault writes are verified, then resumes by identity', async t => {
+  const secrets = new Map(), writes = []
+  const f = await fixture(t, undefined, (_, key) => ({
+    getPassword: async () => secrets.get(key),
+    async setPassword(value) {
+      writes.push(key)
+      secrets.set(key, value)
+      if (writes.length === 2) throw new Error('Vault response lost: ' + value)
+    },
+  }))
+  const original = await legacy(f)
+  const interrupted = await f.call(['target', 'list'])
+  assert.equal(interrupted.code, 6)
+  assert.equal(interrupted.error.code, 'credential-unavailable')
+  assert.doesNotMatch(interrupted.stderr, /second-credential/)
+  assert.equal(await readFile(f.path, 'utf8'), original)
+  assert.equal(f.requests.length, 0)
+  const result = await f.call(['target', 'list'])
+  assert.equal(result.code, 0)
+  assert.doesNotMatch(result.stdout, /second-credential/)
+  assert.equal(writes.length, 2, 'completed writes are checked, never repeated')
+  const data = JSON.parse(await readFile(f.path, 'utf8'))
+  assert.deepEqual(data, { schemaVersion: 2, selected: 'local', targets: oldConfig().targets.map(({ token, ...rest }) => rest) })
+  assert.deepEqual(await readdir(join(f.directory, 'private')), ['targets.json'])
+  secrets.delete(credentialId(f.path, data.targets[1]))
+  assert.equal((await f.call(['target', 'check'])).code, 0)
+  assert.equal((await f.call(['target', 'check', 'other'])).code, 6)
+  assert.equal(f.requests.length, 1)
+})
+
+clientTest('legacy fields are never discarded and an existing unequal Vault value is never overwritten', async t => {
+  const f = await fixture(t)
+  const config = oldConfig()
+  const original = await legacy(f, { ...config, futureSetting: true })
+  assert.equal((await f.call(['target', 'list'])).code, 6)
+  assert.equal(await readFile(f.path, 'utf8'), original)
+  assert.equal(cliCredentials.open.mock.callCount(), 0)
+  const old = JSON.stringify(config)
+  await writeFile(f.path, old)
+  const id = credentialId(f.path, config.targets[0])
+  f.secrets.set(id, 'unrelated-secret')
+  assert.equal((await f.call(['target', 'check'])).code, 6)
+  assert.equal(await readFile(f.path, 'utf8'), old)
+  assert.equal(f.secrets.get(id), 'unrelated-secret')
+  assert.equal(f.requests.length, 0)
+})
+
+clientTest('Vault unavailable never falls back to legacy plaintext, including for target list', async t => {
+  const f = await fixture(t)
+  const original = await legacy(f)
+  cliCredentials.open.mock.mockImplementation(async () => { throw new Error(token) })
+  for (const command of [['target', 'list'], ['agents', 'list']]) {
+    const result = await f.call(command)
+    assert.equal(result.error.code, 'credential-unavailable')
+    assert.equal(result.code, 6)
+  }
+  assert.equal(f.requests.length, 0)
+  assert.equal(await readFile(f.path, 'utf8'), original)
+})
+
+clientTest('no new secret on disk when Vault write confirmation is lost; next edit cleans the pending slot', async t => {
+  const secrets = new Map()
+  let failed = false, deleted = 0
+  const f = await fixture(t, undefined, (_, key) => ({
+    getPassword: async () => secrets.get(key),
+    async setPassword(value) {
+      secrets.set(key, value)
+      if (!failed) { failed = true; throw new Error(value) }
+    },
+    async deleteCredential() { deleted++; return secrets.delete(key) },
+  }))
+  assert.equal((await f.add()).code, 6)
+  assert.doesNotMatch(await readFile(f.path, 'utf8'), new RegExp(token))
+  assert.deepEqual((await readTargets(f.path)).targets, [])
+  assert.equal((await f.add()).code, 0)
+  assert.equal(deleted, 1)
+  assert.equal(secrets.size, 1)
+  assert.equal(JSON.parse(await readFile(f.path, 'utf8')).pendingCleanup, undefined)
+})
+
+clientTest('a changed endpoint cannot redirect a stored token, and a missing key never initiates HTTP', async t => {
+  const f = await fixture(t)
+  assert.equal((await f.add()).code, 0)
+  const saved = JSON.parse(await readFile(f.path, 'utf8'))
+  saved.targets[0].endpoint = 'https://other.example'
+  await writeFile(f.path, JSON.stringify(saved))
+  const result = await f.call(['target', 'check'])
+  assert.equal(result.error.code, 'credential-unavailable')
+  assert.equal(f.requests.length, 1)
+  assert.equal((await f.call(['target', 'list'])).code, 0)
+  assert.equal((await f.call(['target', 'remove', 'local'])).code, 0)
+  assert.equal(f.secrets.size, 1, 'altered metadata cannot delete the original entry either')
+})
+
+clientTest('credential write cancellation waits for actual exit and never publishes an unverified target', async t => {
+  const started = Promise.withResolvers(), release = Promise.withResolvers()
+  const f = await fixture(t, undefined, () => ({
+    getPassword: async () => undefined,
+    async setPassword() { started.resolve(); await release.promise },
+  }))
+  let completed = false
+  const adding = f.add().finally(() => { completed = true })
+  await started.promise
+  f.controller.abort()
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(completed, false)
+  release.resolve()
+  assert.equal((await adding).code, 130)
+  assert.deepEqual((await readTargets(f.path)).targets, [])
+  assert.doesNotMatch(await readFile(f.path, 'utf8'), new RegExp(token))
+})
+
+clientTest('secrets in reflected instance metadata cannot be persisted or printed by target list', async t => {
+  const f = await fixture(t)
+  t.mock.method(globalThis, 'fetch', async () => jsonResponse({ instanceId: token }))
+  assert.equal((await f.add()).code, 6)
+  assert.equal(f.secrets.size, 0)
+  assert.deepEqual(await readdir(join(f.directory, 'private')), [])
+  assert.equal((await f.call(['target', 'list'])).code, 0)
+})
+
+clientTest('interrupted target removal waits for cleanup and checks a lost delete response before retry', async t => {
+  const secrets = new Map()
+  let deletions = 0
+  const f = await fixture(t, undefined, (_, key) => ({
+    getPassword: async () => secrets.get(key),
+    setPassword: async value => { secrets.set(key, value) },
+    async deleteCredential() {
+      deletions++; secrets.delete(key)
+      throw new Error('lost delete response')
+    },
+  }))
+  assert.equal((await f.add()).code, 0)
+  assert.equal((await f.call(['target', 'remove', 'local'])).code, 6)
+  assert.deepEqual((await f.call(['target', 'list'])).rows[0].data, { selected: null, targets: [] })
+  assert.equal((await f.call(['target', 'check'])).code, 4)
+  assert.doesNotMatch(await readFile(f.path, 'utf8'), new RegExp(token))
+  assert.equal((await f.add()).code, 0)
+  assert.equal(deletions, 1)
+  assert.equal(secrets.size, 1)
 })

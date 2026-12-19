@@ -73,3 +73,30 @@ test('standalone mount keeps the same execution path and inherits completion opt
   assert.equal(await runApplicationCli(['show', '--help'], h.registrations, h.io, { name: 'demo-cli', application: 'demo', version: 'test' }), 0)
   assert.match(h.stdout, /Usage: demo-cli show/); assert.doesNotMatch(h.stdout, /demo-cli demo/)
 })
+
+test('a declared default leaf accepts positional input and scoped aliases on either mount, with lazy group help', async () => {
+  const f = fixture()
+  f.command.defaultCommand = 'chat'
+  f.command.commands.push({ name: 'chat', description: 'Default', arguments: [{ name: 'text', description: 'Prompt' }],
+    options: [{ name: 'print', short: 'p', type: 'string', description: 'One response' }] })
+  const [registration] = registerApplicationClis(f.registrations)
+  for (const args of [[], ['--target', 'test'], ['-p', 'hello'], ['--print=hi'], ['--', '-h'], ['你好']]) {
+    const bare = parseCli(args, registration.command).invocation
+    const grouped = parseCli(['demo', ...args], { name: 'app', commands: [registration.command] }).invocation
+    assert.deepEqual({ ...bare, path: ['demo', ...bare.path] }, grouped)
+    assert.deepEqual(bare.path, ['chat'])
+  }
+  assert.deepEqual(parseCli(['show', 'abc'], registration.command).invocation.path, ['show'])
+  assert.equal(parseCli(['-p', 'hello'], registration.command).invocation.options.print, 'hello')
+  assert.throws(() => parseCli(['-p', 'first', '--print', 'second'], registration.command), { exitCode: 2 })
+  assert.throws(() => parseCli(['show', 'abc', '-p', 'bad'], registration.command), { exitCode: 2 })
+  for (const args of [['demo', '-h'], ['demo', 'chat', '-h'], ['completion', 'demo'], ['demo', '--version']]) {
+    assert.equal(await runApplicationCli(args, f.registrations, f.io, { version: 'test' }), 0)
+    assert.equal(f.loads, 0)
+  }
+  for (const defaultCommand of ['missing', '']) {
+    assert.throws(() => registerApplicationClis([{ ...registration, command: { ...registration.command, defaultCommand } }]))
+  }
+  f.command.options[0].short = 'p'
+  assert.throws(() => registerApplicationClis(f.registrations))
+})

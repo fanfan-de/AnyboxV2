@@ -13,3 +13,9 @@
 独立服务先安装访问与监听，再安装业务。监听器不依赖业务 HTTP，根的清理顺序可以先取消业务 Run，再等待监听器保留的请求退出；访问依赖撤销则由 Nya 关闭并重绑监听。`prepareClose()` 先启动监听关闭和业务准入关闭，`close()` 并行等待整根清理与 HTTP 排空，不能先等待 HTTP 再取消 Run。业务运行时不拥有独立监听器，Anybox 注册时不安装此组件。
 
 验证入口：独立服务认证/SSE/取消/根关闭与依赖重启测试、隔离安装测试以及根 `npm run check`。退出需确认端口和数据库锁释放；配置、命令及数据兼容详见[独立业务服务](../../application-standalone-services.md)。
+
+## CLI 受管启动
+
+[受管入口](../../../packages/app-harness/src/entrypoints/managed-server.ts)在独立 Node 进程中先绑定当前用户私有目录的 `server.sock`，再启动现有独立服务和唯一 Nya 根。并发启动只有取得套接字的进程打开业务数据，其他 CLI 使用同一端点。服务仅监听回环临时端口，目录、配置和命令见[终端手册](../../cli.md#受管本机服务)。
+
+[管理客户端](../../../packages/app-harness/src/cli/managed.ts)以代次核对停止请求。关闭等待现有独立服务真实退出后才撤下控制入口并确认成功，重启等待该确认。监听异常、启动取消、陈旧套接字或身份不符不会触发强杀、接管或自动删除。终端退出只结束客户端。真实子进程、并发和异常场景见[受管服务测试](../../../packages/app-harness/tests/cli-managed.test.mjs)。

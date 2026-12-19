@@ -1,7 +1,7 @@
 import type { Context } from '@nya/core'
 import { createDirectoryPickerComponent, directoryPickerCapabilityId, directoryPickerCapabilityVersion, directoryPickerServiceKey, directoryPickerSupported } from '@anybox/directory-picker'
 import { pathToFileURL } from 'node:url'
-import { resolve } from 'node:path'
+import { join, resolve } from 'node:path'
 import { createClientHost as createApplicationClientHost } from '@anybox/host/client'
 import { readApplicationTrustPolicy } from '@anybox/host/package-management/policy'
 import type { ApplicationTrustPolicy } from '@anybox/host/package-management/policy'
@@ -15,6 +15,16 @@ import type { ApplicationRegistration } from '@anybox/application-api/nya'
 import { defaultModelsConfigPath } from '@anybox/app-harness/server-config'
 import { describeError } from './error-report.js'
 import { installProcessShutdown } from './process-shutdown.js'
+
+/** Keep the desktop launcher's pinned connection and its normal client profile intact. */
+export async function cliClientProfile(path: string) {
+  if (process.env.ANYBOX_HARNESS_CLI_PAIR !== '1') return
+  const { managedLocalPairing } = await import('@anybox/app-harness/cli/managed')
+  const { managedHome } = await import('@anybox/app-harness/cli/managed-ipc')
+  const profile = path + '.harness-cli'
+  return { path: profile, localPairing: managedLocalPairing(profile),
+    computer: { directory: join(managedHome(process.env), 'harness.sqlite.computer-worker') } }
+}
 
 export interface DefaultClientHostOptions extends HarnessClientRuntimeOptions {
   readonly root?: Context
@@ -46,7 +56,9 @@ export async function createClientHost(options: DefaultClientHostOptions) {
 
 export async function main(args: readonly string[] = process.argv.slice(2)) {
   if (args.length) throw new Error('The client role takes no arguments; configure it with ANYBOX_CLIENT_* and ANYBOX_WEB_PORT')
-  const path = process.env.ANYBOX_CLIENT_DATABASE ?? './data/client.sqlite'
+  const database = process.env.ANYBOX_CLIENT_DATABASE ?? './data/client.sqlite'
+  const profile = await cliClientProfile(database)
+  const path = profile?.path ?? database
   const legacyModelsPath = process.env.ANYBOX_MODELS_DATABASE ?? './data/models.sqlite'
   const forbidden = [process.env.ANYBOX_HARNESS_DATABASE ?? './data/harness.sqlite', legacyModelsPath,
     process.env.ANYBOX_MODELS_CONFIG ?? defaultModelsConfigPath(legacyModelsPath), process.env.ANYBOX_MODELS_CATALOG_DATABASE ?? './data/models-catalog.sqlite']
@@ -55,8 +67,9 @@ export async function main(args: readonly string[] = process.argv.slice(2)) {
   if (!Number.isInteger(port) || port < 0 || port > 65535) throw new Error('Invalid client port')
   const host = await createClientHost({ path, port, packageDirectory: process.env.ANYBOX_APPLICATION_DIRECTORY ?? `${path}.applications`,
     packageTrustPolicy: process.env.ANYBOX_APPLICATION_TRUST ? await readApplicationTrustPolicy(process.env.ANYBOX_APPLICATION_TRUST) : undefined,
-    namespace: process.env.ANYBOX_CLIENT_NAMESPACE, localInstanceId: process.env.ANYBOX_LOCAL_INSTANCE_ID,
-    computer: { directory: process.env.ANYBOX_COMPUTER_WORKER_DIRECTORY ?? `${process.env.ANYBOX_HARNESS_DATABASE ?? './data/harness.sqlite'}.computer-worker` } })
+    namespace: process.env.ANYBOX_CLIENT_NAMESPACE, localInstanceId: profile ? undefined : process.env.ANYBOX_LOCAL_INSTANCE_ID,
+    localPairing: profile?.localPairing,
+    computer: profile?.computer ?? { directory: process.env.ANYBOX_COMPUTER_WORKER_DIRECTORY ?? `${process.env.ANYBOX_HARNESS_DATABASE ?? './data/harness.sqlite'}.computer-worker` } })
   process.stdout.write(`Anybox Client: ${host.url}\n`)
   process.send?.({ type: 'ready', role: 'client', url: host.url }, () => {})
   installProcessShutdown(host.close, error => { process.stderr.write(`Client shutdown failed: ${describeError(error)}\n`) })

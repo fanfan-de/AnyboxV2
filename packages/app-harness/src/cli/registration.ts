@@ -4,9 +4,25 @@ const string = (name: string, description: string, required = false): CliOption 
 const flag = (name: string, description: string): CliOption => ({ name, description, type: 'boolean' })
 const id = (name: string) => ({ name, description: `${name} identity`, required: true })
 export const harnessCliCommand: CliCommand = {
-  name: 'harness', description: 'Anybox Harness client for an explicitly configured, already running server',
-  options: [string('target', 'Use this saved target instead of the selected target')],
+  name: 'harness', defaultCommand: 'chat',
+  description: 'Anybox Harness · chat in this directory, or use -p <prompt> for one response. See chat --help for options.',
+  options: [string('target', 'Use a saved target'), flag('local', 'Use the managed local server')],
   commands: [
+    { name: 'chat', description: 'Open the terminal client (default) or print one response',
+      arguments: [{ name: 'prompt-or-session', description: 'Initial prompt, or session ID with --resume' }],
+      options: [
+        { ...string('print', 'Submit one prompt and exit'), short: 'p' },
+        flag('stdin', 'Append stdin to the prompt for one response'), flag('detach', 'Return after acceptance in print mode'),
+        string('project', 'Existing server project ID'), string('cwd', 'Local working directory'),
+        string('agent', 'Agent ID for a new session'), string('model', 'Model ID for this conversation'),
+        flag('continue', 'Continue the last CLI conversation for this project'),
+        flag('resume', 'Choose a session, or supply its ID as the positional argument'),
+        string('parent', 'Explicit node ID or root on resume'), string('request-id', 'Stable key for a single print request'),
+      ] },
+    { name: 'server', description: 'Manage the local Harness service', commands: [
+      { name: 'start', description: 'Start or reuse the local server' }, { name: 'status', description: 'Check without starting' },
+      { name: 'stop', description: 'Stop the managed server and wait for cleanup' }, { name: 'restart', description: 'Stop and start the managed server' },
+    ] },
     { name: 'target', description: 'Manage private CLI connection configuration', commands: [
       { name: 'add', description: 'Check and save a new target; token uses hidden input or stdin', arguments: [id('name')], options: [string('endpoint', 'HTTP(S) server origin', true), flag('token-stdin', 'Read the token from stdin (one line)')] },
       { name: 'list', description: 'List targets without displaying tokens or contacting servers' },

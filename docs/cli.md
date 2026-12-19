@@ -1,4 +1,4 @@
-# Anybox CLI（预开发 v1）
+# Anybox CLI 与 Harness 终端客户端
 
 `anybox` 是 distribution 的统一命令入口。它显式组合受信的应用 CLI 注册，仅在执行具体命令时导入该应用的执行模块。当前组合注册了 Anybox Harness；Personal Agent 和未来应用未注册 CLI，因此不会出现在应用命令列表中。磁盘上已安装包的自动发现尚未接入，不能把当前静态组合当作已经完成安装包 CLI 集成。
 
@@ -18,9 +18,47 @@ node packages/app-harness/dist/entrypoints/cli-main.js agents list --json
 
 既有 `anybox client`、`anybox harness-server …`、`anybox computer-worker …` 继续把参数原样传给原角色入口，保留原输出、退出处理和进程生命周期。旧角色必须放在第一个参数位置，`--json` 和本文的新退出码契约仅用于新 CLI 命令；旧角色不被包装为 JSON，也不自动改变其参数。`npm run client`、`harness:server`、`computer:worker` 等脚本保留。
 
+## 在终端使用 Harness
+
+在仓库根目录执行 `npm run build` 后，Linux 和 macOS 可直接调用 `./node_modules/.bin/anybox-harness`。下列示例假定这两个 bin 在 PATH 中。进入项目目录，执行 `anybox-harness --local`，首次登记目录时确认路径。空配置的受管服务有自己的模型设置，首次使用可在仓库根目录执行 `ANYBOX_HARNESS_CLI_PAIR=1 npm run client`，打开 Anybox Harness，连接本机服务，在设置中配置可运行模型，再回终端执行命令。
+
+```sh
+anybox-harness
+anybox harness "解释这个项目"
+anybox-harness --continue
+anybox-harness --resume
+anybox-harness --resume SESSION --parent NODE
+anybox-harness --agent assistant --model MODEL
+anybox-harness --local --cwd ./packages/app-harness
+anybox-harness --target remote --project PROJECT
+anybox-harness -p "给出构建步骤"
+git diff | anybox-harness -p "审查变更" --stdin --json
+anybox-harness --resume SESSION -p "继续" --request-id next-step --detach --json
+```
+
+- **选择服务**。交互和单次执行共用默认子命令 `chat`。指定 `--local` 会发现或按需启动受管服务。指定 `--target NAME` 使用保存的目标，两者互斥。均省略时优先使用已选目标，目标列表为空才自动用本机。已有目标但未选中时要求显式选择，目标失效时停止。原有 agents、models、projects、session 和 run 命令继续使用保存的目标，也可显式加 `--local`。
+- **选择项目**。仅受管本机模式将当前目录或 `--cwd` 解析为真实路径，匹配本机 Computer 上的项目。交互时确认登记新目录，单次执行直接登记，恢复会话时不新建项目。已保存的目标即使是回环地址也不会收到当前目录，交互时选择远端已有项目，脚本用 `--project` 或显式会话 ID。
+- **继续对话**。每一轮明确提交父节点。成功后前进到结果节点，失败或取消时维持原位置。`--resume [ID]` 恢复成功祖先路径，有多个候选分支或活动 Run 时提供选择，脚本可用 `--parent NODE` 或 `--parent root`。恢复活动 Run 只观察原运行。`--continue` 使用当前配置、实例和项目上次选择的 CLI 会话，书签只含会话和位置的摘要，保存在配置目录的私有 `recent-*` 文件。找不到原会话时用 `--resume` 重新选择。
+- **终端操作**。用 `/help`、`/status`、`/new`、`/resume [ID]`、`/model [ID]` 和 `/agent [ID]`。切换 Agent 会新建会话。反斜杠加回车可换行，方向键调出本次输入历史，`//` 输入字面斜杠。终端只展示白名单视图中的回复文本与工具摘要，按事件序号补读工具轨迹。临时视图会被替换，最终回复取服务端 Run 结果。SSE 提示丢失时继续查询，临时网络断开时有限次恢复读取。
+- **退出和取消**。`/exit`、空输入 Ctrl+D 和 Ctrl+C 结束本地观察，已接受的 Run 继续；Ctrl+C 退出码 130。`/cancel` 请求取消并继续观察到实际退出。终端关闭时释放订阅、输入与原始模式。输出中的远端终端控制序列会被清理。
+- **单次执行**。`-p` 等同 `--print`，`--stdin` 可单独用，也可用换行把管道输入附在提示词后。普通模式 stdout 只写答案，stderr 先给出会话与请求 ID。`--json` 沿用 v1 NDJSON，`--detach` 返回接受凭证。请用原会话和请求 ID 执行 `run find` 查回未知结果。幂等键属于会话，重新创建会话会改变幂等范围。
+
+## 受管本机服务
+
+```sh
+anybox-harness server status
+anybox-harness server start
+anybox-harness server restart
+anybox-harness server stop
+```
+
+`status` 只读。启动时复用当前用户的实例；并发启动、实例身份、停止和清理见[独立服务监听手册](modules/web/harness-listener.md)。进程使用独立的业务、图片和 Models 数据。Linux 默认为 `$XDG_DATA_HOME/Anybox/harness-cli`，未设绝对路径时使用 `~/.local/share/Anybox/harness-cli`。macOS 默认为 `~/Library/Application Support/Anybox/harness-cli`。可用 `ANYBOX_HARNESS_CLI_HOME` 指定绝对私有目录。服务使用回环临时端口，管理套接字需要 Unix 支持。Windows 的本地服务和目标管理仍待适配。
+
+Web 或 Desktop 启动时设置 `ANYBOX_HARNESS_CLI_PAIR=1` 可显式接入同一服务。默认桌面执行端保持私有。共享模式使用后缀为 `.harness-cli` 的独立客户端数据库，切换回默认模式可见原有连接与应用状态。首次需在客户端打开 Harness。配对过程见[连接手册](modules/web/client-connections.md)。关闭客户端不会关闭这台受管服务，停止服务会影响所有已连接客户端。
+
 ## 显式配置 Harness 目标
 
-CLI 是已有 harness server 的 HTTP/SSE 客户端。它不启动服务、不装配 Agent 运行时、不打开桌面业务 SQLite，也不读取桌面连接或 Models Vault。用户先独立启动服务，并通过现有服务访问管理取得令牌。
+已有的独立或远程 harness server 通过原服务访问管理取得令牌。CLI 通过 HTTP/SSE 使用服务，客户端不打开执行数据库。
 
 ```sh
 # 交互式终端隐藏输入令牌；令牌不放在命令参数中。
@@ -50,7 +88,9 @@ anybox harness --target remote agents list --json
 | macOS | `~/Library/Application Support/Anybox/harness-cli/targets.json`；尚未实机验收 |
 | Windows | 预留 `%APPDATA%/Anybox/harness-cli/targets.json`；目标存储暂拒绝操作，等待 Windows ACL 适配 |
 
-`ANYBOX_HARNESS_CLI_CONFIG` 可显式覆盖配置文件路径，相对路径以本次 cwd 解析。这个文件包含应用自有的连接 token 原文，目录为 `0700`、文件为 `0600`，读取时核对所有者及权限并拒绝配置文件或直接父目录的符号链接；不把 POSIX mode 当作 Windows ACL 保证。写入使用独占 `.lock`、同目录私有临时文件、sync 和原子 rename。锁遗留时不根据 PID/时间自动删除；确认旧写入者已经退出后才能手工移除锁。`target list` 仅返回名称、地址、实例和选中项，不联网。所有命令均不显示保存的 token；远端正文中反射出的当前 token 也会脱敏。
+`ANYBOX_HARNESS_CLI_CONFIG` 可覆盖配置文件路径，相对路径以本次 cwd 解析。v2 保存目标名称、地址、实例和选中项，凭据由系统 Vault 的 `anybox.harness.cli` 命名空间管理，绑定配置绝对路径和目标身份。移动文件后需重新添加目标。`target list` 读取 v2 不联网也不打开 Vault。目录和文件分别为 `0700` 和 `0600`，核对所有者并拒绝直接父目录或文件为符号链接。更新采用独占锁、同目录私有临时文件、sync 和原子替换。未知锁的归属不按 PID 或时间推断。
+
+首次读取 v1 时在锁内逐项查验并迁入 Vault，回读全部通过才替换为 v2。迁入失败或遇到未知字段时保留原文件，不降级写入凭据。添加和移除使用只含目标元数据的 `pendingCleanup` 记录中断点，下一次编辑先查询并清理该槽位。凭据不可用时明确失败。
 
 ## Harness 命令
 
@@ -70,7 +110,7 @@ anybox harness --target remote agents list --json
 | `run cancel <runId>` | 显式请求取消，返回当前状态；用 watch 等实际退出 |
 | `run find <sessionId> --request-id <key>` | 通过原幂等键查询服务器已接受的 Run |
 
-业务命令可在 `harness` 后使用 `--target <name>`，未提供时使用已选目标。`session create` 和 `run start` 只提交到已有服务器；Agent 工具配置和会话工具快照继续由服务器既有规则决定。`session create`、`run start`、`run cancel` 均不自动重试写入。
+`session create` 和 `run start` 只提交到已有服务器；Agent 工具配置和会话工具快照继续由服务器既有规则决定。`session create`、`run start`、`run cancel` 均不自动重试写入。
 
 ```sh
 anybox harness session create --project PROJECT --agent assistant --json
@@ -125,9 +165,11 @@ anybox-harness completion run
 | 8 | start/watch 观察到 failed、cancelled 或 interrupted |
 | 130 | SIGINT/SIGTERM 或输入取消；已接受 Run 继续 |
 
-非 JSON 模式以格式化 JSON 展示业务数据，help 和版本有文本格式；首版没有表格美化或逐 token 文本输出。
+显式资源命令在非 JSON 模式以格式化 JSON 展示业务数据。交互和单次模式使用上文的终端输出约定。
 
 ## 应用接入契约
+
+命令组可用 `defaultCommand` 指定直接子级中的叶命令，显式子命令优先。选项可声明单字母 `short`，同一作用域的别名不能冲突，`-h` 保留给帮助。
 
 应用导出一个轻量 `ApplicationCliRegistration`，静态元数据不能间接导入业务模块。`contractVersion: 1` 固定协议代次，`appId` 为应用身份，`command` 为名称/描述/参数/选项/子命令树，`load()` 只在最终叶命令执行时调用。目录拒绝重复 appId、命令名、子命令和继承选项冲突，并冻结元数据快照。distribution 对旧角色名另作保留。
 
@@ -156,4 +198,4 @@ export const cli: ApplicationCliRegistration = {
 
 2026-11-16 已在 Linux Node v24.16.0 跑通真实 HTTP/SSE 集成，包括幂等提交与分支、显式取消等待模型退出、实际 SSE 字节读取，以及中断观察后 Run 继续并可再次观察到完成。单机共根、两侧存储/Models 独立和关闭排空也已通过回归。当前源码需要相邻 NyaCore 同时支持 `ComponentInstallOptions.bindings` 与 `Context.resolveServiceName()`；这是同根装配的框架能力，不能仅添加类型声明。依赖衔接及上述验证见[后续修复记录](../.agents/notes/implemented/bug-fix/2026-11-16-restore-nya-bindings-and-cli-integration.md)。
 
-后续单独设计服务端审批契约、按会话工具环境选择、桌面零配置共享、自动启动服务。还需把已安装应用 CLI 与耐久包身份/使用锚和卸载 guard 接通，补齐 Windows ACL、真实终端信号/隐藏输入与各平台实测；当前 help/元数据契约不能替代这些加载安全条件。应用安装归档格式本轮没有新增 cli 入口字段。
+终端测试见[交互](../packages/app-harness/tests/cli-chat-terminal.test.mjs)、[脚本与恢复](../packages/app-harness/tests/cli-chat.test.mjs)、[真实 PTY](../packages/app-harness/tests/cli-terminal.test.mjs)、[独立服务管理](../packages/app-harness/tests/cli-managed.test.mjs)和[跨客户端配对](../packages/distribution/tests/cli-pairing.test.mjs)。平台验收、审批、工具环境与发行范围见[CLI 实施计划](harness-cli-plan.md)。

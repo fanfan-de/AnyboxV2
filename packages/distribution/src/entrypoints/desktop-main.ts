@@ -15,6 +15,7 @@ import { prepareDesktopQuit, desktopBeforeUnloadProbe } from '@anybox/host/deskt
 import { desktopWindowAppearance } from '@anybox/host/desktop/appearance'
 
 const smoke = process.env.ANYBOX_DESKTOP_SMOKE === '1' || process.argv.includes('--desktop-smoke')
+const sharedHarness = !smoke && process.env.ANYBOX_HARNESS_CLI_PAIR === '1'
 const smokeKeyring = process.env.ANYBOX_KEYRING_TESTS === '1' || process.argv.includes('--desktop-smoke-keyring')
 const nativeQuitSmoke = smoke && process.argv.includes('--desktop-smoke-native-quit')
 if (smoke && !smokeKeyring) {
@@ -189,7 +190,7 @@ else {
     await app.whenReady()
     if (shutdownCommitted) return
     await mkdir(data.data, { recursive: true })
-    try { if (smoke || process.argv.includes('--local')) await startExecution() } catch {
+    try { if (smoke || !sharedHarness && process.argv.includes('--local')) await startExecution() } catch {
       local = undefined
       // An execution startup failure must leave remote connections usable.
     }
@@ -212,6 +213,10 @@ else {
     const clientReady = await client.rpc.call<DesktopWorkerReady>('start', {
       kind: 'client', userData: app.getPath('userData'), namespace, transportSecret,
     })
+    if (sharedHarness && process.argv.includes('--local') && !shutdownCommitted) {
+      // The client owns the pairing. A failed launch can be retried from settings.
+      await client.rpc.call('startSharedHarness').catch(() => {})
+    }
     if (shutdownCommitted) return
     bridge = createDesktopProtocolBridge(clientReady.url, transportSecret)
     const partition = session.fromPartition('persist:anybox-desktop')
@@ -244,8 +249,9 @@ else {
       { label: '编辑', submenu: [{ role: 'undo' }, { role: 'redo' }, { type: 'separator' }, { role: 'cut' }, { role: 'copy' }, { role: 'paste' }, { role: 'selectAll' }] },
       { label: '窗口', submenu: [{ role: 'minimize' }, { role: 'zoom' }, { label: '显示 Anybox', click: reveal },
         { label: '启动本机服务', click: () => {
-          if (execution && !execution.ended || quitting) return
-          void startExecution().then(() => client?.rpc.call('retryLocal')).catch(() => dialog.showErrorBox('本机服务无法启动', '请检查桌面数据目录与系统凭据服务后重试。'))
+          if (quitting || !sharedHarness && execution && !execution.ended) return
+          const start = sharedHarness ? client!.rpc.call('startSharedHarness') : startExecution().then(() => client?.rpc.call('retryLocal'))
+          void start.catch(() => dialog.showErrorBox('本机服务无法启动', '请检查本机数据目录与系统凭据服务后重试。'))
         } }] },
     ]))
     await window.loadURL(`${desktopOrigin}/`)

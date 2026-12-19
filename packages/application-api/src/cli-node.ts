@@ -8,13 +8,14 @@ const write = (stream: Writable, text: string): Promise<void> => new Promise((re
 })
 
 export function createNodeCliIo(signal: AbortSignal): CliIo {
-  return { stdin: process.stdin, stdout: text => write(process.stdout, text), stderr: text => write(process.stderr, text),
+  return { interactive: Boolean(process.stdin.isTTY && process.stdout.isTTY),
+    stdin: process.stdin, stdout: text => write(process.stdout, text), stderr: text => write(process.stderr, text),
     env: process.env, cwd: process.cwd(), signal,
     ...(process.stdin.isTTY && process.stderr.isTTY ? { readSecret: async (prompt: string) => {
-      const input = process.stdin, wasRaw = input.isRaw, wasPaused = input.isPaused()
-      await write(process.stderr, prompt)
+      const input = process.stdin, wasRaw = input.isRaw, wasFlowing = input.readableFlowing
       try {
-        input.setRawMode(true); input.resume()
+        input.setRawMode(true)
+        await write(process.stderr, prompt)
         return await new Promise<string>((resolve, reject) => {
           let value = ''
           const cleanup = () => { input.off('data', onData); input.off('end', onEnd); input.off('error', onError); signal.removeEventListener('abort', onAbort) }
@@ -34,8 +35,9 @@ export function createNodeCliIo(signal: AbortSignal): CliIo {
           input.on('data', onData); input.once('end', onEnd); input.once('error', onError)
           signal.addEventListener('abort', onAbort, { once: true })
           if (signal.aborted) onAbort()
+          else input.resume()
         })
-      } finally { input.setRawMode(wasRaw); if (wasPaused) input.pause(); await write(process.stderr, '\n') }
+      } finally { input.setRawMode(wasRaw); if (!wasFlowing) input.pause(); await write(process.stderr, '\n') }
     } } : {}),
   }
 }

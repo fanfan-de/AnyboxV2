@@ -10,6 +10,8 @@ Electron 主进程持有窗口、原生菜单、目录对话框、固定页面�
 
 纯客户端启动、应用打开/恢复、读取本机状态与选择远端连接都不启动 harness server 或 Computer worker，也不打开本机执行数据。主进程对并发本机启动复用同一任务，退出开始后拒绝新启动；已经接受的启动由关闭流程等待、排空。Computer 仍由执行端按实际调用连接或启动，单纯启用 harness server 不主动启动 idle worker。普通启动不加载原生图片 smoke 依赖；只在显式 QA 请求中动态加载。
 
+默认桌面组合保持私有。静态组合可显式选择[终端受管服务](cli.md#受管本机服务)，另用独立客户端配置接入，桌面退出不取得共享服务的关闭权。
+
 每个 worker 使用真实可写目录作为 cwd，配置从主进程的私有启动消息提供，不继承 CLI 数据库路径。正式版数据位于 `app.getPath('userData')/data`，开发版位于独立的 `Anybox Development` 用户目录；客户端、业务、Models JSON、旧库导入位置、目录缓存与图片路径彼此独立。正式凭据 namespace 为 `anybox.desktop.client.agent`、`anybox.desktop.client.personal-agent` 和 `anybox.desktop.models`，原 `anybox.desktop.client` 仅作只读迁入来源，开发版增加 `.dev`，测试使用独立 namespace。桌面不读取仓库 `data/` 或旧 `anybox` 凭据。
 
 ## 共享页面协议

@@ -1,0 +1,163 @@
+import assert from 'node:assert/strict'
+import { join } from 'node:path'
+import { PassThrough } from 'node:stream'
+import { test } from 'node:test'
+import { runApplicationCli } from '@anybox/application-api/cli'
+import { seedHarnessModel } from '../../../tests/helpers/configured-models.mjs'
+import { harnessCliRegistration } from '../dist/cli/registration.js'
+import { responseText } from '../dist/tui/run.js'
+import { fixture, successfulModel } from './cli-fixture.mjs'
+
+const interactive = (name, run) => test(name, { skip: process.platform === 'win32' }, run)
+const idle = '❯ ', active = '› '
+
+// Drive real command prompts instead of sleeping or pre-filling input while a Run is still active.
+async function dialog(f, args, exercise) {
+  const stdin = new PassThrough(), stop = new AbortController()
+  const signal = AbortSignal.any([stop.signal, AbortSignal.timeout(15000)])
+  const output = []
+  let error = '', changed = Promise.withResolvers(), finished = false
+  const done = runApplicationCli(['harness', '--target', 'test', '--project', f.project.id, ...args], [harnessCliRegistration], {
+    interactive: true, stdin, signal, cwd: f.directory, env: { ANYBOX_HARNESS_CLI_CONFIG: join(f.directory, 'cli', 'targets.json') },
+    stdout: async text => {
+      assert.ok(!text.includes(f.issued.token))
+      output.push(text); changed.resolve(); changed = Promise.withResolvers()
+    },
+    stderr: async text => { assert.ok(!text.includes(f.issued.token)); error += text },
+  }, { version: 'test' }).finally(() => { finished = true; changed.resolve() })
+  async function prompt(line, expected = idle) {
+    if (line !== undefined) stdin.write(line + '\r')
+    while (!output.includes(expected)) {
+      if (finished) assert.fail('CLI exited before prompt ' + expected + ': ' + error + output.join(''))
+      await changed.promise
+    }
+    return output.splice(0, output.indexOf(expected) + 1).join('')
+  }
+  try {
+    const reachedExit = await Promise.race([exercise(prompt).then(() => true), done.then(() => false)])
+    assert.ok(reachedExit, 'CLI exited early. ' + error)
+    stdin.write('/exit\r')
+    assert.equal(await done, 0, error)
+    assert.equal(error, '')
+    assert.equal(stdin.listenerCount('data'), 0)
+  } finally {
+    stop.abort()
+    await done
+    stdin.destroy()
+  }
+}
+
+const sessions = f => f.request('/projects/' + f.project.id + '/sessions')
+const runs = (f, sessionId) => f.request('/sessions/' + sessionId + '/runs')
+
+interactive('terminal chat advances explicit parents, switches model, restores history and starts a fresh session', async t => {
+  let calls = 0
+  const f = await fixture(t, async () => { calls++; return successfulModel() })
+  const alternative = await seedHarnessModel(f.server.root.get('models.settings'), {
+    id: 'alternative', name: 'Second model', baseUrl: 'http://127.0.0.1:9', remoteModelId: 'other-model',
+  })
+  const models = await f.request('/models')
+  const choice = models.findIndex(item => item.id === alternative.id) + 1
+  assert.ok(choice > 0)
+  await dialog(f, [], async prompt => {
+    const status = await prompt()
+    assert.match(status, /Anybox Harness/)
+    assert.ok(status.includes(f.server.url) && status.includes(f.project.path))
+    const [session] = await sessions(f)
+    assert.ok(status.includes(session.id))
+    assert.match(await prompt('/status'), /Parent root/)
+    assert.ok((await prompt('/model', '1–2 › ')).includes(alternative.id))
+    assert.ok((await prompt(String(choice))).includes(alternative.id))
+    assert.equal((await f.request('/sessions/' + session.id)).modelId, alternative.id)
+    assert.match(await prompt('第一轮'), /CLI answer/)
+    assert.match(await prompt('//literal'), /CLI answer/)
+    const turns = await runs(f, session.id)
+    assert.equal(turns.length, 2)
+    const first = turns.find(run => run.input === '第一轮')
+    const second = turns.find(run => run.input === '/literal')
+    assert.equal(first.history.parentNodeId, null)
+    assert.ok(first.resultNodeId)
+    assert.equal(second.history.parentNodeId, first.resultNodeId)
+    assert.ok((await prompt('/status')).includes('Parent ' + second.resultNodeId))
+    const fresh = await prompt('/new')
+    const created = (await sessions(f)).find(item => item.id !== session.id)
+    assert.ok(fresh.includes(created.id) && fresh.includes('Parent root'))
+    assert.deepEqual(await runs(f, created.id), [])
+    const picker = await prompt('/resume', '1–2 › ')
+    const row = picker.split('\n').find(line => line.includes(session.id))
+    const restored = await prompt(row.trim().split(/\s+/)[0])
+    assert.match(restored, /第一轮\nCLI answer[\s\S]*\/literal\nCLI answer/)
+    assert.ok(restored.includes('Parent ' + second.resultNodeId))
+  })
+  assert.equal(calls, 2, 'restoring conversation history must not reissue the prompt')
+})
+
+interactive('terminal /cancel waits for actual model exit and does not advance the branch', async t => {
+  const started = Promise.withResolvers(), release = Promise.withResolvers()
+  const f = await fixture(t, async (_, { signal }) => {
+    started.resolve()
+    if (!signal.aborted) await new Promise(resolve => signal.addEventListener('abort', resolve, { once: true }))
+    await release.promise
+    throw new DOMException('Cancelled', 'AbortError')
+  }, release.resolve)
+  await dialog(f, [], async prompt => {
+    await prompt()
+    const [session] = await sessions(f)
+    await prompt('wait for me', active)
+    await started.promise
+    assert.match(await prompt('/cancel', active), /Cancellation requested/)
+    const [pending] = await runs(f, session.id)
+    assert.equal(pending.status, 'cancelling')
+    release.resolve()
+    assert.match(await prompt(), /✗ cancelled/)
+    assert.equal((await f.request('/runs/' + pending.id)).status, 'cancelled')
+    assert.match(await prompt('/status'), /Parent root/)
+  })
+})
+
+interactive('terminal /exit leaves the original run live and --resume observes it through its committed result', async t => {
+  const entered = Promise.withResolvers(), release = Promise.withResolvers()
+  let calls = 0
+  const f = await fixture(t, async () => {
+    calls++
+    const model = await successfulModel(), data = await model.text(), split = data.indexOf('\n\n') + 2
+    return new Response(new ReadableStream({
+      async start(controller) {
+        controller.enqueue(Buffer.from(data.slice(0, split)))
+        entered.resolve()
+        await release.promise
+        controller.enqueue(Buffer.from(data.slice(split)))
+        controller.close()
+      },
+    }), { headers: model.headers })
+  }, release.resolve)
+  await dialog(f, [], async prompt => {
+    await prompt()
+    await prompt('keep running', active)
+    await entered.promise
+  })
+  const [session] = await sessions(f)
+  const [initial] = await runs(f, session.id)
+  assert.equal(initial.status, 'running')
+  const url = f.server.url + '/api/v1/apps/agent/runs/' + initial.id + '/view'
+  const fetchHttp = globalThis.fetch
+  // Hold back the final model frame until the resumed terminal has read the live view.
+  t.mock.method(globalThis, 'fetch', async (...args) => {
+    const response = await fetchHttp(...args)
+    if (String(args[0]) === url && response.ok) {
+      const view = await response.clone().json()
+      if (view?.status === 'provisional' && responseText(view, initial) === 'CLI answer') release.resolve()
+    }
+    return response
+  })
+  await dialog(f, ['--resume', session.id], async prompt => {
+    assert.ok((await prompt(undefined, active)).includes(session.id))
+    assert.match(await prompt(), /CLI answer/)
+    const final = await f.request('/runs/' + initial.id)
+    assert.equal(final.status, 'completed')
+    assert.equal((await f.request('/runs/' + initial.id + '/view')).status, 'committed')
+    assert.ok((await prompt('/status')).includes('Parent ' + final.resultNodeId))
+  })
+  assert.equal(calls, 1)
+  assert.equal((await runs(f, session.id)).length, 1)
+})
