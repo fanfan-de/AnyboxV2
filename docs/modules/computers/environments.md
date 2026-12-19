@@ -52,7 +52,7 @@ Computer 表示工具、进程与文件资源所在的执行环境。一个 harn
 
 ### 默认工作电脑
 
-在[设置 → 运行环境](../web/web-frontend.md#anybox-harness-设置)选定 Agent 服务后，可以将该服务已批准的一台电脑设为默认。浏览器将 `environmentId` 保存在 `localStorage` 的 `anybox.default-computer.v1.${instanceId}` 中，按服务实例隔离。写入失败时只在当前页面内保留选择。服务端的 `defaultEnvironmentId` 仍为 `local:computer`。
+在[设置侧栏](../web/web-frontend.md#anybox-harness-设置)选定并连接 Agent 服务后，可在“工作电脑”下选择该服务已批准的电脑查看详情。离开此模块后，选择器重新显示该服务的默认电脑。点击“设为默认”后，浏览器才将 `environmentId` 保存在 `localStorage` 的 `anybox.default-computer.v1.${instanceId}` 中，按服务实例隔离。写入失败时只在当前页面内保留选择。服务端的 `defaultEnvironmentId` 仍为 `local:computer`。
 
 [添加项目](../../project-directory-picker.md)时，默认工作电脑只用于预选主工作区所在电脑。未设置时预选服务所在电脑。已批准的电脑离线时保留预选并提示离线。若原电脑已移除、待批准或已撤销，必须手动选择可用电脑，不会自动换到另一台。为本次创建改选电脑不会改写偏好。
 
@@ -60,7 +60,7 @@ Computer 表示工具、进程与文件资源所在的执行环境。一个 harn
 
 ### 接入电脑
 
-在“工作电脑与工具”查看所选服务的电脑、连接状态和权限，生成一次性附着码或撤销远端附着。提供工具的一方通过[本机工具服务或 CLI](../../computer-worker-management.md)填写附着码并指定目录和工具上限。完成后刷新服务的电脑列表即可选用。本机由服务自动批准。
+在“Agent 服务 → 电脑接入与工具来源”查看所选服务的电脑、连接状态和权限，生成一次性附着码或撤销远端附着。提供工具的一方通过[本机工具服务或 CLI](../../computer-worker-management.md)填写附着码并指定目录和工具上限。完成后刷新服务的电脑列表即可选用。本机由服务自动批准。
 
 ## 生命周期与兼容
 

@@ -43,7 +43,7 @@
 
 ## 设置与 HTTP
 
-Anybox Harness 在“工作电脑与工具”中展示所选 Agent 服务的电脑和工具来源。Personal Agent 沿用“执行环境”。接入其他电脑和管理提供工具的本机 worker 见[Computer worker 独立管理](../../computer-worker-management.md)。
+Anybox Harness 在“Agent 服务 → 电脑接入与工具来源”中展示所选 Agent 服务的电脑和工具来源。Personal Agent 沿用“执行环境”。接入其他电脑和管理提供工具的本机 worker 见[Computer worker 独立管理](../../computer-worker-management.md)。
 
 Anybox Harness 的电脑列表显示系统和连接状态，展开可查看目录范围、工具范围和 worker 的最近报告。「工具来源」汇总每个目标的工具数及已获授权的 Agent 数。展开后，表格逐项列出工具 ID 和获准使用它的 Agent。「技术标识」提供完整的环境与目标身份。工具来源的目录计数与 worker 的实际报告分别展示。目标仍在但目录为空时保留该行，明确显示 0 项工具。
 

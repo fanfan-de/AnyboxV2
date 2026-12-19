@@ -18,6 +18,6 @@ Effect 停止本代新观察、取消 HTTP 并等待在途观察退出；不停�
 
 HTTP 仅在客户端应用路径 `/api/client/v1/apps/agent/computer` 下提供 `GET /status`、`POST /start`、`POST /attachments`、`POST /attachments/:id/permissions`、`POST /attachments/:id/revoke`。受客户端回环 Host/Origin 及桌面私有传输保护，不在远端连接代理白名单内。浏览器不收到 endpoint URL/令牌或单元凭据。
 
-在“设置 → 本机工具服务”点击“管理本机 Computer worker”，可手动刷新客户端服务所在电脑的状态。该入口独立于 Agent 服务选择。已停止的 worker 返回状态，启动后可查看持久附着详情。“连接到其他 Agent 服务”表单按需展开。[CLI](../../computer-worker-management.md#无界面命令)使用同一观察工厂和协议，可以独立使用。
+在“设置 → 客户端 → 本机工具服务”点击“管理本机 Computer worker”，可手动刷新客户端服务所在电脑的状态。该入口独立于 Agent 服务选择。已停止的 worker 返回状态，启动后可查看持久附着详情。“连接到其他 Agent 服务”表单按需展开。[CLI](../../computer-worker-management.md#无界面命令)使用同一观察工厂和协议，可以独立使用。
 
 验证：`tests/computer-worker-management.test.mjs` 覆盖独立 HTTP / CLI、权限准入、取消后实际退出、并发撤销、断开观察与持久化；`tests/runtime-roles.test.mjs` 在真实客户端子进程中禁止执行端导入和子进程创建，检查恢复及只读状态无副作用；`tests/units-client.test.mjs` 验证按钮与 API 绑定。

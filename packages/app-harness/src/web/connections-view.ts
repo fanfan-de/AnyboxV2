@@ -18,17 +18,14 @@ export function setupConnections(root: HTMLElement, api: HarnessClient, selected
     if (lifetime.signal.aborted || !connection) return false
     if (id === currentId) return true
     if (!canLeave()) return false
-    if (!canLeaveConnection()) {
-      open(); status('请先保存或放弃尚未保存的连接修改，等待进行中的操作完成后再切换 Agent 服务。')
-      return false
-    }
+    if (!canLeaveConnection()) { open(); return false }
     selectConnection(connection)
     return true
   }
   const settingsDialog = root.querySelector<HTMLDialogElement>('#agent--settings-dialog')!
   const panel = root.querySelector<HTMLElement>('#agent--connections-settings')!
   panel.innerHTML = `<header class="settings-panel-heading"><h3 id="agent--connections-title">Agent 服务连接</h3>
-    <p>在此添加、启动或停止 Agent 服务，管理访问凭据。前往「运行环境」切换服务。</p></header>
+    <p>在此添加、启动或停止 Agent 服务，管理访问凭据。切换 Agent 服务会更新项目列表和服务设置，已打开的会话保持原服务。</p></header>
     <section data-local class="settings-card" hidden><p data-local-status role="status"></p><button type="button" data-local-retry>重试本机连接</button></section>
     <div data-list></div><section data-tokens class="settings-card" hidden></section><p data-status class="notice" role="status" hidden></p>
     <form data-form class="settings-card"><h3 data-heading>添加连接</h3>

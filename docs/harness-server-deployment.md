@@ -22,7 +22,7 @@ npm run web:local
 
 本机连接不需要系统凭据库：凭据库锁定、不可用或无法弹出解锁窗口（例如无图形会话的后台启动）时，本机连接仍自动就绪，用户无须配置。远端连接的令牌仍只保存在系统凭据库，凭据库不可用时保存或使用远端连接报告 `credential-unavailable`，不会改用文件或 SQLite。harness server 启动失败时仍保留客户端供管理远端连接。该自动配对仅授予当前组合启动器实际创建的本机执行端，不按环境变量中的地址或实例 ID 接管其他服务。
 
-独立部署的执行端继续先运行 `npm run harness:server:init`，初始化命令只在本次终端输出完整设备令牌。在 Anybox Harness 的「设置 → Agent 服务连接」填写地址与令牌，配对后仅保存到客户端系统凭据库。执行端已运行时不能再通过初始化命令并发打开同一业务库。
+独立部署的执行端继续先运行 `npm run harness:server:init`，初始化命令只在本次终端输出完整设备令牌。在 Anybox Harness 的「设置 → 客户端 → Agent 服务连接」填写地址与令牌，配对后仅保存到客户端系统凭据库。执行端已运行时不能再通过初始化命令并发打开同一业务库。
 
 `npm run client` 与 `npm run web` 都只启动客户端，连接远端时无需运行本机 harness server。`npm run harness:server` 单独启动执行端；`npm run computer:worker -- <独立数据目录>` 单独启动 Computer worker。旧 `npm run harness` 和 `npm run harness:init` 保留为服务端兼容别名。显式 `npm run web:local` 将客户端与 harness server 组合在同一进程及根中；配置或监听初始化失败且清理已确认时，客户端仍可启动并连接远端，清理未知则整个启动失败。停止该命令会关闭两侧准入并由唯一根完成资源退出。关闭浏览器或单独客户端服务不会取消任何远端 Run；重新连接通过原实例和幂等键补查。取消 Run 是单独的显式操作，关闭远端进程仅由其宿主负责；Anybox Harness 连接管理通过「启动 Agent」「停止 Agent」显式控制对应设备的执行组件。
 
@@ -37,7 +37,7 @@ node packages/distribution/dist/entrypoints/anybox-main.js computer-worker /abso
 
 这些命令使用当前 Node 运行时；Anybox Harness 0.1.2 已接入 Windows 原生 Computer，命令和可选工具运行时见[原生平台支持](native-platform-support.md)。Computer 独立附着管理 CLI 已补齐，见 [独立管理](computer-worker-management.md)；系统服务安装器仍待实现。
 
-新安装显示代码注册的应用目录，正式目录提供 Anybox Harness 与 Personal Agent。打开 Anybox Harness，从工作区侧栏底部进入「设置 → Agent 服务连接」，配对本地或远程服务并启动对应 Agent。返回[运行环境](modules/web/web-frontend.md#anybox-harness-设置)选择 Agent 服务和默认工作电脑。选择服务不会自动启动 Agent 或本机执行服务。已有 run-state 的安装在首次迁移时保留 Agent 运行目标。
+新安装显示代码注册的应用目录，正式目录提供 Anybox Harness 与 Personal Agent。打开 Anybox Harness，从工作区侧栏底部进入「设置 → 客户端 → Agent 服务连接」，配对本地或远程服务并启动对应 Agent。在[设置侧栏](modules/web/web-frontend.md#anybox-harness-设置)的「Agent 服务」下选择要使用的服务。如需更改新项目的默认电脑，点击「工作电脑」，选中目标后点击「设为默认」。选择服务不会自动启动 Agent 或本机执行服务。已有 run-state 的安装在首次迁移时保留 Agent 运行目标。
 
 添加项目时先确认主工作区所在电脑和项目目录。目录浏览、系统窗口的可用条件和旧服务兼容规则见[项目目录选择](project-directory-picker.md)。`ANYBOX_PROJECTS='["/srv/my-project"]'` 在 Agent 能力每次成功装配时幂等登记项目，包括首次在运行中启用。
 
@@ -77,7 +77,7 @@ npm run harness:server
 
 harness server 的端口规范变量为 `ANYBOX_HARNESS_PORT`；配置解析保留旧 `ANYBOX_WEB_PORT` 入口作为兼容回退。客户端继续使用 `ANYBOX_WEB_PORT` 配置自己的页面端口。
 
-接入远端电脑无需重启服务。通过“工作电脑与工具”或 `POST /units/attach-codes` 生成 `computer` 附着码。在提供工具的电脑上通过[本机工具服务或 CLI](computer-worker-management.md)填写目标 harness server 的 HTTPS 地址和附着码，设定目录与工具上限。worker 以 `Unit` 凭证拨出。刷新电脑列表后，可以将这台电脑设为[默认工作电脑](modules/computers/environments.md#默认工作电脑)，也可在添加项目时单独选择。通过 API 创建项目时，`POST /projects` 传 `computerAttachmentId` 指定目标，省略时仍使用服务所在电脑。远端单元已离线且项目不可用时，新 Run 在准入阶段以 `project-unavailable` 拒绝；已接受操作仍保留原单元与操作身份，重连后按原 ID 查回，不切换环境或重放未知副作用。
+接入远端电脑无需重启服务。通过“Agent 服务 → 电脑接入与工具来源”或 `POST /units/attach-codes` 生成 `computer` 附着码。在提供工具的电脑上通过[本机工具服务或 CLI](computer-worker-management.md)填写目标 harness server 的 HTTPS 地址和附着码，设定目录与工具上限。worker 以 `Unit` 凭证拨出。刷新电脑列表后，可以将这台电脑设为[默认工作电脑](modules/computers/environments.md#默认工作电脑)，也可在添加项目时单独选择。通过 API 创建项目时，`POST /projects` 传 `computerAttachmentId` 指定目标，省略时仍使用服务所在电脑。远端单元已离线且项目不可用时，新 Run 在准入阶段以 `project-unavailable` 拒绝；已接受操作仍保留原单元与操作身份，重连后按原 ID 查回，不切换环境或重放未知副作用。
 
 本机 harness server 使用服务器 Computer 的实测形态（2026-10-15）：服务器上的 Anybox Harness 执行目标与 worker unit 保持运行（它是该 worker 的附着控制面），本机 harness server 只监听回环，因此由本机建立 SSH 反向隧道 `ssh -N -R 127.0.0.1:3101:127.0.0.1:3001 <user>@<server>`，服务器 worker 以 `harnessUrl=http://127.0.0.1:3101` 拨出：拨出规则只对回环放行明文 HTTP，加密由 SSH 负责；隧道端口只在服务器回环可达，拥有者路由仍要设备令牌、单元路由仍要附着凭证。附着后在本机 `POST /projects` 传服务器目录路径与 `computerAttachmentId` 即可，同时仍可服务本机项目；隧道由本机终端或 launchd 保持，断开期间该单元离线。
 
@@ -91,11 +91,11 @@ Models 的非秘密配置直接保存在 JSON，默认路径为 `data/models.jso
 
 首次装配且 JSON 不存在时，从 `ANYBOX_MODELS_DATABASE` 导入旧 SQLite，保留 ID、不可变版本、能力、参数、连接、来源状态及凭据引用；旧库保留，后续以 JSON 为权威。已有 JSON 损坏时拒绝启动，不退回旧库。密钥值始终保存在系统 Vault，文件只保存引用和清理意图。
 
-没有已有模型配置时，启动只加载 models.dev 目录，不自动创建“迁入”连接或默认模型。打开“设置 → 模型管理”，在左列选中提供方，在右列填写 API 设置与 Key。保存并完成认证后，左列打开该提供方的模型列表，系统自动准备适用模型。旧 `ANYBOX_LLM_*` 已停止解析与导入，也不读取或复制旧模型凭据；已有连接、模型配置、Key 引用及历史保留。
+没有已有模型配置时，启动只加载 models.dev 目录，不自动创建“迁入”连接或默认模型。打开“设置 → Agent 服务 → 模型管理”，在左列选中提供方，在右列填写 API 设置与 Key。保存并完成认证后，左列打开该提供方的模型列表，系统自动准备适用模型。旧 `ANYBOX_LLM_*` 已停止解析与导入，也不读取或复制旧模型凭据；已有连接、模型配置、Key 引用及历史保留。
 
 模型设置只读展示工具、流式、图片输入、服务端搜索与推理能力，包括推理档位、模式和预算范围。推理能力为“支持”表示模型可以使用推理；实际启用方式和档位由可编辑的原生生成参数与提供方默认行为决定。
 
-人工修正能力时，先在「设置 → Agent 服务连接」中停止对应服务的 Agent，打开 JSON，在 `configurations` 数组中按 `id`、`connectionId` 和名称定位模型配置，只修改该项的 `capabilities`。例如推理声明可为：
+人工修正能力时，先在「设置 → 客户端 → Agent 服务连接」中停止对应服务的 Agent，打开 JSON，在 `configurations` 数组中按 `id`、`connectionId` 和名称定位模型配置，只修改该项的 `capabilities`。例如推理声明可为：
 
 ```json
 {

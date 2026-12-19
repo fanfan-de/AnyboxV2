@@ -2,7 +2,7 @@ import type { EnvironmentInventoryTarget } from '@anybox/execution-environments/
 import type { Api } from './client-types.js'
 import type { UnitAttachment, UnitScope } from '../core/unit/domain.js'
 import type { ComputerEnvironment, ComputerEnvironments } from '../core/computer/environments.js'
-import { renderEnvironmentDevice, renderEnvironmentTarget } from './environment-inventory-view.js'
+import { renderComputerDetails, renderEnvironmentDevice, renderEnvironmentTarget } from './environment-inventory-view.js'
 import { createPageRequests } from './page-lifecycle.js'
 import { formatToolIdList, invalidToolIdList, parseToolIdList } from './vendor/environment-settings.js'
 import type { LocalComputerWorkerStatus } from '../core/computer/worker-port.js'
@@ -11,6 +11,7 @@ import type { LocalComputerWorkerStatus } from '../core/computer/worker-port.js'
 export interface UnitsSettingsView {
   canLeave(): boolean
   refresh(): Promise<void>
+  showComputer(panel: HTMLElement, environmentId?: string): void
   issue(input: { readonly projects: readonly string[]; readonly tools: readonly string[] }): Promise<string>
   revoke(attachmentId: string): Promise<void>
   readonly snapshot: () => { readonly attachments: readonly UnitAttachment[]; readonly notice: string; readonly code: string }
@@ -69,7 +70,7 @@ export function setupLocalAttachments(source: Api, messageFor: (error: unknown) 
   const projectsLabel = el('label', '允许对方使用的项目目录（每行一个绝对路径，留空表示不限）'), projectsInput = el('textarea'); projectsInput.rows = 3; projectsLabel.append(projectsInput)
   const toolsLabel = el('label', '允许对方使用的工具契约 ID（逗号分隔，含逗号的 ID 用英文双引号括起，留空表示不限）'), toolsInput = el('input'); toolsInput.type = 'text'; toolsLabel.append(toolsInput)
   const attachButton = el('button', '附着', 'primary-button'); attachButton.type = 'submit'
-  form.append(el('p', '在目标 Agent 服务的「工作电脑与工具」中展开「接入另一台电脑」，生成附着码后，在这里填写服务地址和附着码。', 'settings-hint'), urlLabel, codeLabel, projectsLabel, toolsLabel, attachButton)
+  form.append(el('p', '在目标 Agent 服务的「电脑接入与工具来源」中展开「接入另一台电脑」，生成附着码后，在这里填写服务地址和附着码。', 'settings-hint'), urlLabel, codeLabel, projectsLabel, toolsLabel, attachButton)
   connection.append(el('summary', '连接到其他 Agent 服务'), form)
   const controls = el('div', undefined, 'settings-actions'); controls.append(startButton, refreshButton)
   const closeButton = close && el('button', '收起', 'secondary-button')
@@ -217,7 +218,9 @@ export function setupUnitsSettings(source: Api | undefined, messageFor: (error: 
   onComputers?: (value: ComputerEnvironments | undefined, error?: string) => void): UnitsSettingsView {
   const requests = source ? createPageRequests(source) : undefined, api = requests?.api
   let attachments: readonly UnitAttachment[] = [], environments: readonly ComputerEnvironment[] = [], notice = '', code = '', disposed = false, busy = false
-  let targets: readonly EnvironmentInventoryTarget[] = [], catalogNotice = '', refreshEpoch = 0, issueEpoch = 0
+  let refreshEpoch = 0, issueEpoch = 0
+  let inspected: { panel: HTMLElement; environmentId: string } | undefined
+  let detailStatus = api ? '' : '请先选择 Agent 服务。'
   let disposal: Promise<void> | undefined
   panel.replaceChildren()
   const el = <K extends keyof HTMLElementTagNameMap>(tag: K, text?: string, className?: string): HTMLElementTagNameMap[K] => {
@@ -226,7 +229,7 @@ export function setupUnitsSettings(source: Api | undefined, messageFor: (error: 
     if (className) node.className = className
     return node
   }
-  const heading = el('header', undefined, 'settings-panel-heading'), title = el('h3', '工作电脑与工具'); title.id = 'agent--units-title'
+  const heading = el('header', undefined, 'settings-panel-heading'), title = el('h3', '电脑接入与工具来源'); title.id = 'agent--units-title'
   const titleRow = el('div', undefined, 'settings-title-row'); titleRow.append(title)
   heading.append(titleRow)
   panel.append(heading)
@@ -234,7 +237,7 @@ export function setupUnitsSettings(source: Api | undefined, messageFor: (error: 
   const computerSection = el('section', undefined, 'execution-environment-section')
   const computerHeading = el('div', undefined, 'execution-environment-toolbar')
   const refreshButton = el('button', '刷新', 'secondary-button'); refreshButton.type = 'button'
-  refreshButton.setAttribute('aria-label', '刷新工作电脑与工具')
+  refreshButton.setAttribute('aria-label', '刷新电脑接入与工具来源')
   computerHeading.append(el('h4', '工作电脑'))
   if (api) computerHeading.append(refreshButton)
   computerSection.append(computerHeading)
@@ -245,22 +248,31 @@ export function setupUnitsSettings(source: Api | undefined, messageFor: (error: 
   const toolsLabel = el('label', '允许的工具契约 ID（逗号分隔，含逗号的 ID 用英文双引号括起，留空表示不限）'), toolsInput = el('input'); toolsInput.type = 'text'; toolsLabel.append(toolsInput)
   const issueButton = el('button', '生成附着码', 'primary-button'); issueButton.type = 'submit'
   const once = el('p', undefined, 'token-once'); once.hidden = true
-  form.append(el('p', '在另一台电脑的「本机工具服务」中打开「管理本机 Computer worker」，展开「连接到其他 Agent 服务」，填入当前 Agent 服务的地址和附着码。', 'settings-hint'), projectsLabel, toolsLabel, issueButton, once)
+  form.append(el('p', '在另一台电脑的「客户端」→「本机工具服务」中打开「管理本机 Computer worker」，展开「连接到其他 Agent 服务」，填入当前 Agent 服务的地址和附着码。', 'settings-hint'), projectsLabel, toolsLabel, issueButton, once)
   issueDetails.append(el('summary', '接入另一台电脑'), form)
   const catalog = el('div', undefined, 'units-list')
   panel.append(computerSection)
   if (api) {
-    computerSection.append(el('p', '这里列出当前 Agent 服务接入的电脑。在「运行环境」中设置新建项目的默认工作电脑。已有项目可在侧栏的「项目工作区」中添加其他电脑。', 'settings-hint'), status, list, issueDetails)
+    computerSection.append(el('p', '要为新项目指定默认电脑，请在设置导航的「工作电脑」中选择一台电脑，再点击「设为默认」。已有项目可在侧栏的「项目工作区」中添加其他电脑。', 'settings-hint'), status, list, issueDetails)
     const catalogSection = el('section', undefined, 'execution-environment-section')
     catalogSection.append(el('h4', '工具来源'), el('p', '在「Agent 工具」中更改授权和使用偏好。', 'settings-hint'), catalog)
     panel.append(catalogSection)
   } else {
-    computerSection.append(el('p', '请在「运行环境」中选择 Agent 服务。没有可用的服务时，可在「Agent 服务连接」中添加或检查连接。', 'settings-hint'))
+    computerSection.append(el('p', '请先选择 Agent 服务。没有可用的服务时，可在「客户端」→「Agent 服务连接」中添加或检查连接。', 'settings-hint'))
   }
   const clearIssuedCode = () => { issueEpoch++; code = ''; once.textContent = ''; once.hidden = true }
   const setNotice = (message: string) => { notice = message; status.textContent = message; status.hidden = !message }
-  const render = () => {
-    if (disposed) return
+  const renderInspected = () => {
+    if (!inspected) return
+    const { panel, environmentId } = inspected
+    const computer = environments.find(item => item.environmentId === environmentId)
+    const attachment = attachments.find(item => item.attachmentId === environmentId)
+    if (detailStatus) panel.replaceChildren(el('p', detailStatus))
+    else if (computer?.state !== 'approved' || (attachment && (attachment.state !== 'approved' || attachment.unitId !== computer.unitId))) {
+      panel.replaceChildren(el('p', '这台工作电脑已不可用，请重新选择。'))
+    } else panel.replaceChildren(renderComputerDetails(computer, attachment, 'selected'))
+  }
+  const renderDevices = () => {
     const expandedDevices = new Set(Array.from(list.children)
       .filter((row): row is HTMLDetailsElement => (row as HTMLDetailsElement).open)
       .map(row => row.dataset.attachmentId))
@@ -271,6 +283,8 @@ export function setupUnitsSettings(source: Api | undefined, messageFor: (error: 
       return row
     }))
     if (!environments.length && !notice) list.append(el('p', '尚无工作电脑。'))
+  }
+  const renderCatalog = (targets: readonly EnvironmentInventoryTarget[], catalogNotice: string) => {
     const expandedTargets = new Set(Array.from(catalog.children)
       .filter((row): row is HTMLDetailsElement => (row as HTMLDetailsElement).open)
       .map(row => row.dataset.targetKey))
@@ -294,27 +308,42 @@ export function setupUnitsSettings(source: Api | undefined, messageFor: (error: 
   }
   const view: UnitsSettingsView = {
     canLeave: () => !busy && !requests?.writing,
+    showComputer(panel, environmentId) {
+      if (disposed) return
+      if (inspected && inspected.panel !== panel) inspected.panel.replaceChildren()
+      inspected = environmentId ? { panel, environmentId } : undefined
+      if (inspected) renderInspected()
+      else panel.replaceChildren()
+    },
     async refresh() {
       if (disposed) return
       if (!api) { onComputers?.(undefined); return }
       const epoch = ++refreshEpoch
-      // Choosing a computer does not depend on the separate grants or tools catalog.
-      const details = Promise.allSettled([
+      detailStatus = '正在读取工作电脑…'
+      renderInspected()
+      // Selection needs the inventory, the details also need grants, and neither needs the tools catalog.
+      const grants = Promise.allSettled([
         api<readonly UnitAttachment[]>('/units/attachments').then(entries => entries.filter(value => value.unitKind === 'computer')),
-        api<readonly EnvironmentInventoryTarget[]>('/tool-environments'),
       ])
+      const sources = Promise.allSettled([api<readonly EnvironmentInventoryTarget[]>('/tool-environments')])
       const [computers] = await Promise.allSettled([api<ComputerEnvironments>('/computer-environments')])
+      if (disposed || epoch !== refreshEpoch) return
       const inventory = computers.status === 'fulfilled' && Array.isArray(computers.value?.environments) ? computers.value : undefined
       const error = inventory ? undefined : computers.status === 'rejected' ? messageFor(computers.reason) : '无法读取工作电脑列表，请重试。'
-      if (!disposed && epoch === refreshEpoch) onComputers?.(inventory, error)
-      const [units, catalog] = await details
+      if (error) { detailStatus = error; renderInspected() }
+      onComputers?.(inventory, error)
+      const [units] = await grants
       if (disposed || epoch !== refreshEpoch) return
       attachments = units.status === 'fulfilled' ? units.value : []
-      targets = catalog.status === 'fulfilled' ? catalog.value : []
-      catalogNotice = catalog.status === 'rejected' ? messageFor(catalog.reason) : ''
       environments = inventory?.environments ?? []
+      detailStatus = error ?? ''
       setNotice(error ?? (units.status === 'rejected' ? messageFor(units.reason) : ''))
-      render()
+      renderInspected()
+      renderDevices()
+      const [catalog] = await sources
+      if (disposed || epoch !== refreshEpoch) return
+      if (catalog.status === 'fulfilled') renderCatalog(catalog.value, '')
+      else renderCatalog([], messageFor(catalog.reason))
     },
     issue: input => guarded(async targetApi => {
       clearIssuedCode()
@@ -333,7 +362,7 @@ export function setupUnitsSettings(source: Api | undefined, messageFor: (error: 
     async close() { issueDetails.open = false; clearIssuedCode() },
     dispose() {
       if (disposal) return disposal
-      disposed = true; clearIssuedCode(); panel.replaceChildren()
+      disposed = true; clearIssuedCode(); panel.replaceChildren(); inspected?.panel.replaceChildren(); inspected = undefined
       return disposal = requests?.dispose() ?? Promise.resolve()
     },
   }

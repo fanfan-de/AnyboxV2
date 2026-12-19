@@ -142,7 +142,8 @@ test('a hidden connection draft blocks device selection in settings and reveals 
   assert.equal(f.changes, 0)
   assert.equal(f.values.has('anybox.client.selected'), false)
   assert.equal(f.selectedSection, 'connections'); assert.equal(f.dialog.open, true)
-  assert.match(f.panel.nodes.get('[data-status]').textContent, /保存或放弃尚未保存的连接修改/)
+  assert.equal(f.fields.get('name').value, 'Unsaved connection')
+  assert.ok(!f.panel.nodes.get('[data-status]').textContent, 'the settings navigation owns the switch notice')
   f.fields.get('name').value = ''
   assert.equal(f.view.selectConnection('remote'), true)
   assert.deepEqual(f.changedConnections, [devices[1]])

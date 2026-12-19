@@ -174,7 +174,7 @@ test('Harness work computers point to the service picker when no Agent service i
   t.after(() => view.dispose())
   await flush()
   assert.deepEqual(updates, [undefined])
-  assert.match(elementText(panel), /「运行环境」.*「Agent 服务连接」/)
+  assert.match(elementText(panel), /选择 Agent 服务.*「客户端」→「Agent 服务连接」/)
   assert.equal(panel.find(node => node.tagName === 'button'), undefined)
 })
 
@@ -208,25 +208,93 @@ test('Harness shares one read-only computer list per refresh even when grant or 
   assert.ok(calls.every(call => call.body === undefined && !call.path.startsWith('/computer/')))
 })
 
-test('the landing page can select computers while the tool catalog is still loading', async t => {
+test('the selected computer uses current permissions without accessing the worker or waiting for the tool catalog', async t => {
   dom(t)
-  const catalog = deferred(), updates = []
-  const inventory = { defaultEnvironmentId: 'local:computer', environments: [] }
-  const { source } = api({
+  const catalog = deferred(), grants = deferred(), updates = [], detail = new Element()
+  const local = { environmentId: 'local:computer', origin: 'local', unitId: 'local-unit', state: 'approved', connectionState: 'on-demand' }
+  const remote = { environmentId: 'remote-machine', origin: 'remote', unitId: 'remote-unit', state: 'approved', connectionState: 'connected',
+    platform: 'linux', architecture: 'arm64', toolSupport: { state: 'reported', manifest: { tools: [{ toolId: 'tool.reported' }] } } }
+  const inventory = { defaultEnvironmentId: local.environmentId, environments: [local, remote] }
+  const { source, calls } = api({
     '/computer-environments': () => inventory,
-    '/units/attachments': () => [],
+    '/units/attachments': () => grants.promise,
     '/tool-environments': () => catalog.promise,
   })
-  const view = setupUnitsSettings(source, messageFor, new Element(), value => updates.push(value))
-  t.after(async () => { catalog.resolve([]); await view.dispose() })
+  const panel = new Element(), view = setupUnitsSettings(source, messageFor, panel, value => updates.push(value))
+  t.after(async () => { grants.resolve([]); catalog.resolve([]); await view.dispose() })
   await flush()
   assert.deepEqual(updates, [inventory])
+  view.showComputer(detail, local.environmentId)
+  view.showComputer(detail, remote.environmentId)
+  grants.resolve([local, remote].map(item => ({
+    attachmentId: item.environmentId, unitId: item.unitId, unitKind: 'computer', state: 'approved', epoch: 4,
+    scope: computerScope(['/' + item.origin], ['tool.' + item.origin]), requestedScope: computerScope(['/requested'], []),
+  })))
+  await flush()
+  const text = elementText(detail)
+  for (const label of ['已连接', 'Linux · arm64', '已批准', '/remote', 'tool.remote', 'tool.reported', 'remote-machine', 'remote-unit', '授权代次 4']) {
+    assert.ok(text.includes(label), label)
+  }
+  assert.doesNotMatch(text, /local-unit|\/local|requested/)
+  assert.equal(detail.find(node => ['button', 'details'].includes(node.tagName)), undefined)
+  assert.ok(panel.find(node => node.textContent === '撤销附着'), 'service controls remain available')
+  view.showComputer(detail, local.environmentId)
+  assert.match(elementText(detail), /按需启动.*\/local.*tool.local/)
+  assert.doesNotMatch(elementText(detail), /remote|tool.reported/)
+  view.showComputer(detail)
+  catalog.resolve([])
+  await flush()
+  assert.equal(detail.children.length, 0)
+  assert.equal(calls.length, 3)
+  assert.ok(calls.every(call => call.body === undefined))
+})
+
+test('a selected computer never retains grants from failed, mismatched or revoked observations', async t => {
+  dom(t)
+  const machine = { environmentId: 'remote-machine', origin: 'remote', state: 'approved', unitId: 'remote', connectionState: 'offline' }
+  const grant = { attachmentId: machine.environmentId, unitKind: 'computer', unitId: machine.unitId, state: 'approved', scope: computerScope(['/private'], []), epoch: 3 }
+  let read = () => [machine], permissions = () => [grant]
+  const { source } = api({
+    '/computer-environments': () => ({ environments: read() }),
+    '/units/attachments': () => permissions(),
+    '/tool-environments': () => [],
+  })
+  const detail = new Element(), view = setupUnitsSettings(source, messageFor, new Element())
+  t.after(() => view.dispose())
+  view.showComputer(detail, machine.environmentId)
+  await flush()
+  assert.match(elementText(detail), /离线.*\/private/)
+  permissions = () => { throw new Error('unavailable') }
+  await view.refresh()
+  assert.match(elementText(detail), /离线.*授权范围.*无法读取/)
+  assert.doesNotMatch(elementText(detail), /private/)
+  permissions = () => [{ ...grant, unitId: 'other' }]
+  await view.refresh()
+  assert.match(elementText(detail), /不可用/)
+  permissions = () => [grant]
+  for (const current of [[{ ...machine, state: 'revoked' }], []]) {
+    read = () => current
+    await view.refresh()
+    assert.match(elementText(detail), /不可用/)
+    assert.doesNotMatch(elementText(detail), /private|remote-machine/)
+  }
+  read = () => { throw Object.assign(new Error(), { code: 'inventory-error' }) }
+  await view.refresh()
+  assert.match(elementText(detail), /message:inventory-error/)
+  read = () => [machine]
+  await view.refresh()
+  assert.match(elementText(detail), /\/private/)
+  await view.dispose()
+  detail.append(new Element('replacement'))
+  view.showComputer(detail, machine.environmentId)
+  assert.equal(detail.children[0].tagName, 'replacement')
 })
 
 test('Harness never publishes superseded or disposed computer inventory reads', async t => {
   dom(t)
-  const first = deferred(), last = deferred()
-  const inventory = { defaultEnvironmentId: 'local:computer', environments: [] }
+  const first = deferred(), last = deferred(), detail = new Element()
+  const computer = { environmentId: 'local:computer', origin: 'local', state: 'approved', connectionState: 'on-demand', unitId: 'current-service' }
+  const inventory = { defaultEnvironmentId: computer.environmentId, environments: [computer] }
   const responses = [first.promise, inventory, last.promise], updates = []
   const { source } = api({
     '/computer-environments': () => responses.shift(),
@@ -235,16 +303,21 @@ test('Harness never publishes superseded or disposed computer inventory reads', 
   })
   const view = setupUnitsSettings(source, messageFor, new Element(), value => updates.push(value))
   t.after(async () => { first.resolve(inventory); last.resolve(inventory); await view.dispose() })
+  view.showComputer(detail, computer.environmentId)
   await view.refresh()
-  first.resolve(inventory)
+  first.resolve({ ...inventory, environments: [{ ...computer, unitId: 'stale-service' }] })
   await flush()
   assert.deepEqual(updates, [inventory])
+  assert.match(elementText(detail), /current-service/)
   const pending = view.refresh()
   await flush()
   const closing = view.dispose()
+  assert.equal(detail.children.length, 0)
+  detail.append(new Element('replacement'))
   last.resolve(inventory)
   await Promise.all([closing, pending])
   assert.deepEqual(updates, [inventory])
+  assert.equal(detail.children[0].tagName, 'replacement')
 })
 
 test('closing an attachment view drops its code immediately and joins writes without clearing a replacement view', async t => {
@@ -322,7 +395,7 @@ test('the owner-side units settings list, issue one-time codes and revoke throug
   t.after(() => view.dispose())
   await flush()
   assert.equal(view.snapshot().attachments.length, 1)
-  assert.ok(panel.find(node => node.textContent === '服务所在电脑')); assert.ok(panel.find(node => node.textContent === '工作电脑与工具'))
+  assert.ok(panel.find(node => node.textContent === '服务所在电脑')); assert.ok(panel.find(node => node.textContent === '电脑接入与工具来源'))
   const code = await view.issue({ projects: ['/work'], tools: [] })
   assert.equal(code, 'secret-code')
   assert.deepEqual(calls.find(call => call.path === '/units/attach-codes'), { path: '/units/attach-codes', body: { unitKind: 'computer', scope: { kind: 'computer', projects: ['/work'], tools: 'all' } } })

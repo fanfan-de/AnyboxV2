@@ -1,10 +1,22 @@
-import type { ComputerEnvironment, ComputerEnvironments } from '../core/computer/environments.js'
+import type { ComputerEnvironments } from '../core/computer/environments.js'
 import { environmentLabel, isComputerInventory, readDefaultComputer, writeDefaultComputer } from './project-directory-client.js'
 
-export type SettingsSection = 'environment' | 'computer' | 'general' | 'connections' | 'archive' | 'models' | 'prompts' | 'tools' | 'units'
+const scope = {
+  archive: undefined,
+  connections: 'client', computer: 'client',
+  general: 'service', models: 'service', prompts: 'service', tools: 'service', units: 'service', unavailable: 'service',
+  workstation: 'workstation',
+} as const
+export type SettingsSection = keyof typeof scope
 export interface SettingsViewState { section: SettingsSection; open: boolean; focusDevice: boolean }
 
-/** The current device remains fixed until its owner accepts a guarded page replacement. */
+function option(value: string, label: string) {
+  const item = document.createElement('option')
+  item.value = value; item.textContent = label
+  return item
+}
+
+/** The active service belongs to the workspace. Inspecting a computer is local to this dialog. */
 export function setupSettingsNavigation(root: HTMLElement, options: {
   devices: readonly { id: string; name: string }[]
   selectedId?: string
@@ -14,90 +26,123 @@ export function setupSettingsNavigation(root: HTMLElement, options: {
   selectDevice(id: string): boolean
   refreshArchive(): void
   refreshComputers(): void
+  showComputer(id?: string): void
   refreshTools?(): void
   resetModelsView?(): void
 }) {
-  const required = <T extends HTMLElement>(selector: string): T => {
-    const element = root.querySelector<T>(selector)
-    if (!element) throw new Error(`missing element ${selector}`)
+  const required = <T extends HTMLElement>(id: string): T => {
+    const element = root.querySelector<T>(`#agent--${id}`)
+    if (!element) throw new Error(`missing element ${id}`)
     return element
   }
   const lifetime = new AbortController()
-  const dialog = required<HTMLDialogElement>('#agent--settings-dialog')
-  const content = required<HTMLElement>('#agent--settings-content')
-  const device = required<HTMLSelectElement>('#agent--settings-device')
-  const computer = required<HTMLSelectElement>('#agent--settings-computer')
-  const serviceName = required<HTMLElement>('#agent--settings-service-name')
-  const serviceHint = required<HTMLElement>('#agent--service-hint')
-  const computerStatus = required<HTMLElement>('#agent--computer-status')
-  const shortcuts = [...dialog.querySelectorAll<HTMLButtonElement>('[data-open-settings]')]
+  const listener = { signal: lifetime.signal }
+  const dialog = required<HTMLDialogElement>('settings-dialog')
+  const menu = required<HTMLButtonElement>('settings-menu')
+  const context = required('settings-context')
+  const content = required('settings-content')
+  const blocked = required('settings-blocked')
+  const device = required<HTMLSelectElement>('settings-device')
+  const computer = required<HTMLSelectElement>('settings-computer')
+  const makeDefault = required<HTMLButtonElement>('set-default-computer')
+  const computerHint = required('computer-hint')
+  const computerStatus = required('computer-status')
+  const title = required('workstation-title')
+  const modules = [...dialog.querySelectorAll<HTMLButtonElement>('[data-settings-module]')]
+  const groups = [...dialog.querySelectorAll<HTMLElement>('[data-settings-group]')]
   const buttons = [...dialog.querySelectorAll<HTMLButtonElement>('[data-settings-section]')]
   const panels = [...dialog.querySelectorAll<HTMLElement>('[data-settings-panel]')]
   const selected = options.selectedId ?? options.devices[0]?.id ?? ''
   const instance = options.activeInstanceId
-  const name = options.devices.find(item => item.id === selected)?.name ?? '未连接'
-  function option(value: string, label: string) {
-    const item = document.createElement('option')
-    item.value = value; item.textContent = label
-    return item
-  }
+  const start = instance ? 'general' : 'connections'
+  let section: SettingsSection = start
+  const lastPage = new Map<string, SettingsSection>()
+  let switching = false
+  let inspected: string | undefined
+  let inventory: ComputerEnvironments | undefined
+  let readError: string | undefined
+  let temporary = false
+
   device.replaceChildren(...options.devices.map(item => option(item.id, item.name)))
   if (!options.devices.length) device.append(option('', '未连接'))
   device.value = selected
-  device.title = serviceName.title = serviceName.textContent = name
   device.disabled = options.devices.length < 2
-  serviceHint.textContent = instance
-    ? '切换服务会切换项目列表和服务设置。已打开的会话继续使用原服务。'
-    : selected ? '所选服务尚未启动或无法连接。请检查服务连接并启动 Agent。' : '请先添加 Agent 服务连接，再选择工作电脑。'
-  let inventory: ComputerEnvironments | undefined
-  let temporary = false
-  const setComputers = (value?: ComputerEnvironments, error?: string) => {
-    if (lifetime.signal.aborted) return
-    inventory = value
-    let computers: readonly ComputerEnvironment[] = []
-    let placeholder = !selected ? '请先连接服务' : !instance ? '服务不可用' : '正在读取…'
-    let status = ''
-    let current: ComputerEnvironment | undefined
-    if (instance && isComputerInventory(inventory)) {
-      computers = inventory.environments.filter(item => item.state === 'approved')
-      const preferred = readDefaultComputer(instance) ?? inventory.defaultEnvironmentId
-      current = computers.find(item => item.environmentId === preferred)
-      if (!current) {
-        placeholder = '请重新选择'
-        status = '原默认工作电脑已不可用，请重新选择。'
-      } else if (current.connectionState === 'offline') {
-        status = '默认工作电脑已离线。请等待重新连接，或在新建项目时改选其他电脑。'
-      }
-    } else if (instance && (error || inventory)) {
-      placeholder = '读取失败'
-      status = error || '无法读取工作电脑，请在「工作电脑与工具」中刷新。'
-    }
-    const items = computers.map(item => option(item.environmentId, environmentLabel(item) + (item.connectionState === 'offline' ? '（离线）' : '')))
+  required('service-hint').textContent = selected
+    ? '所选服务尚未启动或无法连接。请检查服务连接并启动 Agent。'
+    : '请先在客户端添加 Agent 服务连接。'
+
+  function renderComputers() {
+    const computers = inventory?.environments.filter(item => item.state === 'approved') ?? []
+    const defaultId = instance ? readDefaultComputer(instance) ?? inventory?.defaultEnvironmentId : undefined
+    const preferred = computers.find(item => item.environmentId === defaultId)
+    const current = computers.find(item => item.environmentId === (inspected ?? defaultId))
+    const placeholder = !instance ? '请先连接服务' : readError ? '读取失败' : !inventory ? '正在读取…' : '请选择电脑'
+    const items = computers.map(item => option(item.environmentId, environmentLabel(item) + (item.connectionState === 'offline' ? ' · 离线' : '')))
     if (!current) {
       const empty = option('', placeholder)
-      empty.disabled = true
-      items.unshift(empty)
+      empty.disabled = true; items.unshift(empty)
     }
     computer.replaceChildren(...items)
     computer.value = current?.environmentId ?? ''
     computer.title = current ? environmentLabel(current) : placeholder
     computer.disabled = items.length < 2
-    computerStatus.textContent = status + (temporary ? '浏览器无法保存偏好，本次选择仅在当前页面有效。' : '')
-    computerStatus.hidden = !computerStatus.textContent
+    if (section !== 'workstation') return
+
+    options.showComputer(current?.environmentId)
+    title.textContent = current ? environmentLabel(current) : '工作电脑'
+    makeDefault.hidden = !current || current === preferred
+    computerHint.textContent = preferred
+      ? (current === preferred ? '这台电脑是新建项目的默认工作电脑。' : `新建项目默认使用「${environmentLabel(preferred)}」。`) + '已有项目和会话保持原工作区。'
+      : inventory ? '原默认电脑已不可用，请选择工作电脑并设为默认。' : readError ? '' : '正在读取工作电脑…'
+    const warnings = []
+    if (readError) warnings.push(readError)
+    if (inventory && inspected && !current && preferred) warnings.push('正在查看的电脑已不可用，请重新选择。')
+    if (current?.connectionState === 'offline') warnings.push('这台电脑已离线，恢复连接后才能使用。')
+    if (temporary) warnings.push('浏览器无法保存偏好，本次选择仅在当前页面有效。')
+    computerStatus.textContent = warnings.join('')
+    computerStatus.hidden = !warnings.length
+  }
+  const setComputers = (value?: ComputerEnvironments, error?: string) => {
+    if (lifetime.signal.aborted) return
+    inventory = instance && isComputerInventory(value) ? value : undefined
+    readError = error || (value && !inventory ? '无法读取工作电脑，请刷新重试。' : undefined)
+    renderComputers()
   }
   setComputers()
-  const blocked = document.createElement('p')
-  blocked.className = 'notice settings-device-status'; blocked.hidden = true
-  blocked.setAttribute('role', 'status'); blocked.setAttribute('aria-live', 'polite')
-  let disposed = false
-  let section: SettingsSection = 'environment'
-  const panelFor = (value: SettingsSection) => panels.find(panel => panel.dataset.settingsPanel === value)
-  const headingFor = (value: SettingsSection) => panelFor(value)?.querySelector<HTMLElement>('.settings-panel-heading')
-  const selectSection = (value: SettingsSection, restoring = false) => {
-    if (disposed || !panelFor(value)) return
-    if (section === 'models' && value !== 'models') options.resetModelsView?.()
+
+  // On narrow screens the menu and the selected page share a single column.
+  function focusNavigation(target?: HTMLElement) {
+    if (menu.offsetWidth) menu.focus()
+    else target?.focus()
+  }
+  const menuOpen = () => menu.getAttribute('aria-expanded') === 'true'
+  function closeMenu() {
+    if (!menuOpen()) return
+    menu.setAttribute('aria-expanded', 'false')
+    menu.focus()
+  }
+  menu.addEventListener('click', () => {
+    if (menuOpen()) closeMenu()
+    else {
+      menu.setAttribute('aria-expanded', 'true')
+      buttons.find(button => button.dataset.settingsSection === section)?.scrollIntoView({ block: 'nearest' })
+    }
+  }, listener)
+  const selectSection = (value: SettingsSection, browsing = false) => {
+    if (lifetime.signal.aborted || !(value in scope)) return
+    if (!instance && (scope[value] === 'service' || value === 'workstation')) value = 'unavailable'
+    else if (instance && value === 'unavailable') value = 'general'
+    if (section === 'models' && value !== section) options.resetModelsView?.()
+    const leavingComputer = section === 'workstation' && value !== section
     blocked.hidden = true
     section = value
+    const owner = scope[section]
+    if (owner) lastPage.set(owner, section)
+    if (!browsing) closeMenu()
+    context.textContent = owner === 'service' ? options.devices.find(item => item.id === selected)?.name ?? '未连接'
+      : owner === 'client' ? '客户端' : owner === 'workstation' ? '工作电脑' : '全部服务'
+    for (const button of modules) button.setAttribute('aria-expanded', String(button.dataset.settingsModule === owner))
+    for (const group of groups) group.hidden = group.dataset.settingsGroup !== owner
     for (const button of buttons) {
       if (button.dataset.settingsSection === section) {
         button.setAttribute('aria-current', 'page')
@@ -106,64 +151,95 @@ export function setupSettingsNavigation(root: HTMLElement, options: {
     }
     for (const panel of panels) panel.hidden = panel.dataset.settingsPanel !== section
     content.scrollTop = 0
-    // A fresh page already requested its initial inventory before restoring the dialog.
-    if (section === 'environment' && dialog.open && instance && !restoring) options.refreshComputers()
+    if (leavingComputer) {
+      inspected = undefined
+      options.showComputer()
+    }
+    if (leavingComputer || section === 'workstation') renderComputers()
     if (section === 'tools') options.refreshTools?.()
     if (section === 'archive') options.refreshArchive()
   }
-  const showBlocked = () => {
-    if (disposed) return
-    blocked.textContent = '请先保存或放弃尚未保存的修改，等待进行中的操作完成后再切换 Agent 服务。'
-    blocked.hidden = false
-    const container = headingFor(section) ?? panelFor(section) ?? content
-    container.append(blocked)
-  }
-  for (const button of buttons) button.addEventListener('click', () => {
-    selectSection(button.dataset.settingsSection as SettingsSection)
-  }, { signal: lifetime.signal })
-  for (const button of shortcuts) {
-    button.disabled = button.dataset.openSettings === 'units' && !instance
+  for (const button of modules) {
+    const module = button.dataset.settingsModule!
+    button.disabled = module === 'workstation' && !instance
     button.addEventListener('click', () => {
-      selectSection(button.dataset.openSettings as SettingsSection)
-      buttons.find(item => item.dataset.settingsSection === section)?.focus()
-    }, { signal: lifetime.signal })
+      if (scope[section] === module) return
+      const first = module === 'client' ? 'connections' : module === 'service' ? 'general' : 'workstation'
+      selectSection(lastPage.get(module) ?? first, true)
+    }, listener)
   }
+  for (const button of buttons) {
+    const page = button.dataset.settingsSection as SettingsSection
+    if (scope[page] === 'service') button.hidden = page === 'unavailable' ? !!instance : !instance
+    button.addEventListener('click', () => selectSection(page), listener)
+  }
+  required('manage-connections').addEventListener('click', () => {
+    selectSection('connections')
+    focusNavigation(buttons.find(button => button.dataset.settingsSection === section))
+  }, listener)
+  required('refresh-computer').addEventListener('click', () => options.refreshComputers(), listener)
+  const selectedComputer = () => inventory?.environments.find(item => item.environmentId === computer.value && item.state === 'approved')
   computer.addEventListener('change', () => {
-    if (!instance || !isComputerInventory(inventory)) return
-    const next = inventory.environments.find(item => item.environmentId === computer.value && item.state === 'approved')
-    if (next) temporary = !writeDefaultComputer(instance, next.environmentId)
-    setComputers(inventory)
-  }, { signal: lifetime.signal })
+    const target = selectedComputer()
+    if (!target) { renderComputers(); return }
+    inspected = target.environmentId
+    selectSection('workstation')
+  }, listener)
+  makeDefault.addEventListener('click', () => {
+    if (!instance || section !== 'workstation' || makeDefault.hidden) return
+    const target = selectedComputer()
+    if (!target) return
+    temporary = !writeDefaultComputer(instance, target.environmentId)
+    renderComputers()
+    focusNavigation(modules.find(button => button.dataset.settingsModule === 'workstation'))
+  }, listener)
+
+  const showBlocked = () => {
+    if (lifetime.signal.aborted) return
+    closeMenu()
+    blocked.textContent = section === 'connections'
+      ? '请先保存或放弃连接修改，等待进行中的操作完成后再切换 Agent 服务。'
+      : '请先保存或放弃修改，等待进行中的操作完成后再切换 Agent 服务。'
+    blocked.hidden = false; content.scrollTop = 0
+  }
   dialog.addEventListener('close', () => {
     if (!dialog.open && section === 'models') options.resetModelsView?.()
-  }, { signal: lifetime.signal })
-  dialog.addEventListener('input', () => { blocked.hidden = true }, { signal: lifetime.signal })
+  }, listener)
+  dialog.addEventListener('input', () => { blocked.hidden = true }, listener)
   dialog.addEventListener('click', event => {
     if ((event.target as HTMLElement | null)?.closest?.('.settings-panel button')) blocked.hidden = true
-  }, { signal: lifetime.signal })
+  }, listener)
   device.addEventListener('change', () => {
     const next = device.value
     device.value = selected
-    if (disposed || !options.devices.some(item => item.id === next) || next === selected) return
-    blocked.hidden = true
-    if (!options.selectDevice(next)) showBlocked()
-  }, { signal: lifetime.signal })
-  const open = (value: SettingsSection = 'environment', restoring = false) => {
-    if (disposed || !options.isActive()) return
+    if (!options.devices.some(item => item.id === next) || next === selected) return
+    // Capture the new module only for an accepted workspace rebuild. Guards may reveal a different form.
+    switching = true
+    try { if (!options.selectDevice(next)) showBlocked() }
+    finally { switching = false }
+  }, listener)
+  const open = (value: SettingsSection = start, restoring = false) => {
+    if (lifetime.signal.aborted || !options.isActive()) return
     if (!dialog.open) {
+      lastPage.clear()
+      menu.setAttribute('aria-expanded', 'false')
       if (value === 'models') options.resetModelsView?.()
       dialog.showModal()
+      if (instance && !restoring) options.refreshComputers()
     }
-    selectSection(value, restoring)
+    selectSection(value)
   }
   return {
     selectSection, open, showBlocked, setComputers,
-    snapshot(): SettingsViewState { return { section, open: dialog.open, focusDevice: document.activeElement === device } },
-    restore() {
-      if (disposed || !options.initialState?.open || !options.isActive()) return
-      open(options.initialState.section, true)
-      if (options.initialState.focusDevice && section === 'environment' && !device.disabled) device.focus()
+    snapshot(): SettingsViewState {
+      const target = switching && scope[section] !== 'service' ? 'general' : section
+      return { section: target, open: dialog.open, focusDevice: document.activeElement === device }
     },
-    dispose() { disposed = true; lifetime.abort() },
+    restore() {
+      if (lifetime.signal.aborted || !options.initialState?.open || !options.isActive()) return
+      open(options.initialState.section, true)
+      if (options.initialState.focusDevice && !device.disabled) focusNavigation(device)
+    },
+    dispose() { lifetime.abort() },
   }
 }

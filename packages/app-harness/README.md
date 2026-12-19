@@ -1,6 +1,6 @@
 # Anybox Harness application package
 
-[Runtime settings](../../docs/modules/web/web-frontend.md#anybox-harness-设置) show the current client, the selected Agent service and its [default work computer](../../docs/modules/computers/environments.md#默认工作电脑). The browser remembers the computer for each service and preselects it only when creating a project. [Local Computer worker management](../../docs/computer-worker-management.md) remains available without a selected service.
+In the [Settings sidebar](../../docs/modules/web/web-frontend.md#anybox-harness-设置), click a section heading to expand its settings. Use the selectors under **Agent service** and **Work computer** to choose a service and inspect a computer it has approved. Choose **Set as default** to save the [default computer for new projects](../../docs/modules/computers/environments.md#默认工作电脑) for the current service in this browser. The client’s [local Computer worker controls](../../docs/computer-worker-management.md) remain available without a selected service.
 
 Version 0.1.9 adds stdio to the [multi-connection MCP environment](../../docs/modules/tools/mcp-environment.md), alongside Streamable HTTP. Each Run pins the tool target and grant generation. The execution server manages the owned stdio process tree and waits for its exit. Execution storage requires the layout-2 restore checkpoint and the host capability `storage.sqlite` 1.1.0. [Execution environments](../../docs/modules/tools/execution-environments.md)
 

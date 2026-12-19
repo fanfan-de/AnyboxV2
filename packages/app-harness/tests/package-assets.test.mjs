@@ -14,12 +14,18 @@ test('the independent Harness package keeps application identity and resolves ev
   assert.match(html, /agent-product-template/)
   assert.doesNotMatch(html, /id="agent--harness-select"/)
   assert.match(html, /id="agent--open-settings"/)
-  const landing = html.match(/<section [^>]*data-settings-panel="environment"[^>]*>([\s\S]*?)<\/section>/)?.[1]
-  assert.match(landing, /客户端[\s\S]*?连接[\s\S]*?Agent 服务[\s\S]*?调用工具[\s\S]*?默认工作电脑/)
-  assert.deepEqual([...landing.matchAll(/<select id="([^"]+)"/g)].map(match => match[1]), ['agent--settings-device', 'agent--settings-computer'])
-  const categories = [...html.matchAll(/data-settings-section="([^"]+)" aria-controls="([^"]+)"/g)]
-  assert.equal(categories[0][1], 'environment')
-  assert.equal(categories.length, 9)
+  const sidebar = html.match(/<nav [^>]*id="agent--environment-settings"[^>]*>([\s\S]*?)<\/nav>/)?.[1]
+  assert.match(sidebar, /客户端[\s\S]*?这台电脑[\s\S]*?Agent 服务[\s\S]*?工作电脑[\s\S]*?已归档会话/)
+  for (const owner of ['client', 'service', 'workstation']) {
+    assert.ok(sidebar.includes(`data-settings-module="${owner}" aria-expanded="false" aria-controls="agent--${owner}-pages"`))
+    assert.ok(sidebar.includes(`id="agent--${owner}-pages" class="settings-pages" data-settings-group="${owner}"`))
+  }
+  assert.deepEqual([...sidebar.matchAll(/data-settings-module="([^"]+)"/g)].map(match => match[1]), ['client', 'service', 'workstation'])
+  assert.deepEqual([...sidebar.matchAll(/<select id="([^"]+)"/g)].map(match => match[1]), ['agent--settings-device', 'agent--settings-computer'])
+  assert.match(html, /id="agent--set-default-computer" hidden>设为默认/)
+  assert.doesNotMatch(html, /environment-path|settings-topbar/)
+  const categories = [...sidebar.matchAll(/data-settings-section="([^"]+)" aria-controls="([^"]+)"/g)]
+  assert.deepEqual(categories.map(match => match[1]), ['connections', 'computer', 'unavailable', 'general', 'models', 'tools', 'prompts', 'units', 'workstation', 'archive'])
   for (const [, category, panel] of categories) {
     assert.ok(html.includes('id="' + panel + '"'))
     assert.ok(html.includes('data-settings-panel="' + category + '"'))

@@ -44,15 +44,36 @@ export function renderEnvironmentDevice(environment: ComputerEnvironment, attach
   if (support?.state === 'reported') title.append(element('small', `Worker 已报告 ${support.manifest.tools.length} 项工具`))
   summary.append(icon, title, state, chevron())
 
-  const body = element('div', undefined, 'environment-device-body')
+  const body = renderComputerDetails(environment, attachment, 'inventory')
+  if (!local && environment.state !== 'revoked') {
+    const button = element('button', '撤销附着', 'secondary-button')
+    button.type = 'button'
+    button.addEventListener('click', revoke)
+    body.append(button)
+  }
+  details.append(summary, body)
+  return details
+}
+
+/** The selected computer shows its own state without the inventory's header or management actions. */
+export function renderComputerDetails(environment: ComputerEnvironment, attachment: UnitAttachment | undefined, mode: 'selected' | 'inventory') {
+  const selected = mode === 'selected'
+  const body = element('div', undefined, selected ? 'environment-device-body computer-detail' : 'environment-device-body')
   const fields = element('dl', undefined, 'environment-device-fields')
+  if (selected) {
+    const state = element('dd', environmentStateLabel(environment), 'execution-environment-status')
+    state.dataset.state = environment.connectionState
+    const system = [computerPlatformLabel(environment.platform), environment.architecture].filter(Boolean).join(' · ')
+    fields.append(element('dt', '连接状态'), state, element('dt', '系统'), element('dd', system || '未知'))
+  }
   fields.append(element('dt', '接入状态'), element('dd', attachmentStates[environment.state]))
   const requested = environment.state === 'pending'
   const scope = requested ? attachment?.requestedScope : attachment?.scope
   if (scope?.kind === 'computer') {
     fields.append(element('dt', requested ? '申请的目录' : '目录范围'), element('dd', scope.projects === 'all' ? '不限' : scope.projects.join('、') || '无'),
       element('dt', requested ? '申请的工具' : '工具范围'), element('dd', scope.tools === 'all' ? '不限' : scope.tools.join('、') || '无'))
-  }
+  } else if (selected) fields.append(element('dt', '授权范围'), element('dd', '暂时无法读取，请刷新后重试。'))
+  const support = environment.toolSupport
   if (support?.state === 'reported' && support.manifest.tools.length) {
     const tools = element('ul', undefined, 'environment-reported-tools')
     const allowed = scope?.kind === 'computer' && scope.tools !== 'all' ? new Set(scope.tools) : undefined
@@ -70,15 +91,11 @@ export function renderEnvironmentDevice(environment: ComputerEnvironment, attach
   const identity: [string, string][] = [['环境 ID', environment.environmentId]]
   if (environment.unitId) identity.push(['设备 ID', environment.unitId])
   if (attachment) identity.push(['授权代次', String(attachment.epoch)])
-  body.append(fields, element('p', '命令以这台电脑的系统账户运行。目录范围仅用于工具授权，系统账户的文件访问权限仍然适用。', 'settings-hint'), identifiers(identity))
-  if (!local && environment.state !== 'revoked') {
-    const button = element('button', '撤销附着', 'secondary-button')
-    button.type = 'button'
-    button.addEventListener('click', revoke)
-    body.append(button)
-  }
-  details.append(summary, body)
-  return details
+  body.append(fields, element('p', '命令以这台电脑的系统账户运行。目录范围仅用于工具授权，系统账户的文件访问权限仍然适用。', 'settings-hint'))
+  if (selected) {
+    for (const [label, value] of identity) fields.append(element('dt', label), element('dd', value))
+  } else body.append(identifiers(identity))
+  return body
 }
 
 const sourceTypes = new Map([

@@ -6,10 +6,10 @@ Computer worker 可以由本机客户端或命令行直接管理，无须安装�
 
 ## 桌面与 Web 客户端
 
-在提供工具的电脑上，打开 Anybox Harness 的“设置 → 本机工具服务”，点击“管理本机 Computer worker”。此入口无需选择 Agent 服务。Personal Agent 的对应入口仍在“设置 → 执行环境 → 客户端电脑”。
+在提供工具的电脑上，打开 Anybox Harness 的“设置 → 客户端 → 本机工具服务”，点击“管理本机 Computer worker”。此入口无需选择 Agent 服务。Personal Agent 的对应入口仍在“设置 → 执行环境 → 客户端电脑”。
 
 1. 读取状态不会启动 worker；未运行时明确点击“启动 Computer worker”。Windows 原生 worker 已支持；是否可启动取决于本包原生 helper、独立 Node 与所选工具 shell 是否可用，见[原生平台支持](native-platform-support.md)。
-2. 在需要使用这台电脑的 Anybox Harness 中，先从“运行环境”选定 Agent 服务，再到“工作电脑与工具”展开“接入另一台电脑”，生成 Computer 附着码。Personal Agent 在“执行环境”中生成附着码。
+2. 在需要使用这台电脑的 Anybox Harness 中，先在设置侧栏选定 Agent 服务，再到“Agent 服务 → 电脑接入与工具来源”展开“接入另一台电脑”，生成 Computer 附着码。Personal Agent 在“执行环境”中生成附着码。
 3. 在提供工具的电脑上打开本机 worker 管理，展开“连接到其他 Agent 服务”（Personal Agent 为“连接到其他执行设备”），填写目标 HTTPS 地址、附着码和目录／工具上限。仅回环地址允许 HTTP。收起表单或提交时会清除输入的附着码。网络结果不明时先刷新状态，不自动再次消费。
 4. “刷新状态”显示 worker 身份、附着及 connected / connecting / offline / instance-mismatch / revoked 状态与最近错误。
 5. “配置权限”可修改目录和工具上限；不限需明确勾选，未勾选且列表为空表示不允许。保存会暂停该附着准入，持久化新上限，取消并等待其当前工具退出，再开放新请求。若退出无法确认，返回 `worker-cleanup-failed`，本次 worker 启动内持续拒绝该附着的新工作；重试清理、查询已有结果和撤销仍可进行，重新开放需要重启 worker。已接受事实和历史保留。这里的目录是项目／工具接纳上限，不是操作系统文件沙箱；远端已批准的 scope 仍约束远端可发起的工作，扩大本地上限不会自动扩大远端授权。
@@ -60,7 +60,7 @@ node packages/distribution/dist/entrypoints/anybox-main.js computer-worker stop 
 
 ## 选择本机系统工具
 
-普通启动会自动加载[适用的系统工具](modules/computers/worker-executor.md#发行版按系统选择工具)，无需额外指定系统或工具文件。在 Anybox Harness 的“工作电脑与工具”中查看设备报告及默认 Shell。到“Agent 工具”中为目标电脑勾选所需授权，保存后再勾选该电脑的工具偏好并保存。创建使用该电脑工作区的新会话即可调用。例如，只授权和选用 `macos.battery` 就能询问 Mac 剩余电量。只调整 Agent 使用范围时保留当前 worker；需要完全替换执行实现时再装载本机模块。
+普通启动会自动加载[适用的系统工具](modules/computers/worker-executor.md#发行版按系统选择工具)，无需额外指定系统或工具文件。在 Anybox Harness 的“Agent 服务 → 电脑接入与工具来源”中查看设备报告及默认 Shell。到“Agent 工具”中为目标电脑勾选所需授权，保存后再勾选该电脑的工具偏好并保存。创建使用该电脑工作区的新会话即可调用。例如，只授权和选用 `macos.battery` 就能询问 Mac 剩余电量。只调整 Agent 使用范围时保留当前 worker；需要完全替换执行实现时再装载本机模块。
 
 ## 装载本机工具模块
 
