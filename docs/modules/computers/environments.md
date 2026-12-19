@@ -38,13 +38,13 @@ Computer 表示工具、进程与文件资源所在的执行环境。一个 harn
 
 ### 工具支持清单
 
-每项环境的 `toolSupport` 为 `{ state: 'unknown' }`，或 `{ state: 'reported', workerId, bootId, manifest }`。`reported` 表示对应 worker boot 已报告支持这些工具契约；旧 worker 缺少清单、尚未收到本机 `info` 或远端轮询时为 `unknown`。清单不从宿主的完整工具目录或附着中的旧 `tools: 'all'` 推断。
+每台 Computer 由本机 worker 决定工具数量、名称、参数和执行逻辑。启动时可[装载自己的完整工具模块](../../computer-worker-management.md#装载本机工具模块)，也可使用[发行版按系统选择的工具](worker-executor.md#发行版按系统选择工具)。工具报告在命令名称旁标明 worker 声明的 Bash 或 PowerShell 7。两款应用按项目绑定的附着查询目录。同一 Agent 在不同电脑上可以看到完全不同的工具，同名工具也可以有不同参数。
 
-worker 从自身实际执行装配生成清单，定义与校验位于 [tool-support.ts](../../../packages/app-harness/src/core/computer/tool-support.ts)。清单含 `schemaVersion: 1`、`revision`、`tools` 和 `constraints`；每个条目包含稳定 `toolId`、契约 `version`、`definitionHash` 和 `executor`（`bash`、`processes`、`files` 或 `apply-patch`）。`definitionHash` 是受信 `ToolDefinition` 经 `JSON.stringify` 后的 SHA-256；`revision` 按工具 ID 排序后，对版本、条目和约束计算 SHA-256，不随报告顺序变化。当前报告覆盖 19 个可选工具契约，不包含已退役的计划/待办工具。
+[清单 v2](../../../packages/computer-protocol/src/manifest.ts) 含 `schemaVersion`、`revision` 和 `tools`。每项提供 `toolId`、`version`、`definition` 及其 SHA-256 摘要 `definitionHash`，还可声明本机依赖的工具 ID 和默认 `shell`（`bash` 或 `pwsh`）。目录按工具 ID 排序后计算修订摘要，最多 256 项、256 KiB。应用只接收数据，校验结构、名称、依赖和摘要，执行代码留在 worker。空目录明确表示零个工具。无效目录整份拒绝。
 
-`constraints` 明确 `terminal: 'pipes'`、`independentBackgroundJobs: false`、`filesystemSandbox: false`、`textEncoding: 'utf-8'`，以及 JPEG/PNG/WebP 的 `imageMediaTypes`。宿主只接纳与受信内置契约、定义摘要、执行器及约束精确匹配的清单；无效、未知版本或身份错配的报告投影为未知，不把远端清单作为任意 schema、命令或可执行插件加载。
+环境列表的 `toolSupport` 为 `{ state: 'unknown' }` 或 `{ state: 'reported', workerId, bootId, manifest }`。报告与连接状态、运行依赖、附着上限、[Agent 授权和偏好](../tools/execution-environments.md)各自独立。新会话按目标筛选并固定定义。Run 再核对目标和定义，模型只接收获准且满足依赖的声明。Shell 提示使用相应声明的实际调用名和结构化字段，远端描述仅作为工具定义发送。多工作区的前缀和目录分别固定。
 
-工具支持报告、连接状态、授权和运行依赖分别表达：`reported` 不承诺当前在线、Shell/依赖就绪、目录可用或已授权，也不替代模型的图片/工具能力条件。本轮仅公布环境支持事实，不据此过滤模型声明、修改 Session 快照或改变实际执行流程；新操作仍由原准入路径复核权限及资源。
+升级时先更新执行端，再更新 worker。旧 v1 清单只给出摘要和执行器，由旧内置契约核对并补全定义。无清单的旧协议和按需启动前的本机发行版沿用内置目录。已报告的 v2 空目录不会被补成默认工具。
 
 创建项目继续使用 `POST /projects {path, computerAttachmentId?}`。省略附着始终指向本机；显式附着的路径只在目标环境上解析，离线、越界或目录无效都拒绝登记，不向本机或其他远端重试。项目按规范路径与附着共同去重，名称、项目 ID 和历史绑定保持稳定。既有项目、已接受 Run 和恢复记录不会因默认环境改变而迁移或改绑。
 
@@ -66,7 +66,7 @@ worker 从自身实际执行装配生成清单，定义与校验位于 [tool-sup
 
 不改变现有声明、摘要、附着 epoch、worker owner、实例代次与 scope 退出证明。观察断开不表示工具停止；已接受操作只向原 worker 查回，未知副作用不自动重放，也不因离线切换到另一环境。应用正常关闭仍取消并等待所属 Run，独立 idle worker 继续运行。
 
-工具清单的列表投影只使用本代内存观察，不读取耐久附着中的初始能力提示；沿用现有能力 JSON，没有新增数据库、环境组件或 Context，读取列表不发起 worker 探测。远端报告必须与最新公开连接身份吻合，过时轮询不能恢复上一 boot 的清单。旧 worker 缺字段仍可按原协议执行，只是支持清单保持未知，不冒充空工具集或当前宿主的完整支持。
+环境列表投影只显示当前观察到的报告。远端目标的工具查询优先使用当前认证连接，离线时可从附着能力记录读取最近一次已确认的清单，不能据此判断在线。过时轮询不能覆盖新 boot。查询工具和建立本机会话时可以只读探测已在运行的本机 worker，不会为发现目录启动新进程。
 
 旧非空 `ANYBOX_COMPUTER_UNIT` / `ANYBOX_COMPUTER_ATTACHMENT` 会在启动配置校验时报错并给出移除指引。程序化调用仍传旧 `computerUnit` 或 Projects 的 `defaultComputerAttachmentId` 也明确拒绝，避免 JavaScript 调用方静默落到本机默认。部署时删除旧配置，再为新项目明确选择远端环境；历史项目与 Run 已持久保存的绑定保持原样。删除旧默认配置不会把原远端项目重建成本机项目。
 
@@ -76,6 +76,8 @@ Browser、外部服务连接与 Database 是未来候选，按共享资源身份
 
 ## 验证入口
 
+- [异构 Computer 端到端测试](../../../tests/native-computer-targets.test.mjs)验证两台独立远端 worker 的同名异参、Shell 提示、授权和实际分派。
+- [原生工具库测试](../../../tests/native-tool-library.test.mjs)覆盖本机定义变更、历史保持及空目录。
 - `tests/computer-environments.test.mjs`：只读投影、工具清单报告与未知状态、敏感数据过滤。
 - `tests/computer-worker-router.test.mjs`：本机与两个真实远端 worker、默认本机、既有远端绑定及重装配，列表不启动本机 worker。
 - `tests/remote-harness-server.test.mjs`：正式路由、认证、客户端网关白名单。

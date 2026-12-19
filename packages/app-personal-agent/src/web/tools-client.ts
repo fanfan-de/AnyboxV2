@@ -105,13 +105,14 @@ export function setupToolsSettings(source: Api, messageFor: (error: unknown) => 
   const client = createToolsSettingsClient(source, messageFor), lifetime = new AbortController()
   container.innerHTML = `<header class="settings-panel-heading"><h3 id="personal-agent--tools-title">Agent 工具</h3></header>
     <div data-environment-access></div>
-    <h4>Computer 工具偏好</h4><p>选择希望提供给模型的工具。新会话和连续对话的下一次运行将读取此偏好。</p>
+    <details data-computer-defaults><summary>Computer 默认工具偏好</summary>
+    <p>仅用于未单独设置偏好的电脑。实际可用工具取决于这台电脑提供的工具和 Agent 授权。</p>
     <div class="tools-filters"><label>搜索工具<input type="search" data-tools-search placeholder="名称或功能"></label>
     <label>分类<select data-tools-category><option value="">全部分类</option><option value="command">命令</option><option value="files">文件</option><option value="search">搜索</option><option value="image">图片</option></select></label>
     <label>来源<select data-tools-source><option value="">全部来源</option></select></label></div>
-    <p data-tools-summary role="status"></p><div class="tools-list" aria-label="可选工具"></div>
+    <p data-tools-summary role="status"></p><div class="tools-list" aria-label="可选默认工具"></div>
     <div class="settings-actions"><button type="button" data-tools-save disabled>保存工具</button><button type="button" class="secondary-button" data-tools-reload disabled>重新加载</button></div>
-    <p data-tools-notice role="status" aria-live="polite" hidden></p>`
+    <p data-tools-notice role="status" aria-live="polite" hidden></p></details>`
   const required = <T extends HTMLElement>(selector: string): T => container.querySelector<T>(selector)!
   const environmentRequests = createPageRequests(source)
   const access = mountEnvironmentAccess(required('[data-environment-access]'), {
@@ -123,6 +124,8 @@ export function setupToolsSettings(source: Api, messageFor: (error: unknown) => 
   const sourceName = (id: string) => ({ codex: 'Codex', 'claude-code': 'Claude Code', 'deepseek-harness': 'DeepSeek Harness' }[id] ?? id)
   function render(): void {
     const state = client.snapshot(), previousSource = filter.value
+    if (state.saved) access.setComputerDefaults(state.agentId, state.saved.toolIds)
+    if (state.failed || state.notice && (state.dirty || state.saving)) required<HTMLDetailsElement>('[data-computer-defaults]').open = true
     const option = (value: string, text: string) => { const element = document.createElement('option'); element.value = value; element.textContent = text; return element }
     filter.replaceChildren(option('', '全部来源'), ...[...new Set(state.catalog.map(tool => tool.source?.harnessId).filter((id): id is string => Boolean(id)))].map(id => option(id, sourceName(id))))
     filter.value = previousSource
@@ -158,8 +161,8 @@ export function setupToolsSettings(source: Api, messageFor: (error: unknown) => 
     refresh: access.refresh,
     selectAgent(id: string, name?: string) {
       const localId = splitScopedId(id)?.id ?? id
-      client.selectAgent(localId)
       access.selectAgent(localId, name)
+      client.selectAgent(localId)
     },
     canLeave: () => client.canLeave() && access.canLeave(),
     async dispose() { lifetime.abort(); unsubscribe(); access.dispose(); await Promise.all([environmentRequests.dispose(), client.dispose()]) },

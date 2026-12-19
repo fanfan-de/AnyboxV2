@@ -1,3 +1,4 @@
+import { originalToolDescriptor, selectTargetTools, pruneDependencies } from '@anybox/execution-environments/catalog'
 import { nativeSearchTool } from '@anybox/models'
 import { checkedAgentToolPreferences, planToolAccess } from '../tool-environments/access.js'
 import type { FunctionBindings } from '@anybox/execution-environments/bindings'
@@ -873,23 +874,30 @@ export async function openSqliteSessionRecords(
         const preference = environmentSelection(tx, agentId, environmentIds ?? ['computer'])
         const selected = selection === undefined ? undefined : projects.selectWorkspacesIn(tx, projectId, selection.workspaceIds, selection.projectWorkspaceRevision)
         const workspaceBindings = selected?.map(({ id, revision, name, path }) => ({ id, revision, name, path }))
-        const template = environments?.snapshot(preference.environmentIds.filter(id => id !== 'model-search'), { ...preference.toolIdsByEnvironment, computer: computerToolIds }, preference.toolIdsByTarget, tx)
-        const toolEnvironments = template && selected && selected.length > 1
-          ? bindComputerWorkspaces(template, selected, id => attachments.getIn(tx, id)) : template
-        if (selected && selected.length > 1) {
+        const computer = projects.getIn(tx, projectId)?.computerAttachmentId
+        const placements = computer ? new Map([['computer', computer]]) : undefined
+        const template = environments?.snapshot(preference.environmentIds.filter(id => id !== 'model-search'),
+          { ...preference.toolIdsByEnvironment, computer: computerToolIds }, preference.toolIdsByTarget, tx, placements)
+        let toolEnvironments = template
+        if (template && selected && selected.length > 1) {
+          const targets = environments!.targets('computer', tx)
+          toolEnvironments = bindComputerWorkspaces(template, selected, id => attachments.getIn(tx, id), id => {
+            const target = targets.find(entry => entry.selectionId === id)
+            if (!target) throw environmentError('environment-target-unavailable', 409)
+            return selectTargetTools('computer', target, preference.toolIdsByTarget, computerToolIds)
+          })
           const grants = manager?.readIn(tx, agentId).grants ?? []
-          const declared = toolEnvironments?.environments.find(environment => environment.environmentId === 'computer')?.tools ?? []
+          const declared = toolEnvironments.environments.find(environment => environment.environmentId === 'computer')?.tools ?? []
           for (const workspace of selected) {
-            const allowed = declared.filter(tool => {
-              const raw = getToolById(tool.toolId)
-              if (tool.workspaceBindingId !== workspace.id || !tool.targetId || !raw) return false
-              const key = functionKey(computerToolEnvironmentDescriptor, tool.targetId, raw)
+            const target = targets.find(entry => entry.selectionId === workspace.computerAttachmentId)!
+            const allowed = new Set(declared.filter(tool => {
+              if (tool.workspaceBindingId !== workspace.id || tool.targetId !== target.targetId) return false
+              const key = functionKey(computerToolEnvironmentDescriptor, target.targetId, originalToolDescriptor(tool))
               return grants.some(({ tool }) => tool.environmentId === key.environmentId && tool.targetId === key.targetId &&
                 tool.toolId === key.toolId && tool.version === key.version)
-            })
-            if (!allowed.some(tool => (getToolById(tool.toolId)?.dependencies ?? []).every(id => allowed.some(entry => entry.toolId === id)))) {
-              throw environmentError('workspace-tools-unavailable', 409)
-            }
+            }).map(tool => tool.toolId))
+            pruneDependencies(allowed, id => target.dependencies?.get(id) ?? [])
+            if (!allowed.size) throw environmentError('workspace-tools-unavailable', 409)
           }
         }
         const toolSelection: ToolSelectionSnapshot = toolEnvironments
@@ -1237,7 +1245,7 @@ export async function openSqliteSessionRecords(
           const initialization = JSON.parse(required(initializationRow, 'payload_json')) as NativeInitialization
           validateToolBatch([operation.tool], initialization.tools, originalComputerNames(initialization))
           const bound = computerOperationBinding(initialization, operation.tool.name, run.units)
-          if (bound && needsComputer({ name: bound.tool.definition.name })) {
+          if (bound && needsComputer({ name: bound.tool.definition.name }, bound.tool)) {
             const session = tx.get('SELECT project_id FROM harness_sessions WHERE id = ?', [run.sessionId])!
             const request = { ...operation.tool, name: bound.tool.definition.name }
             computers.acceptIn(tx, { ...bound, operationId: operation.id, runId, sessionId: run.sessionId,

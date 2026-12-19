@@ -17,7 +17,7 @@ import type { ImageRef } from '../core/image/port.js'
 import { imageLimits } from '../core/image/limits.js'
 import type { Run } from '../core/run/domain.js'
 import type { Session, SessionDefaults, AgentToolsSelection, AgentToolsInput } from '../core/session/domain.js'
-import { computerToolTarget } from '@anybox/computer-tools/environment'
+import { computerToolTarget } from '@anybox/computer-protocol'
 import { getToolById } from '../core/tool/catalog.js'
 import type { listTools } from '../core/tool/catalog.js'
 import type { RunInput, RunQuery } from '../core/run/domain.js'
@@ -39,7 +39,7 @@ import type { PromptBinding, PromptCreateInput, PromptDocument, PromptEditInput,
   PromptSnapshot, PromptVersion } from '../core/prompt/domain.js'
 import type { AttachCodeInput, AttachRequest, UnitAttachment, UnitKind, UnitScope } from '../core/unit/port.js'
 import { isUnitError, validateUnitKind, validateUnitScope } from '../core/unit/domain.js'
-import { isTransportError, parseUnitCapabilitiesHeader, unitCapabilitiesHeader, validateUnitRegistration } from '../core/unit/transport-domain.js'
+import { isTransportError, parseUnitCapabilitiesHeader, transportLimits, unitCapabilitiesHeader, validateUnitRegistration } from '../core/unit/transport-domain.js'
 import type { UnitRegistration, UnitReply, UnitRequest } from '../core/unit/transport-domain.js'
 import type { JsonValue } from '@anybox/models'
 import type { ComputerEnvironments } from '../core/computer/environments.js'
@@ -506,7 +506,7 @@ export function createHarnessServerHttpHandler(initialCommands: HarnessServerApi
       if (context.principal === 'unit' || unitRoute) {
         if (context.principal !== 'unit' || !unitRoute) throw failure(404, 'not-found')
         if (method === 'POST' && path === '/api/v1/units/unit/attach') {
-          const body = await requestObject(request, ['code', 'unitKind', 'unitId', 'contractVersion', 'capabilities', 'ceiling'])
+          const body = await requestObject(request, ['code', 'unitKind', 'unitId', 'contractVersion', 'capabilities', 'ceiling'], transportLimits.maxAttachBodyBytes)
           let unitKind: UnitKind, ceiling: UnitScope
           try { unitKind = validateUnitKind(body.unitKind); ceiling = validateUnitScope(body.ceiling) } catch { throw failure(400, 'invalid-input') }
           if (typeof body.code !== 'string' || typeof body.unitId !== 'string' || typeof body.contractVersion !== 'string') throw failure(400, 'invalid-input')
@@ -518,12 +518,15 @@ export function createHarnessServerHttpHandler(initialCommands: HarnessServerApi
         const attachment = await commands.authenticateUnit(request.headers.authorization)
         const instanceId = commands.instanceId()
         if (instanceId !== null && request.headers['x-anybox-instance-id'] !== instanceId) throw failure(409, 'instance-mismatch')
-        if (method === 'GET' && path === '/api/v1/units/unit/poll') {
+        if ((method === 'GET' || method === 'POST') && path === '/api/v1/units/unit/poll') {
           const params = Object.fromEntries(url.searchParams)
+          const report = method === 'POST' ? await requestObject(request, ['computerTools'], transportLimits.maxPollBodyBytes) : undefined
           let registration: UnitRegistration
           try {
-            if ('capabilities' in params) throw failure(400, 'invalid-input')
-            const capabilities = parseUnitCapabilitiesHeader(request.headers[unitCapabilitiesHeader])
+            if ('capabilities' in params || params.unitId !== attachment.unitId || (report && (attachment.unitKind !== 'computer' ||
+                request.headers[unitCapabilitiesHeader] !== undefined || !report.computerTools || typeof report.computerTools !== 'object' ||
+                !('schemaVersion' in report.computerTools) || report.computerTools.schemaVersion !== 2))) throw failure(400, 'invalid-input')
+            const capabilities = report ?? parseUnitCapabilitiesHeader(request.headers[unitCapabilitiesHeader])
             registration = validateUnitRegistration({ ...params, ...(params.waitMs === undefined ? {} : { waitMs: Number(params.waitMs) }),
               ...(capabilities === undefined ? {} : { capabilities }) })
           } catch { throw failure(400, 'invalid-input') }

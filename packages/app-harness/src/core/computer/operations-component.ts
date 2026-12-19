@@ -12,7 +12,7 @@ import { imageAssetsServiceKey, isImageAssetError } from '../image/port.js'
 import type { ImageAssetsPort } from '../image/port.js'
 import { computerServiceKey } from './port.js'
 import type { ComputersPort } from './port.js'
-import { computerDeclarationDigest, computerWorkspaceScopeId, needsComputer, operationError, unitComputerId, unitComputerProviderId } from './operations-domain.js'
+import { computerDeclarationDigest, computerWorkspaceScopeId, matchesLegacyContract, needsComputer, operationError, unitComputerId, unitComputerProviderId } from './operations-domain.js'
 import type { ComputerDeclaration, ComputerOperation, ComputerOperationState, ComputerWorkspaceScope } from './operations-domain.js'
 import { computerOperationsServiceKey } from './operations-port.js'
 import type { ComputerOperationsPort, ComputerOperationsOptions, ComputerRunScope } from './operations-port.js'
@@ -68,7 +68,7 @@ function processHandle(tx: StorageTransaction, scopeId: string, workerId: JsonVa
 /** Worker process numbers are only meaningful in the original workspace and boot. */
 function translateProcessResult(tx: StorageTransaction, declaration: ComputerDeclaration, binding: WorkspaceBinding,
   worker: WorkerOperation, observation: JsonValue | undefined): JsonValue | undefined {
-  if (declaration.schemaVersion !== 2 || computerToolExecutor(declaration.request.name) !== 'processes' ||
+  if (declaration.schemaVersion !== 2 || computerToolExecutor(declaration.request.name) !== 'processes' || !matchesLegacyContract(declaration.tool) ||
     !observation || typeof observation !== 'object' || !('result' in observation)) return observation
   const result = observation.result
   if (!result || typeof result !== 'object' || !('session_id' in result)) return observation
@@ -219,7 +219,7 @@ export function createComputerOperationsComponent(inputs: RuntimeInputs, options
       const service: ComputerOperationsPort = {
         acceptIn(tx, input) {
           assertOpen()
-          if (!needsComputer(input.request)) throw operationError('computer-operation-conflict')
+          if (!needsComputer(input.request, input.tool)) throw operationError('computer-operation-conflict')
           const epoch = input.runOwnerEpoch ?? 1, workspace = workspaceScope(input)
           const scopeId = workspace ? computerWorkspaceScopeId(workspace) : input.runId
           if (!Number.isSafeInteger(epoch) || epoch < 1) throw operationError('computer-operation-owner')
@@ -232,7 +232,7 @@ export function createComputerOperationsComponent(inputs: RuntimeInputs, options
           const reservation = prior ? undefined : workspaces.reserveIn(tx, { reservationId: reservationId(scopeId), scopeId, projectId: input.projectId,
             ...(workspace ? { projectWorkspaceId: workspace.bindingId, projectWorkspaceRevision: input.workspaceBindingRevision, computerAttachmentId: workspace.attachmentId } : {}) })
           let request = input.request
-          if (workspace && input.tool.toolId === 'codex.write_stdin') {
+          if (workspace && input.tool.toolId === 'codex.write_stdin' && matchesLegacyContract(input.tool)) {
             const handle = request.arguments.session_id
             const process = typeof handle === 'number' && Number.isSafeInteger(handle) && tx.get('SELECT worker_session_id FROM harness_computer_process_handles WHERE scope_id=? AND handle=?', [scopeId, handle])
             if (!process) throw new RunFailure('invalid-tool-request')

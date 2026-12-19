@@ -57,9 +57,8 @@ export function parseToolEnvironmentSnapshot(value: unknown): ToolEnvironmentSna
     if (!record(environment) || !keys(environment, ['environmentId', 'version', 'tools']) || !identity(environment.environmentId) || !identity(environment.version) || ids.has(environment.environmentId) || !Array.isArray(environment.tools)) throw new TypeError('invalid tool environment snapshot')
     ids.add(environment.environmentId)
     for (const tool of environment.tools) {
-      const scoped = record(tool) && tool.workspaceBindingId !== undefined
       if (++count > 256 || !record(tool) || !keys(tool, toolKeys) || !identity(tool.toolId) || !identity(tool.version) || !definition(tool.definition) || names.has(tool.definition.name) ||
-        (Object.hasOwn(tool, 'targetId') && !(scoped ? targetIdentity(tool.targetId) : identity(tool.targetId)))) throw new TypeError('invalid tool environment tools')
+        (Object.hasOwn(tool, 'targetId') && !targetIdentity(tool.targetId))) throw new TypeError('invalid tool environment tools')
       const aliased = tool.workspaceBindingId !== undefined || tool.originalName !== undefined
       if (aliased && (!identity(tool.workspaceBindingId) || !targetIdentity(tool.targetId) || !identity(tool.originalName) ||
         !/^[A-Za-z_][A-Za-z0-9_]{0,63}$/.test(tool.definition.name))) throw new TypeError('invalid scoped tool alias')

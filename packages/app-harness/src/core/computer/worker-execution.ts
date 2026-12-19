@@ -1,3 +1,4 @@
+import type { createNativeComputerTools } from '@anybox/tool-api/computer'
 import type { JsonValue } from '@anybox/models'
 import type { OwnedCall } from '../contracts.js'
 import type { ToolObservation, ValidatedToolRequest } from '../run/domain.js'
@@ -10,7 +11,7 @@ import type { WorkspaceBinding } from '../workspace/port.js'
 import { computerToolExecutor } from './tool-support.js'
 
 export interface WorkerExecution {
-  execute(request: ValidatedToolRequest, binding: WorkspaceBinding): OwnedCall<ToolObservation>
+  execute(request: ValidatedToolRequest, binding: WorkspaceBinding, operationId: string): OwnedCall<ToolObservation>
   hasProcesses(): boolean
   close(): OwnedCall<JsonValue>
 }
@@ -21,12 +22,21 @@ function map<T>(call: OwnedCall<T>, convert: (value: T) => ToolObservation): Own
 /** The independent worker owns this scope and its tool dependency generation. */
 export function createWorkerExecution(input: {
   readonly runId: string; readonly sessionId: string; readonly projectId: string; readonly imageInput: boolean
-  readonly signal: AbortSignal; readonly bash: BashPort; readonly patch: ApplyPatchPort
+  readonly signal: AbortSignal
+  readonly native?: ReturnType<typeof createNativeComputerTools>
+} & ({ readonly native: ReturnType<typeof createNativeComputerTools> } | {
+  readonly bash: BashPort; readonly patch: ApplyPatchPort
   readonly processes: ProcessToolsPort; readonly files: FileToolsPort
-}): WorkerExecution {
+})): WorkerExecution {
   let processes: ProcessScope | undefined
   return {
-    execute(request, binding) {
+    execute(request, binding, operationId) {
+      if (input.native?.has(request.name)) {
+        const call = input.native.execute(request.name, { operationId, runId: input.runId, sessionId: input.sessionId,
+          workspacePath: binding.path, signal: input.signal, arguments: request.arguments })
+        return map(call, value => ({ name: request.name, ...value }))
+      }
+      if (!('processes' in input)) throw new TypeError('unknown Computer tool')
       const target = { workspacePath: binding.path }
       const scope = () => processes ??= input.processes.openScope({ ...target, scopeId: input.runId })
       const executor = computerToolExecutor(request.name)

@@ -1,3 +1,4 @@
+import { originalToolDescriptor } from '@anybox/execution-environments/catalog'
 import { nativeSearchTool } from '@anybox/models'
 import { checkedAgentToolPreferences, planToolAccess } from '../tool-environments/access.js'
 import type { FunctionBindings } from '@anybox/execution-environments/bindings'
@@ -782,18 +783,21 @@ function sessionTitle(reader: StorageReader, sessionId: string, historyMode: Ses
   return deriveSessionTitle('', storedImages(nativeInput).length, storedFiles(nativeInput).length)
 }
 
-function snapshotAgentTools(reader: StorageReader, agentId: string, environments?: ToolEnvironmentCatalog,
+function snapshotAgentTools(reader: StorageReader, agentId: string, projectId: string, environments?: ToolEnvironmentCatalog,
   environmentIds?: readonly string[], toolIdsByEnvironment?: EnvironmentSelection['toolIdsByEnvironment'],
   toolIdsByTarget?: EnvironmentSelection['toolIdsByTarget']): Pick<Session, 'toolSelection' | 'toolEnvironments'> {
   if (environmentIds !== undefined && !environments) throw new TypeError('tool environment registry is unavailable')
   const computerToolIds = readAgentTools(reader, agentId).toolIds
-  const toolEnvironments = environments?.snapshot(environmentIds ?? ['computer'], { ...toolIdsByEnvironment, computer: computerToolIds }, toolIdsByTarget, reader)
+  const project = reader.get('SELECT computer_attachment_id FROM harness_projects WHERE id = ?', [projectId])
+  if (!project) throw new Error(`unknown project ${projectId}`)
+  const toolEnvironments = environments?.snapshot(environmentIds ?? ['computer'], { ...toolIdsByEnvironment, computer: computerToolIds },
+    toolIdsByTarget, reader, new Map([['computer', required(project, 'computer_attachment_id')]]))
   if (!toolEnvironments) return { toolSelection: createToolSelection(computerToolIds) }
   return { toolEnvironments, toolSelection: Object.freeze({ schemaVersion: 1,
     tools: Object.freeze(toolEnvironments.environments.flatMap(environment => environment.tools)) }) }
 }
 
-function decodeSessionRow(row: StorageRow, reader: StorageReader, environments?: ToolEnvironmentCatalog): Session {
+function decodeSessionRow(row: StorageRow, reader: StorageReader, environments?: ToolEnvironmentCatalog, projectId = required(row, 'project_id')): Session {
   const id = required(row, 'id'), historyMode = required(row, 'history_mode') as Session['historyMode']
   const agentId = required(row, 'agent_id'), continuous = Number(row.continuous) === 1
   const environmentJson = optional(row, 'tool_environments_json')
@@ -801,8 +805,9 @@ function decodeSessionRow(row: StorageRow, reader: StorageReader, environments?:
   const pinned = environmentSelection(reader, id, toolEnvironments?.environments.map(e => e.environmentId) ?? ['computer'], true)
   const current = continuous ? environmentSelection(reader, agentId, []) : undefined
   const selection = current ? { ...pinned, toolIdsByEnvironment: current.toolIdsByEnvironment,
-    toolIdsByTarget: Object.fromEntries(Object.entries(current.toolIdsByTarget ?? {}).filter(([key]) => Object.hasOwn(pinned.toolIdsByTarget ?? {}, key))) } : pinned
-  const tools = continuous ? snapshotAgentTools(reader, agentId, environments, selection.environmentIds.filter(id => id !== 'model-search'),
+    toolIdsByTarget: Object.fromEntries(Object.entries(current.toolIdsByTarget ?? {}).filter(([key]) =>
+      key.startsWith('["computer",') || Object.hasOwn(pinned.toolIdsByTarget ?? {}, key))) } : pinned
+  const tools = continuous ? snapshotAgentTools(reader, agentId, projectId, environments, selection.environmentIds.filter(id => id !== 'model-search'),
     selection.toolIdsByEnvironment, selection.toolIdsByTarget)
     : { toolSelection: row.tool_selection_json === null ? legacyToolSelection : Object.freeze(JSON.parse(required(row, 'tool_selection_json')) as ToolSelectionSnapshot),
         ...(toolEnvironments ? { toolEnvironments } : {}) }
@@ -996,7 +1001,7 @@ export async function openSqliteSessionRecords(
     }
   })
 
-  const sessionFromRow = (row: StorageRow, reader: StorageReader) => decodeSessionRow(row, reader, environments)
+  const sessionFromRow = (row: StorageRow, reader: StorageReader, projectId?: string) => decodeSessionRow(row, reader, environments, projectId)
   const records: SessionRecords = {
     getAgentEnvironmentSelection: (id, fallback) => db.read(reader => environmentSelection(reader, id, fallback)),
     setAgentEnvironmentSelection: (id, input, fallback) => db.transaction(tx => {
@@ -1063,9 +1068,9 @@ export async function openSqliteSessionRecords(
           throw new Error(`unknown project ${projectId}`)
         }
         const prior = tx.get('SELECT * FROM harness_sessions WHERE agent_id = ? AND continuous = 1', [agentId])
-        if (prior) return Object.freeze({ ...sessionFromRow(prior, tx), projectId })
+        if (prior) return Object.freeze({ ...sessionFromRow(prior, tx, projectId), projectId })
         const preference = environmentSelection(tx, agentId, environmentIds ?? ['computer'])
-        const { toolSelection, toolEnvironments } = snapshotAgentTools(tx, agentId, environments, preference.environmentIds.filter(id => id !== 'model-search'), preference.toolIdsByEnvironment, preference.toolIdsByTarget)
+        const { toolSelection, toolEnvironments } = snapshotAgentTools(tx, agentId, projectId, environments, preference.environmentIds.filter(id => id !== 'model-search'), preference.toolIdsByEnvironment, preference.toolIdsByTarget)
         const session = createSession(id, projectId, agentId, now, null, toolSelection, toolEnvironments)
         tx.execute(`INSERT INTO harness_sessions (id, project_id, agent_id, created_at, model_id, history_mode, tool_selection_json, tool_environments_json, continuous)
           VALUES (?, ?, ?, ?, NULL, 'native-local-v1', ?, ?, 1)`,
@@ -1089,10 +1094,10 @@ export async function openSqliteSessionRecords(
         'SELECT * FROM harness_sessions WHERE archived_at IS NOT NULL ORDER BY archived_at DESC, id',
       ).map(row => sessionFromRow(row, reader))))
     },
-    getSession(id) {
+    getSession(id, projectId) {
       return db.read(reader => {
         const row = reader.get('SELECT * FROM harness_sessions WHERE id = ?', [id])
-        return row ? sessionFromRow(row, reader) : undefined
+        return row ? sessionFromRow(row, reader, projectId) : undefined
       })
     },
     listSessions(projectId) {
@@ -1183,7 +1188,7 @@ export async function openSqliteSessionRecords(
       const result = await db.transaction(tx => {
         const prior = accepted(tx, input)
         if (prior) return { run: prior, created: false }
-        const session = sessionFromRow(tx.get('SELECT * FROM harness_sessions WHERE id = ?', [input.sessionId])!, tx)
+        const session = sessionFromRow(tx.get('SELECT * FROM harness_sessions WHERE id = ?', [input.sessionId])!, tx, input.projectId)
         if (!session.continuous || session.historyMode !== 'native-local-v1') throw treeError('legacy-session-readonly')
         if (session.archivedAt !== null) throw treeError('session-archived')
         const { projectId } = input
@@ -1362,8 +1367,8 @@ export async function openSqliteSessionRecords(
           const tool = selection.tools.find(tool => tool.definition.name === operation.tool!.name)
           if (!tool) throw treeError('invalid-history')
           const session = tx.get('SELECT project_id FROM harness_sessions WHERE id = ?', [run.sessionId])!
-          if (needsComputer(operation.tool) && (initialization.schemaVersion !== 3 || environmentForTool(initialization.toolEnvironments, operation.tool.name)?.environmentId === 'computer')) computers.acceptIn(tx, { operationId: operation.id, runId, sessionId: run.sessionId,
-            projectId: run.projectId ?? required(session, 'project_id'), request: operation.tool, tool, runOwnerEpoch: resume?.runOwnerEpoch ?? 1,
+          if (needsComputer(operation.tool, tool) && (initialization.schemaVersion !== 3 || environmentForTool(initialization.toolEnvironments, operation.tool.name)?.environmentId === 'computer')) computers.acceptIn(tx, { operationId: operation.id, runId, sessionId: run.sessionId,
+            projectId: run.projectId ?? required(session, 'project_id'), request: operation.tool, tool: originalToolDescriptor(tool), runOwnerEpoch: resume?.runOwnerEpoch ?? 1,
             ...(run.units ? { unit: run.units.computer } : {}) })
         }
         tx.execute('INSERT INTO harness_run_operations (run_id, id, kind, intent_json, tool_json, status) VALUES (?, ?, ?, ?, ?, ?)',

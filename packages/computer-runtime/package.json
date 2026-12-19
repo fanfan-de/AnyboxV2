@@ -1,0 +1,29 @@
+{
+  "name": "@anybox/computer-runtime",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22.13.0"
+  },
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist",
+    "README.md"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json && node ../../scripts/build-computer-provider.mjs",
+    "typecheck": "tsc -p tsconfig.json --noEmit"
+  },
+  "dependencies": {
+    "@anybox/computer-protocol": "0.1.0",
+    "@anybox/computer-shared": "0.1.0",
+    "@anybox/computer-tools": "0.1.0",
+    "@anybox/tool-api": "0.1.0"
+  }
+}

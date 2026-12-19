@@ -83,7 +83,8 @@ test('late polls cannot republish a superseded boot report and legacy polls clea
   await f.transport.poll(id, { ...registration, bootId: 'boot-2', capabilities: second })
   assert.deepEqual(f.transport.connection(id).capabilities, second)
   oldAbort.abort(); await oldPoll
-  assert.equal(f.transport.connection(id).capabilities, undefined, 'a late old identity cannot publish its superseded report')
+  assert.equal(f.transport.connection(id).bootId, 'boot-2')
+  assert.deepEqual(f.transport.connection(id).capabilities, second, 'a late old identity cannot supersede the current report')
 
   await f.transport.poll(id, { ...registration, bootId: 'boot-2', capabilities: second })
   const sameBootAbort = new AbortController()
@@ -200,4 +201,28 @@ test('a pre-aborted remote query never enters the transport mailbox', async t =>
   controller.abort()
   await assert.rejects(f.root.get(computerWorkerServiceKey).query({ attachmentId, query: { kind: 'stat', path: '/project' } }, controller.signal), { code: 'worker-observer-closed' })
   assert.deepEqual(await f.transport.poll(attachmentId, registration), [])
+})
+
+test('transport joins admitted native directory writes without polling after shutdown', async () => {
+  const { createNativeComputerToolManifest } = await import('../packages/app-harness/dist/core/computer/tool-support.js')
+  const root = new Context()
+  const { promise: gate, resolve } = Promise.withResolvers()
+  let writes = 0
+  root.provide(unitAttachmentsServiceKey, { observeComputerTools() { writes++; return gate } })
+  await root.installComponent(createUnitTransportComponent({ newId: () => 'id', now: () => 'now' }))
+  const transport = root.get(unitTransportServiceKey)
+  const native = { ...registration, capabilities: { computerTools: createNativeComputerToolManifest([]) } }
+  const accepted = transport.poll('attachment', native)
+  assert.equal(writes, 1)
+  let closed = false
+  const closing = root.fiber.dispose().then(() => { closed = true })
+  try {
+    await new Promise(done => setImmediate(done))
+    assert.equal(closed, false)
+    await assert.rejects(transport.poll('attachment', native), { code: 'unit-transport-closed' })
+    assert.equal(writes, 1)
+  } finally { resolve() }
+  assert.deepEqual(await accepted, [])
+  await closing
+  assert.equal(transport.connection('attachment'), undefined)
 })

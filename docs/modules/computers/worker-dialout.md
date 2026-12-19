@@ -10,17 +10,17 @@
 
 | 方法 | 行为 |
 | --- | --- |
-| `attach({ harnessUrl, code, ceiling }, signal?)` | 校验地址与设备拥有者的上限，向 `<harnessUrl>/api/v1/apps/agent/units/unit/attach` 提交附着码、`unitId`（workerId）、契约版本 `computer-worker-1`、能力（平台、架构、workerId）与上限；成功后把记录和一次性凭证交给附着账本保存并立即开始轮询。harness server 返回的错误码原样抛出（如 `unit-code-invalid`、`unit-scope-exceeded`），不可达返回 `worker-attach-unreachable`。附着码只能消费一次，所以只重试能证明请求没有离开本机的连接失败（`ECONNREFUSED`、`ENOTFOUND`、`EAI_AGAIN`、`EHOSTUNREACH`、`ENETUNREACH`、`ENETDOWN`、`UND_ERR_CONNECT_TIMEOUT`，纯函数 `isConnectFailure`），最多 3 次、间隔 1 秒与 2 秒；连接重置、超时等发送后才出现的失败直接报告，不冒险重复消费 |
+| `attach({ harnessUrl, code, ceiling }, signal?)` | 校验地址与设备拥有者的上限，向 `<harnessUrl>/api/v1/apps/agent/units/unit/attach` 提交附着码、`unitId`（workerId）、契约版本 `computer-worker-1`、能力（平台、架构、workerId、工具目录）与上限；成功后把记录和一次性凭证交给附着账本保存并立即开始轮询。harness server 返回的错误码原样抛出（如 `unit-code-invalid`、`unit-scope-exceeded`），不可达返回 `worker-attach-unreachable`。附着码只能消费一次，所以只重试能证明请求没有离开本机的连接失败（`ECONNREFUSED`、`ENOTFOUND`、`EAI_AGAIN`、`EHOSTUNREACH`、`ENETUNREACH`、`ENETDOWN`、`UND_ERR_CONNECT_TIMEOUT`，纯函数 `isConnectFailure`），最多 3 次、间隔 1 秒与 2 秒；连接重置、超时等发送后才出现的失败直接报告，不冒险重复消费 |
 | `list()` | 附着记录加派生的连接状态：`connecting`、`connected`、`offline`、`instance-mismatch`、`revoked` 及最近一次错误码 |
 | `revoke(attachmentId)` | 本地撤销：先读取凭证，经附着账本置为 revoked（循环随之停止、执行器排空该附着的 Run、凭证删除），再尽力用原凭证通知 harness server 撤销；通知失败不影响本地结果 |
 
 ## 轮询循环
 
-每条循环以 `Unit <attachmentId>:<credential>` 和附着时固定的 `x-anybox-instance-id` 发 `GET …/poll`，查询串声明 workerId、bootId、平台、架构与等待时间。可选通用 `capabilities` JSON 通过 `x-anybox-unit-capabilities` 请求头携带，上限 8 KiB，避免为新能力增加旧 host 不识别的查询参数。当前 worker 将执行器 `info.toolManifest` 放在 `capabilities.computerTools`，每次轮询都重新携带本 boot 的报告，供 harness server 的只读环境投影使用；旧 worker 缺字段时报告未知。附着可以在现有能力 JSON 保存初始 `computerTools` 提示，但环境列表只认可最新轮询观察；附着时保存的平台信息或旧 `tools: 'all'` 不替代这一清单。
+每条循环持有附着凭证和实例身份。worker 在本次启动时取得 `info.toolManifest`，以 [Computer 轮询协议](../units/unit-transport.md)发送完整目录。描述和参数可以包含 Unicode，无须经过 HTTP 请求头或 URL。重启后重新读取本次启动的目录，显式空列表会替换以前的工具。部署时先升级接收轮询的执行端，旧 worker 可继续使用 GET。
 
 领取到的每个请求独立执行并各自 `POST …/replies` 回传，长 `get` 不阻塞后续 `submit`。请求种类只有 `info`、`claim`、`submit`、`get`、`query`；授权字段 `attachmentId` 一律由投递该请求的附着决定，载荷里的值被覆盖；`shutdown` 等其他种类回复 `worker-request-unsupported`。`get` 带 `known: { state, receipt }` 时在本地每 50 毫秒复查，直到状态或 receipt 变化、进入终态或超过 `getWaitMs` 才回复，减少跨网络往返。
 
-工具清单只报告实现的稳定工具 ID、版本、定义摘要、执行器及公共约束，不代表 `scope/ceiling` 授权或 Shell/依赖就绪；不影响领取执行、原模型声明或 Session 历史。报告随现有轮询发送，没有独立清单连接、计时器或持久表。
+工具清单用于发现可选工具。Worker 仍按当前附着权限和本机实现核验每个新调用。报告不扩大任何授权，也不改变旧会话。
 
 轮询收到 401 或 `unit-attachment-state` 时视为 harness server 已撤销：循环停止，经附着账本转为本地 revoked 并删除凭证，不再通知远端。收到 `instance-mismatch` 时保留记录、30 秒后重试并把状态标为 `instance-mismatch`。其他失败按 1 秒起、最长 15 秒的退避重连，状态为 `offline`。
 

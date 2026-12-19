@@ -10,7 +10,7 @@
 
 平台适配不注册 Nya 服务、不新增组件或 Context，也不是宿主或其他应用的共享业务层。四个工具组件继续在调用方唯一 Nya 根管理真实资源；进程 scope 使用不透明身份和必填 workspacePath。生产 Computer 适配把它绑定到所属 Run，保留独立 worker、耐久操作、附着协议、迁移域与业务数据位置。来源工具名和参数在纯 adapter 中转换，资源实现本身不解释 Agent 协议。
 
-Windows 原生 worker 使用本机 Node、Windows 文件系统与 Credential Manager；不调用 WSL。`codex_exec_command` 默认 PowerShell 7，明确命名为 Bash 的契约使用 Git Bash/PortableGit。Unix 默认 Bash。命令语法、路径和依赖按执行 Computer 的平台解释，不自动翻译；新初始化为通用命令工具附加对应平台提示，已固定的历史初始化保持原样。
+Windows 原生 worker 使用本机 Node、Windows 文件系统与 Credential Manager；不调用 WSL。`codex_exec_command` 默认 PowerShell 7，[默认目录](modules/computers/worker-executor.md#发行版按系统选择工具)不提供固定 Bash 入口。显式选择 Bash 时需 Git Bash/PortableGit。Unix 默认 Bash。命令语法、路径和依赖按执行 Computer 的平台解释，不自动翻译；新初始化为通用命令工具附加对应平台提示，已固定的历史初始化保持原样。
 
 Windows 10+/Server 2016+ 的工具进程经原生 helper 在创建时用 `PROC_THREAD_ATTRIBUTE_JOB_LIST` 原子加入独占 Job Object，再恢复运行。Job 使用 `KILL_ON_JOB_CLOSE`，取消或 scope 关闭终止所属树；helper 死亡虽由内核关闭 Job 并清树，缺少回执仍报告未知清理，不能伪造成功。Unix 继续使用进程组，Linux helper 使用 subreaper。初始命令退出、完整树退出及输出排空分别观察，`done` 等待实际资源退出。
 

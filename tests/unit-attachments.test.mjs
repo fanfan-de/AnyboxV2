@@ -172,3 +172,39 @@ test('the acceptance transaction fixes local unit references and rejects stale o
   const legacy = await records.registerRun('legacy', second, 'now', [], modelSnapshot(), nativeRegistration(second))
   assert.equal(legacy.run.units, undefined, 'fixtures without unit references still register')
 })
+
+test('a superseded poll cannot restore an older native directory across server restarts or mutate the attachment grant', async t => {
+  const { createUnitTransportComponent, unitTransportServiceKey } = await import('../packages/app-harness/dist/core/unit/transport-component.js')
+  const { createNativeComputerToolManifest } = await import('../packages/app-harness/dist/core/computer/tool-support.js')
+  const { currentComputerManifest } = await import('../packages/app-harness/dist/core/computer/environments.js')
+  const owner = await fixture(t)
+  let f = await owner.open()
+  await f.root.installComponent(createUnitTransportComponent(owner.inputs))
+  const transport = f.root.get(unitTransportServiceKey)
+  const scope = { kind: 'computer', projects: ['/work'], tools: ['mac.build'] }
+  const { code } = await f.units.createAttachCode({ unitKind: 'computer', scope })
+  const initial = createNativeComputerToolManifest([{ toolId: 'mac.build', version: '1',
+    definition: { name: 'build', parameters: { type: 'object' } } }])
+  const request = { code, unitKind: 'computer', unitId: 'test-mac', contractVersion: 'computer-worker-1', ceiling: scope,
+    capabilities: { platform: 'darwin', architecture: 'arm64', privateExtension: { value: 12 }, computerTools: initial } }
+  await assert.rejects(f.units.attach({ ...request, capabilities: { computerTools: { ...initial, revision: 'invalid' } } }), { code: 'unit-invalid' })
+  const { attachment } = await f.units.attach(request)
+  const id = attachment.attachmentId, empty = createNativeComputerToolManifest([])
+  const reg = { unitId: request.unitId, bootId: 'boot-1', platform: 'darwin', architecture: 'arm64', waitMs: 0, capabilities: { computerTools: initial } }
+  const old = transport.poll(id, reg)
+  const next = transport.poll(id, { ...reg, bootId: 'boot-2', capabilities: { computerTools: empty } })
+  await Promise.all([old, next])
+  assert.equal(transport.connection(id).bootId, 'boot-2')
+  assert.deepEqual(currentComputerManifest(f.units.listIn().find(item => item.attachmentId === id)), empty)
+  await assert.rejects(f.units.observeComputerTools(id, 'foreign', initial), { code: 'unit-attachment-mismatch' })
+  await assert.rejects(transport.poll(id, { ...reg, capabilities: { computerTools: { ...initial, revision: 'bad' } } }), { code: 'unit-transport-invalid' })
+  await f.close()
+  f = await owner.open()
+  const restored = await f.units.get(id)
+  assert.deepEqual(restored, { ...attachment, capabilities: { ...request.capabilities, computerTools: empty } })
+  assert.deepEqual(currentComputerManifest(restored), empty)
+  assert.deepEqual(f.units.listIn().find(item => item.attachmentId === id), restored)
+  await f.units.revoke(id)
+  await assert.rejects(f.units.observeComputerTools(id, request.unitId, initial), { code: 'unit-attachment-mismatch' })
+  assert.equal(currentComputerManifest(await f.units.get(id)), null)
+})

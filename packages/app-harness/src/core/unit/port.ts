@@ -28,6 +28,10 @@ export interface LocalUnit { readonly attachment: UnitAttachment; readonly bindi
 /** Attachment ledger of one harness server. Secrets are returned once and stored only as digests. */
 export interface UnitAttachmentsPort {
   list(): Promise<readonly UnitAttachment[]>
+  /** A transactional read, or the last committed directory outside a storage transaction. */
+  listIn(reader?: StorageReader): readonly UnitAttachment[]
+  /** Update this approved remote's directory without changing its authority or attachment identity. */
+  observeComputerTools(attachmentId: string, unitId: string, manifest: JsonValue): Promise<void>
   get(attachmentId: string): Promise<UnitAttachment | undefined>
   listEvents(attachmentId: string): Promise<readonly UnitAttachmentEvent[]>
   /** Records a pending attachment and returns its one-time code. */

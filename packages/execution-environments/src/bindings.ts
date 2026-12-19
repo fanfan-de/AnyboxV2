@@ -118,15 +118,19 @@ export function validateDeclaredNames(access: RunEnvironmentAccess, tools: reado
 
 /** Static providers pin a trusted resource identity. The app supplies targets for context-bound providers. */
 export function createFunctionBindings(catalog: readonly ToolEnvironmentDescriptor[], generation: string,
-  targets: ToolEnvironmentCatalog['targets'] = () => [], contextualEnvironmentIds: readonly string[] = []) {
+  targets: ToolEnvironmentCatalog['targets'] = () => [], contextualEnvironmentIds: readonly string[] = [],
+  discoveredIds: readonly string[] = []) {
+  const discovered = new Set(discoveredIds)
   const contextual = new Set(contextualEnvironmentIds)
   const staticTarget = (environment: ToolEnvironmentDescriptor) =>
     JSON.stringify([environment.environmentId, environment.version, environment.resourceId ?? generation])
   const targetedTool = (environment: ToolEnvironmentDescriptor, tool: ToolEnvironmentSnapshotTool, current: readonly TargetedToolEnvironmentTarget[]) => {
-    const { targetId, ...descriptor } = tool
-    if (!targetId || !current.some(target => target.targetId === targetId &&
-      target.tools.some(candidate => isDeepStrictEqual(candidate, descriptor)))) throw environmentError('environment-target-unavailable', 409)
-    return functionKey(environment, targetId, descriptor)
+    const { targetId } = tool, descriptor = originalToolDescriptor(tool)
+    const target = current.find(target => target.targetId === targetId)
+    if (!target || !target.tools.some(candidate => isDeepStrictEqual(candidate, descriptor))) {
+      throw environmentError('environment-target-unavailable', 409)
+    }
+    return { tool: functionKey(environment, target.targetId, descriptor), dependencies: target.dependencies?.get(tool.toolId) }
   }
   return {
     recoverable(environmentId: string): boolean {
@@ -134,6 +138,14 @@ export function createFunctionBindings(catalog: readonly ToolEnvironmentDescript
     },
     available(contextualTargets?: ReadonlyMap<string, readonly FunctionBindingTarget[]>, reader?: StorageReader): readonly EnvironmentTool[] {
       return catalog.flatMap(environment => {
+        if (discovered.has(environment.environmentId)) {
+          const permitted = contextualTargets?.get(environment.environmentId)
+          return targets(environment.environmentId, reader).flatMap(target => {
+            const bound = permitted?.find(item => item.targetId === target.targetId)
+            return permitted && !bound ? [] : target.tools.filter(tool => !bound?.allowedToolIds || bound.allowedToolIds.includes(tool.toolId))
+              .map(tool => functionKey(environment, target.targetId, tool))
+          })
+        }
         const inventory: readonly FunctionBindingTarget[] = contextual.has(environment.environmentId)
           ? contextualTargets?.get(environment.environmentId) ?? []
           : [{ targetId: staticTarget(environment) }]
@@ -145,44 +157,53 @@ export function createFunctionBindings(catalog: readonly ToolEnvironmentDescript
       })
     },
     routes(snapshot: readonly ToolEnvironmentSelection[], names: readonly string[], contextualTargets?: ReadonlyMap<string, string>, reader?: StorageReader) {
-      const byName = new Map<string, EnvironmentTool>()
+      const byName = new Map<string, { tool: EnvironmentTool; dependencies?: readonly string[] }>()
       for (const selection of snapshot) {
         const selected = selection.tools.filter(tool => names.includes(tool.definition.name))
         if (!selected.length) continue
         const environment = catalog.find(entry => entry.environmentId === selection.environmentId && entry.version === selection.version)
         if (!environment) throw environmentError('environment-target-unavailable', 409)
-        const current = selected.some(tool => tool.targetId !== undefined && tool.workspaceBindingId === undefined) ? targets(selection.environmentId, reader) : []
+        const current = selected.some(tool => tool.targetId !== undefined) ? targets(selection.environmentId, reader) : []
         for (const tool of selected) {
           if (tool.workspaceBindingId !== undefined) {
             const bound = contextualTargets?.get(targetKey(selection.environmentId, tool.workspaceBindingId))
             const original = originalToolDescriptor(tool)
-            if (!contextual.has(selection.environmentId) || !bound || bound !== tool.targetId ||
-              !environment.tools.some(candidate => isDeepStrictEqual(candidate, original))) throw environmentError('environment-target-unavailable', 409)
-            byName.set(tool.definition.name, functionKey(environment, bound, original))
+            if (!contextual.has(selection.environmentId) || !bound || bound !== tool.targetId) throw environmentError('environment-target-unavailable', 409)
+            if (discovered.has(selection.environmentId)) byName.set(tool.definition.name, targetedTool(environment, tool, current))
+            else {
+              if (!environment.tools.some(candidate => isDeepStrictEqual(candidate, original))) throw environmentError('environment-target-unavailable', 409)
+              byName.set(tool.definition.name, { tool: functionKey(environment, bound, original) })
+            }
           } else if (tool.targetId !== undefined) {
+            if (contextual.has(selection.environmentId) && contextualTargets?.get(selection.environmentId) !== tool.targetId) {
+              throw environmentError('environment-target-unavailable', 409)
+            }
             byName.set(tool.definition.name, targetedTool(environment, tool, current))
           } else {
             const targetId = contextual.has(environment.environmentId) ? contextualTargets?.get(environment.environmentId) : staticTarget(environment)
             if (!targetId) throw environmentError('environment-target-unavailable', 409)
-            byName.set(tool.definition.name, functionKey(environment, targetId, tool))
+            byName.set(tool.definition.name, { tool: functionKey(environment, targetId, tool) })
           }
         }
       }
       return names.map(name => {
-        const tool = byName.get(name)
-        if (!tool) throw environmentError('environment-function-unavailable', 409)
-        return { name, tool }
+        const route = byName.get(name)
+        if (!route) throw environmentError('environment-function-unavailable', 409)
+        return { name, ...route }
       })
     },
     assertCurrentTargetedAccess(snapshot: readonly ToolEnvironmentSelection[], access: RunEnvironmentAccess, reader?: StorageReader): void {
       const grants = new Map(access.functions.map(route => [route.name, route.grant.tool] as const))
       for (const selection of snapshot) {
-        const selected = selection.tools.filter(tool => tool.targetId !== undefined && tool.workspaceBindingId === undefined && grants.has(tool.definition.name))
+        const selected = selection.tools.filter(tool => tool.targetId !== undefined && (tool.workspaceBindingId === undefined || discovered.has(selection.environmentId)) && grants.has(tool.definition.name))
         if (!selected.length) continue
         const environment = catalog.find(entry => entry.environmentId === selection.environmentId && entry.version === selection.version)
         const current = targets(selection.environmentId, reader)
+        if (!environment) throw environmentError('environment-authorization-changed', 409)
         for (const tool of selected) {
-          if (!environment || environmentToolKey(grants.get(tool.definition.name)!) !== environmentToolKey(targetedTool(environment, tool, current))) {
+          const route = targetedTool(environment, tool, current)
+          if (environmentToolKey(grants.get(tool.definition.name)!) !== environmentToolKey(route.tool) ||
+            route.dependencies?.some(id => !selected.some(item => item.targetId === tool.targetId && item.toolId === id))) {
             throw environmentError('environment-authorization-changed', 409)
           }
         }

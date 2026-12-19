@@ -9,6 +9,8 @@ import { Context } from '@nya/core'
 import { createModelsComponent, createModelsStoreComponent, createModelsVaultComponent, unknownCapabilities,
   createResponsesProtocol, createChatCompletionsProtocol, createAnthropicMessagesProtocol, createGeminiInteractionsProtocol } from '@anybox/models'
 import { createLocalSqliteComponent } from '../packages/storage-sqlite/dist/sqlite.js'
+import { openComputerWorker } from '../packages/app-harness/dist/core/computer/worker-server.js'
+import { createLocalComputerWorkerComponent } from '../packages/app-harness/dist/core/computer/worker-client.js'
 import { createImageAssetsComponent } from '../packages/app-harness/dist/core/image/component.js'
 import { getToolById } from '../packages/app-harness/dist/core/tool/catalog.js'
 import { createTestHarnessServerCore } from './helpers/harness-server-core.mjs'
@@ -55,6 +57,7 @@ async function open(directory, protocolId, state, imageInput = true) {
   }
   await root.installComponent(createLocalSqliteComponent(join(directory, 'state.sqlite')))
   await root.installComponent(createImageAssetsComponent({ directory: join(directory, 'images') }))
+  if (state.workerDirectory) await root.installComponent(createLocalComputerWorkerComponent({ directory: state.workerDirectory, autoStart: false }))
   const harness = await createTestHarnessServerCore(root, { agents: [{ id: 'assistant', modelId: 'default', instructions: 'Use tools.' }] }, { legacyTools: false })
   const project = await harness.openProject(directory)
   return { root, harness, project, close: () => harness.close() }
@@ -409,4 +412,96 @@ for (const protocol of Object.keys(factories)) test(`${protocol}: unselected too
     assert.equal(existsSync(join(directory, 'forbidden.txt')), false)
     assert.equal((await f.harness.getRunEvents(finished.id)).filter(event => event.kind === 'tool-started').length, 0)
   } finally { await f.close(); rmSync(directory, { recursive: true, force: true }) }
+})
+
+test('a Computer defines its native command, exact grants, environment facts and historical schema independently', async () => {
+  const directory = realpathSync(mkdtempSync(join(tmpdir(), 'anybox-native-catalog-')))
+  const workerDirectory = join(directory, 'worker')
+  const protocol = 'chat-completions'
+  const state = { workerDirectory, secrets: new Map(), requests: [], responses: [] }
+  const seen = []
+  const tool = label => ({ toolId: 'machine.explain', version: '1', shell: 'pwsh',
+    definition: { name: 'explain', description: label, parameters: { type: 'object', properties: { task: { type: 'string' } }, required: ['task'], additionalProperties: false } },
+    execute(input) {
+      seen.push([input.workspacePath, input.arguments.task])
+      return { result: Promise.resolve({ result: { message: label } }), done: Promise.resolve(), cancel() {} }
+    } })
+  let worker = await openComputerWorker(workerDirectory, { tools: [tool('native version A')] })
+  let f
+  try {
+    f = await open(directory, protocol, state)
+    const offered = await f.harness.environmentTools('assistant')
+    assert.deepEqual(offered.map(item => item.toolId), ['machine.explain'])
+    assert.deepEqual((await f.root.get('harness.execution-environments').get('assistant')).grants, [])
+    const preference = { environmentIds: ['computer'], expectedVersion: 0, toolIdsByTarget: { '["computer","local:computer"]': ['machine.explain'] } }
+    await f.harness.setAgentEnvironmentSelection('assistant', preference)
+    const session = await f.harness.createSession(f.project.id, 'assistant')
+    assert.deepEqual(session.toolSelection.tools.map(item => item.definition), [tool('native version A').definition])
+    const pinned = session.toolSelection
+    await grantComputerTools(f.root, f.harness, ['local:computer'], ['machine.explain'])
+    state.responses.push(response(protocol, [call('run-native', 'explain', { task: 'inspect' })]), response(protocol, []))
+    const result = await start(f, session)
+    assert.equal(result.status, 'completed', JSON.stringify(result))
+    assert.deepEqual(seen, [[directory, 'inspect']])
+    const system = state.requests[0].messages.filter(message => message.role === 'system').map(message => message.content).join('\n')
+    assert.match(system, /explain defaults to PowerShell 7/)
+    assert.doesNotMatch(system, /native version A|codex_exec_command/)
+    assert.deepEqual(state.requests[0].tools.map(item => item.function.name), ['explain'])
+    assert.deepEqual(nativeToolResults(protocol, state.requests[1]), [{ id: 'run-native', value: { message: 'native version A' } }])
+    await f.close()
+    await worker.close()
+    worker = await openComputerWorker(workerDirectory, { tools: [tool('native version B')] })
+    f = await open(directory, protocol, state)
+    assert.deepEqual((await f.harness.getSession(session.id)).toolSelection, pinned)
+    await assert.rejects(start(f, session, result.resultNodeId, 'continue'), { code: 'history-incompatible' })
+    const changed = await f.harness.createSession(f.project.id, 'assistant')
+    state.responses.push(response(protocol, []))
+    assert.equal((await start(f, changed)).status, 'completed')
+    assert.deepEqual(state.requests.at(-1).tools ?? [], [], 'same version with changed definition cannot inherit permission')
+    assert.equal(seen.length, 1)
+    await f.close()
+    await worker.close()
+    worker = await openComputerWorker(workerDirectory, { tools: [] })
+    f = await open(directory, protocol, state)
+    assert.deepEqual(await f.harness.environmentTools('assistant'), [])
+    assert.deepEqual((await f.harness.createSession(f.project.id, 'assistant')).toolSelection.tools, [])
+  } finally { await f?.close(); await worker.close(); rmSync(directory, { recursive: true, force: true }) }
+})
+
+test('a platform query can be selected and granted independently of command execution', { timeout: 30_000 }, async () => {
+  const directory = realpathSync(mkdtempSync(join(tmpdir(), 'anybox-os-grants-')))
+  const workerDirectory = join(directory, 'worker')
+  const prefix = { darwin: 'macos', win32: 'windows', linux: 'linux' }[process.platform]
+  const id = prefix + '.system_info', name = prefix + '_system_info', protocol = 'chat-completions'
+  const worker = await openComputerWorker(workerDirectory)
+  const state = { workerDirectory, secrets: new Map(), requests: [], responses: [] }
+  let f
+  try {
+    f = await open(directory, protocol, state)
+    const options = await f.harness.environmentTools('assistant')
+    assert.ok(options.some(tool => tool.toolId === id))
+    assert.equal((await f.root.get('harness.execution-environments').get('assistant')).grants.some(grant => grant.tool.toolId === id), false)
+    await f.harness.setAgentEnvironmentSelection('assistant', { environmentIds: ['computer'], expectedVersion: 0,
+      toolIdsByTarget: { '["computer","local:computer"]': [id] } })
+    const session = await f.harness.createSession(f.project.id, 'assistant')
+    assert.deepEqual(session.toolSelection.tools.map(tool => tool.toolId), [id])
+    state.responses.push(response(protocol, []))
+    const ungranted = await start(f, session)
+    assert.equal(ungranted.status, 'completed')
+    assert.deepEqual(state.requests[0].tools ?? [], [])
+    await grantComputerTools(f.root, f.harness, ['local:computer'], [id])
+    const fresh = await f.harness.createSession(f.project.id, 'assistant')
+    state.responses.push(response(protocol, [call('os-check', name, {})]), response(protocol, []))
+    const completed = await start(f, fresh)
+    assert.equal(completed.status, 'completed', JSON.stringify(completed.error))
+    assert.deepEqual(state.requests[1].tools.map(item => item.function.name), [name])
+    const [observation] = nativeToolResults(protocol, state.requests[2])
+    assert.equal(observation.id, 'os-check')
+    assert.ok(observation.value.architecture)
+    assert.ok(observation.value.version || observation.value.kernelRelease)
+  } finally {
+    await f?.close()
+    await worker.close()
+    rmSync(directory, { recursive: true, force: true })
+  }
 })

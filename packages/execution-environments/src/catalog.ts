@@ -227,7 +227,7 @@ function readTargets(source: NonNullable<ToolEnvironmentCatalogEntry['targets']>
   if (!Array.isArray(targets)) throw new TypeError('invalid tool environment targets')
   const ids = new Set<string>(), selectionIds = new Set<string>()
   for (const target of targets) {
-    const targetId = checkedId(target?.targetId, 256), selectionId = checkedId(target?.selectionId, 256)
+    const targetId = checkedId(target?.targetId, 4096), selectionId = checkedId(target?.selectionId, 256)
     if (target.name !== undefined) checkedId(target.name, 256)
     if (ids.has(targetId) || selectionIds.has(selectionId)) throw new TypeError('duplicate tool environment target')
     ids.add(targetId)
@@ -238,8 +238,27 @@ function readTargets(source: NonNullable<ToolEnvironmentCatalogEntry['targets']>
 }
 
 function availableDescriptor(tool: ToolEnvironmentSnapshotTool, targets: readonly TargetedToolEnvironmentTarget[]): boolean {
-  const { targetId, ...descriptor } = tool
+  const { targetId } = tool, descriptor = originalToolDescriptor(tool)
   return targets.some(target => target.targetId === targetId && target.tools.some(current => isDeepStrictEqual(current, descriptor)))
+}
+
+export function selectTargetTools(environmentId: string, target: TargetedToolEnvironmentTarget,
+  preferences?: Readonly<Record<string, readonly string[]>>, defaults: readonly string[] = []): readonly ToolEnvironmentSnapshotTool[] {
+  const key = targetKey(environmentId, target.selectionId)
+  const selected = new Set(preferences?.[key] ?? defaults)
+  const offered = new Map(target.tools.map(tool => [tool.toolId, tool]))
+  const available = new Set([...selected].filter(id => offered.has(id)))
+  pruneDependencies(available, id => target.dependencies?.get(id) ?? [])
+  return [...available].map(id => ({ ...offered.get(id)!, targetId: target.targetId }))
+}
+
+/** A missing transitive prerequisite disables the dependent tool, even in a cyclic group. */
+export function pruneDependencies(ids: Set<string>, dependencies: (id: string) => readonly string[]): void {
+  let size: number
+  do {
+    size = ids.size
+    for (const id of ids) if (dependencies(id).some(required => !ids.has(required))) ids.delete(id)
+  } while (size !== ids.size)
 }
 
 /** Pure declarations and selection policies; constructing a catalog never opens execution scopes. */
@@ -252,7 +271,7 @@ export function createToolEnvironmentCatalog(entries: readonly ToolEnvironmentCa
     // Current declarations must be executable. Historical declarations remain
     // structural, so retired schemas stay readable without becoming selectable.
     validateToolDescriptors(declaration.tools)
-    if (entry.targets !== undefined && (typeof entry.targets !== 'function' || declaration.tools.length || declaration.resourceId !== undefined || declaration.recovery !== undefined || entry.historyTools !== undefined)) throw new TypeError('invalid targeted tool environment')
+    if (entry.targets !== undefined && (typeof entry.targets !== 'function' || !entry.contextualTarget && (declaration.tools.length || declaration.resourceId !== undefined || declaration.recovery !== undefined || entry.historyTools !== undefined))) throw new TypeError('invalid targeted tool environment')
     const selection = parseToolEnvironmentSnapshot({ schemaVersion: 1, environments: [{ environmentId: declaration.environmentId, version: declaration.version, tools: declaration.tools }] }).environments[0]!
     if (registrations.has(selection.environmentId)) throw new TypeError('duplicate tool environment')
     const historyTools = entry.historyTools === undefined ? Object.freeze([]) : parseToolEnvironmentSnapshot({ schemaVersion: 1,
@@ -270,13 +289,20 @@ export function createToolEnvironmentCatalog(entries: readonly ToolEnvironmentCa
       const targets = registrations.get(environmentId)?.targets
       return targets ? readTargets(targets, reader) : []
     },
-    snapshot(ids, toolIdsByEnvironment, toolIdsByTarget, reader) {
+    snapshot(ids, toolIdsByEnvironment, toolIdsByTarget, reader, placements) {
       if (!Array.isArray(ids) || new Set(ids).size !== ids.length) throw new TypeError('invalid tool environment selection')
       const schemaVersion = ids.some(id => registrations.get(id)?.targets) ? 2 : 1
       return parseToolEnvironmentSnapshot({ schemaVersion, environments: ids.map(environmentId => {
         const registration = registrations.get(environmentId)
         if (!registration) throw new TypeError('unavailable tool environment')
         const { descriptor } = registration
+        if (registration.targets && registration.contextualTarget) {
+          const selected = placements?.get(environmentId)
+          const target = catalog.targets(environmentId, reader).find(entry => entry.selectionId === selected)
+          if (!target) throw new TypeError('unavailable contextual tool target')
+          const tools = selectTargetTools(environmentId, target, toolIdsByTarget, toolIdsByEnvironment?.[environmentId])
+          return { environmentId, version: descriptor.version, tools }
+        }
         if (registration.targets) {
           const tools = catalog.targets(environmentId, reader).flatMap(target => {
             const key = targetKey(environmentId, target.selectionId)
@@ -304,10 +330,17 @@ export function createToolEnvironmentCatalog(entries: readonly ToolEnvironmentCa
         const registration = registrations.get(selection.environmentId)
         if (!registration || registration.descriptor.version !== selection.version) throw new TypeError('tool environment snapshot unavailable')
         const targets = registration.targets && catalog.targets(selection.environmentId, reader)
-        const available = targets ? selection.tools.every(tool => availableDescriptor(tool, targets)) : selection.tools.every(tool =>
-          (tool.targetId === undefined || tool.workspaceBindingId !== undefined && registration.contextualTarget === true) &&
-          [...registration.descriptor.tools, ...registration.historyTools].some(current => isDeepStrictEqual(current, originalToolDescriptor(tool))))
+        const available = selection.tools.every(tool => {
+          if (targets && tool.targetId !== undefined) {
+            return (!tool.workspaceBindingId || registration.contextualTarget) && availableDescriptor(tool, targets)
+          }
+          // Legacy contextual snapshots predate exact target identities.
+          return (!targets || registration.contextualTarget) &&
+            (tool.targetId === undefined || tool.workspaceBindingId !== undefined && registration.contextualTarget) &&
+            [...registration.descriptor.tools, ...registration.historyTools].some(current => isDeepStrictEqual(current, originalToolDescriptor(tool)))
+        })
         if (!available) throw new TypeError('tool environment snapshot unavailable')
+        if (targets && registration.contextualTarget && selection.tools.some(tool => tool.targetId !== undefined)) continue
         if (selection.tools.some(tool => tool.workspaceBindingId !== undefined)) {
           for (const id of new Set(selection.tools.map(tool => tool.workspaceBindingId))) {
             registration.validateSelection?.(selection.tools.filter(tool => tool.workspaceBindingId === id).map(originalToolDescriptor))
@@ -323,7 +356,7 @@ export function createToolEnvironmentCatalog(entries: readonly ToolEnvironmentCa
         if (!provider || typeof provider.openScope !== 'function') throw new TypeError('invalid executable tool environment')
         const registration = registrations.get(provider.environmentId)
         const descriptor = registration?.descriptor
-        if (!descriptor || registration.targets || bound.has(provider.environmentId) || provider.version !== descriptor.version || provider.resourceId !== descriptor.resourceId || provider.recovery !== descriptor.recovery || !isDeepStrictEqual(provider.tools, descriptor.tools)) throw new TypeError('tool environment binding conflict')
+        if (!descriptor || registration.targets && !registration.contextualTarget || bound.has(provider.environmentId) || provider.version !== descriptor.version || provider.resourceId !== descriptor.resourceId || provider.recovery !== descriptor.recovery || !isDeepStrictEqual(provider.tools, descriptor.tools)) throw new TypeError('tool environment binding conflict')
         const open = provider.openScope.bind(provider)
         // Existing observe-existing providers returned their original scope through openScope.
         const restore = provider.restoreScope?.bind(provider) ?? (descriptor.recovery === 'observe-existing' ? open : undefined)
@@ -360,7 +393,7 @@ export function createToolEnvironmentCatalog(entries: readonly ToolEnvironmentCa
             const selection = snapshot.environments.find(environment => environment.environmentId === environmentId)
             const registration = registrations.get(environmentId)
             if (!selection || !registration || registration.descriptor.version !== selection.version) throw failure('unavailable')
-            const tools = registration.targets || selection.tools.some(tool => tool.workspaceBindingId !== undefined) ? selection.tools.filter(tool => tool.targetId === targetId) : selection.tools
+            const tools = selection.tools.some(tool => tool.targetId !== undefined) ? selection.tools.filter(tool => tool.targetId === targetId) : selection.tools
             if (!tools.length) throw failure('unavailable')
             // An exit observer needs the original identity. Current tool discovery may have changed.
             if (!restoring) catalog.validate({ ...snapshot, environments: [{ ...selection, tools }] })
@@ -372,7 +405,7 @@ export function createToolEnvironmentCatalog(entries: readonly ToolEnvironmentCa
         let unavailable: Error | undefined
         const environments = snapshot.environments.flatMap(selection => {
           const registration = registrations.get(selection.environmentId)
-          if (!registration?.targets) {
+          if (!registration?.targets || registration.contextualTarget && selection.tools.every(tool => tool.targetId === undefined)) {
             if (selection.tools.every(tool => tool.targetId === undefined)) {
               return catalog.validate({ ...snapshot, environments: [selection] }).environments
             }

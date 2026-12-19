@@ -34,8 +34,11 @@ export interface GrantUpdate {
 }
 type GrantValidator = (reader: StorageReader, addedTools: readonly EnvironmentTool[]) => void
 interface TargetChoice {
+  readonly environmentId: string
+  readonly targetId: string
   readonly selectionId: string
   readonly name?: string
+  readonly offered: ReadonlySet<string>
 }
 
 export function createTargetedToolManagement(catalog?: ToolEnvironmentCatalog) {
@@ -45,9 +48,10 @@ export function createTargetedToolManagement(catalog?: ToolEnvironmentCatalog) {
     isTargeted: (environmentId: string) => targeted.has(environmentId),
     choices(): ReadonlyMap<string, TargetChoice> {
       const choices = new Map<string, TargetChoice>()
-      if (catalog) for (const environmentId of targeted.keys()) {
-        for (const { targetId, selectionId, name } of catalog.targets(environmentId)) {
-          choices.set(targetKey(environmentId, targetId), { selectionId, name })
+      if (catalog) for (const [environmentId, environment] of targeted) {
+        for (const { targetId, selectionId, name, tools } of catalog.targets(environmentId)) {
+          const offered = new Set(tools.map(tool => environmentToolKey(functionKey(environment, targetId, tool))))
+          choices.set(targetKey(environmentId, targetId), { environmentId, targetId, selectionId, name, offered })
         }
       }
       return choices
@@ -113,13 +117,17 @@ export function createEnvironmentManagement(options: ManagementOptions) {
     const targeted = options.targetedTools
     const choices = targeted?.choices()
     const selectionIds = new Map<string, string>()
+    const empty: EnvironmentTarget[] = []
     for (const [id, choice] of choices ?? []) {
       if (choice.name !== undefined) names.set(id, choice.name)
       selectionIds.set(id, choice.selectionId)
+      if (!choice.offered.size) empty.push({ environmentId: choice.environmentId, targetId: choice.targetId,
+        selectionId: choice.selectionId, name: names.get(id) ?? choice.environmentId, tools: [] })
     }
+    // An attached worker may replace its entire directory while display names are loading.
     const visible = tools.filter(tool => !targeted?.isTargeted(tool.environmentId) ||
-      choices?.has(targetKey(tool.environmentId, tool.targetId)))
-    return environmentTargets(visible, names, selectionIds)
+      choices?.get(targetKey(tool.environmentId, tool.targetId))?.offered.has(environmentToolKey(tool)))
+    return [...environmentTargets(visible, names, selectionIds), ...empty]
   }
   return {
     async targets(): Promise<readonly EnvironmentInventoryTarget[]> {

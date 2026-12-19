@@ -11,7 +11,7 @@ RunRuntime 独占每个已接管 Run 的 program、在途操作、取消控制�
 - 源码：[组件](../../../packages/app-harness/src/core/run/runtime-component.ts)、[RunHost / PreparedRunProgram](../../../packages/app-harness/src/core/run/program.ts)、[OwnedCall](../../../packages/app-harness/src/core/contracts.ts)、[工具校验和限制](../../../packages/app-harness/src/core/run/domain.ts)。
 - 工厂 `createRunRuntimeComponent(inputs, binding?, bindingSource?, resolveTargets?)`。组件名 `harness-run-runtime`，配置类型 `void`。`inputs` 提供 `now()` 和 `newId()`。组合根的同一份[工具注册](../../tool-environments.md#插入与选择)为 Session 和 Run 提供纯目录，为 Runtime 生成执行依赖与 `bind(deps)`。适配器为项目绑定的环境解析确切目标。
 - 提供 `harness.run-runtime: RunRuntimePort`。
-- 始终注入 [Session](../sessions/session.md) 的 `harness.session-runs`；其他依赖由 `binding.inject` 声明。正式 Computer 绑定加入 [Computer Operations](../computers/computer-operations.md) 的 `harness.computer-operations`，纯自定义环境可以在未安装 Computer Operations 时执行和结算。四种 Computer 工具服务只由独立 worker 执行器持有，Runtime 不持有 OS 进程。
+- 始终注入 [Session](../sessions/session.md) 的 `harness.session-runs`；其他依赖由 `binding.inject` 声明。正式 Computer 绑定加入 [Computer Operations](../computers/computer-operations.md) 的 `harness.computer-operations`，并从附着、传输与本机 worker 观察服务读取[目标目录](../computers/environments.md#工具支持清单)。纯自定义环境可以在未安装 Computer Operations 时执行和结算。四种 Computer 工具服务只由独立 worker 执行器持有，Runtime 不持有 OS 进程。
 
 ## 服务与程序契约
 
@@ -33,7 +33,7 @@ RunRuntime 独占每个已接管 Run 的 program、在途操作、取消控制�
 
 状态写入失败立即关闭新操作准入并中止内部 signal。取消后仍提交已经发生的真实 observation，包括 Apply Patch 部分变更。若 `done` 提前失败，即使 `result` 永不返回也能识别清理失败；如果已有工具结果，还会尽量保留它。
 
-工具按 program 固定声明分派，来源包括内置 Computer、自定义环境和 MCP 连接。计划及待办契约仅用于已有 Session 的冻结声明。先整批验证名称、ID 与来源参数 schema，再按模型给出的顺序串行执行。调用 ID 必须非空、唯一且不超过 256 字符，工具名称必须精确命中当轮声明。旧 Bash/Apply Patch 参数仍必须恰有对应的一个字段。
+工具按 program 固定声明分派，来源包括各 Computer、自定义环境和 MCP 连接。计划及待办契约仅用于已有 Session 的冻结声明。先整批验证名称、ID 与来源参数 schema，再按模型给出的顺序串行执行。调用 ID 必须非空、唯一且不超过 256 字符，工具名称必须精确命中当轮声明。旧 Bash/Apply Patch 参数仍必须恰有对应的一个字段。
 
 协议共享管道在调用 Runtime 之前对整批做纯预检：合法 ID 关联的未知工具名或 schema 错误返回结构化 `invalid-tool-request` 反馈供模型修正，合法同伴返回 `batch-rejected`，整批均未执行。每个 Run 累计最多三批拒绝反馈，第四批终止；额度通过已有 protocolCursor 随模型响应保存并在恢复时继承。Runtime 仍在接受工具前重新验证完整批次，不能把执行、存储或清理异常当作可修正预检结果。损坏或无法唯一关联的 ID、损坏原生 JSON 仍终止运行。补丁文本语法错误属于已经执行的工具结果，沿既有往返路径允许模型修正，不计入纯预检拒绝额度。完整边界见[协议 Agent 注册表](protocol-agent-registry.md#准备与执行)。
 

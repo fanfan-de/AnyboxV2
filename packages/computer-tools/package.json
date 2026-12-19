@@ -65,7 +65,7 @@
     "README.md"
   ],
   "scripts": {
-    "build": "tsc -p tsconfig.json && node scripts/build-process-native.mjs",
+    "build": "node scripts/build-tools.mjs && node scripts/build-process-native.mjs",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "npm run build && node --test tests/*.test.mjs"
   },
@@ -73,11 +73,13 @@
     "@nya/core": "^0.1.0-rc.1"
   },
   "dependencies": {
+    "@anybox/computer-protocol": "0.1.0",
     "@anybox/tool-api": "0.1.0",
     "@vscode/ripgrep": "1.18.0",
     "picomatch": "4.0.7"
   },
   "devDependencies": {
-    "@types/picomatch": "4.0.3"
+    "@types/picomatch": "4.0.3",
+    "typescript": "5.9.3"
   }
 }

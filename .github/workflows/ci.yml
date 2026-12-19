@@ -12,7 +12,15 @@ permissions:
 
 jobs:
   check:
-    runs-on: ubuntu-24.04
+    name: ${{ matrix.name }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: check, runner: ubuntu-24.04, provider: linux }
+          - { name: Computer macOS, runner: macos-latest, provider: macos }
+          - { name: Computer Windows, runner: windows-latest, provider: windows }
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 20
     steps:
       - name: Check out Anybox
@@ -45,5 +53,13 @@ jobs:
         run: npm ci
 
       - name: Type-check, build and test Anybox
+        if: matrix.provider == 'linux'
         working-directory: AnyboxV2
         run: npm run check
+
+      - name: Build and exercise the native Computer package
+        if: matrix.provider != 'linux'
+        working-directory: AnyboxV2
+        run: |
+          npm run build
+          node --test tests/computer-platform-builds.test.mjs tests/computer-tool-support.test.mjs packages/computer-tools/tests/shell-build.test.mjs packages/computer-${{ matrix.provider }}/tests/${{ matrix.provider }}-tools.test.mjs

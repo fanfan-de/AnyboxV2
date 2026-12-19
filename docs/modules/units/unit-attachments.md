@@ -17,6 +17,8 @@
 | `authenticate(id, credential)` | 以常量时间比较凭证的 SHA-256 摘要；记录缺失或摘要不符返回 `unit-credential-invalid`，非 `approved` 返回 `unit-attachment-state`。[单元传输](unit-transport.md)用它认证拨出的单元 |
 | `local(unitKind)` | 返回该种类的本机附着及其 Run 绑定引用；Models 引用带本次装配 bootId；组合没有声明该种类的本机单元时返回 `unit-attachment-missing` |
 | `binding(id)` | 任意 approved 附着的 Run 绑定引用，供项目绑定到远端附着的 Run 准入使用；非 approved 返回 `unit-attachment-state` |
+| `listIn(reader?)` | 工具目录同步读取当前事务内的附着，有关组件在事务外取最近一次成功提交的副本。事务失败不更新副本。 |
+| `observeComputerTools(attachmentId, unitId, manifest)` | 接收已批准远端 Computer 的完整 v2 目录。核对身份与目录，只有修订变化时才更新现有能力 JSON 中的 `computerTools`。 |
 | `getIn(reader, id)` | 调用方事务内的同步读取，不检查状态；Computer Operations 用它取远端附着声明的平台/架构作为放置事实 |
 | `requireApprovedIn(tx, binding)` | 同步参加业务事务：引用的附着必须仍为 `approved`、种类与 `unitId` 一致且 epoch 相同，否则 `unit-attachment-mismatch` |
 | `verify(bindings)` | 异步执行同样的校验，供 Run 恢复接管前使用 |
@@ -24,6 +26,8 @@
 作用域按种类定义：Computer 为允许的项目目录与工具契约集合，Models 为 `manage` 或 `execute` 加允许的模型配置；`all` 表示不限制。纯函数 `scopeWithin` 判定请求作用域是否落在上限内，`manage` 只能落在 `manage` 之下。
 
 ## 数据与资源归属
+
+Computer 附着时可以携带首份 v2 工具目录。[后续轮询](unit-transport.md)更新目录时保留其他能力字段、授权范围、附着 epoch 和审计历史。服务器重启后，在收到新轮询前可读取最后提交的目录，空目录也会保留。连接状态和 bootId 仍由传输组件在内存中持有。目录更新不签发新授权，已撤销的附着不能再更新目录。
 
 组件拥有 `harness_unit_attachments` 与 `harness_unit_attachment_events` 两张表。附着记录保存种类、来源（`local`/`remote`）、状态（`pending`/`approved`/`revoked`，单调不可逆）、单元身份、契约版本、能力、请求作用域、单元上限、生效作用域、epoch 与时间；附着码与单元凭证只保存 SHA-256 摘要，消费后清除附着码摘要。审计事件记录创建、批准与撤销及其 epoch。
 

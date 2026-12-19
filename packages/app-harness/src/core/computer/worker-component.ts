@@ -1,8 +1,12 @@
+import { createWorkerToolset } from '@anybox/computer-runtime'
+import { resolveRuntimeDirectory } from '../platform/runtime-path.js'
+import { isDeepStrictEqual } from 'node:util'
+import { validateToolArguments } from '@anybox/tool-api'
+import type { ComputerWorkerTool } from '@anybox/tool-api/computer'
+import { validateComputerToolArguments } from '@anybox/computer-tools/contracts'
 import { randomUUID } from 'node:crypto'
 import { isAbsolute } from 'node:path'
 import { realpath, stat } from 'node:fs/promises'
-import { isDeepStrictEqual } from 'node:util'
-import { getToolById } from '@anybox/computer-tools/contracts'
 import { createDirectoryIdentityCheck } from '../platform/path-identity.js'
 import { readProjectFile, searchProjectFiles } from '../project-files/filesystem.js'
 import { listProjectDirectory } from '../project-files/tree-access.js'
@@ -12,12 +16,11 @@ import type { ComputerQueryResult } from './query-domain.js'
 import type { UnitScope } from '../unit/domain.js'
 import { localComputerUnitId } from '../unit/domain.js'
 import type { Component } from '@nya/core'
-import { computerToolExecutor, createComputerToolManifest } from './tool-support.js'
+import { computerToolExecutor } from './tool-support.js'
 import type { JsonValue } from '@anybox/models'
 import type { OwnedCall } from '../contracts.js'
 import { computerDeclarationDigest, computerWorkspaceScopeId } from './operations-domain.js'
-import type { ProcessRef } from './operations-domain.js'
-import { validateToolBatch } from '../run/domain.js'
+import type { ComputerDeclaration, ProcessRef } from './operations-domain.js'
 import { localStorageServiceKey } from '@anybox/storage-sqlite/port'
 import type { LocalStoragePort, StorageReader, StorageTransaction, StorageMigration } from '@anybox/storage-sqlite/port'
 import { bashServiceKey, type BashPort } from '@anybox/computer-tools/bash'
@@ -89,14 +92,28 @@ async function joined<T>(call: OwnedCall<T>): Promise<T> {
   try { return await Promise.race([call.result, failedExit]) } finally { await call.done }
 }
 /** Worker-owned execution outlives all HTTP observers and Runtime generations. */
-export function createComputerWorkerExecutorComponent(identity: { readonly workerId: string; readonly bootId: string }): Component.Object<void, {
+export function createComputerWorkerExecutorComponent(identity: { readonly workerId: string; readonly bootId: string },
+  tools?: readonly ComputerWorkerTool[]): Component.Object<void, {
   [localStorageServiceKey]: LocalStoragePort; [bashServiceKey]: BashPort; [applyPatchServiceKey]: ApplyPatchPort
   [processToolsServiceKey]: ProcessToolsPort; [fileToolsServiceKey]: FileToolsPort; [imageAssetsServiceKey]: ImageAssetsPort
   [workerAttachmentsServiceKey]: WorkerAttachmentsPort
 }> {
-  return { name: 'computer-worker-executor', inject: [localStorageServiceKey, bashServiceKey, applyPatchServiceKey, processToolsServiceKey, fileToolsServiceKey, imageAssetsServiceKey, workerAttachmentsServiceKey],
+  const { bundled, native, toolManifest } = createWorkerToolset(tools,
+    tools === undefined ? { runtimeDirectory: resolveRuntimeDirectory() } : undefined)
+  const catalog = new Map(toolManifest.tools.map(tool => [tool.toolId, tool]))
+  const checkTool = (declaration: ComputerDeclaration) => {
+    const { request } = declaration, tool = catalog.get(declaration.tool?.toolId)
+    if (!tool || declaration.tool.version !== tool.version || !isDeepStrictEqual(declaration.tool.definition, tool.definition) ||
+      request?.name !== tool.definition.name) throw workerError('worker-scope-rejected')
+    if (typeof request.id !== 'string' || !request.id.trim() || request.id.length > 256 || request.id.includes('\0')) throw workerError('worker-invalid')
+    try {
+      if (native.has(request.name)) validateToolArguments(tool.definition, request.arguments)
+      else validateComputerToolArguments(request.name, request.arguments)
+    } catch { throw workerError('worker-invalid') }
+  }
+  const services = bundled ? [bashServiceKey, applyPatchServiceKey, processToolsServiceKey, fileToolsServiceKey] : []
+  return { name: 'computer-worker-executor', inject: [localStorageServiceKey, ...services, imageAssetsServiceKey, workerAttachmentsServiceKey],
     async apply(ctx, _config, deps) {
-      const toolManifest = createComputerToolManifest()
       const db = deps[localStorageServiceKey], attachments = deps[workerAttachmentsServiceKey]
       await db.migrate('computer-worker', migrations)
       await db.transaction(tx => {
@@ -141,7 +158,8 @@ export function createComputerWorkerExecutorComponent(identity: { readonly worke
         const abort = new AbortController()
         current = { abort, execution: createWorkerExecution({ runId: submission.runId, sessionId: declaration.sessionId,
           projectId: declaration.projectId, imageInput: !!row.image_input, signal: abort.signal,
-          bash: deps[bashServiceKey], patch: deps[applyPatchServiceKey], processes: deps[processToolsServiceKey], files: deps[fileToolsServiceKey] }) }
+          native, ...(bundled ? { bash: deps[bashServiceKey], patch: deps[applyPatchServiceKey],
+            processes: deps[processToolsServiceKey], files: deps[fileToolsServiceKey] } : {}) }) }
         scopes.set(submission.runId, current)
         return current
       }
@@ -156,7 +174,7 @@ export function createComputerWorkerExecutorComponent(identity: { readonly worke
         let resultValue: unknown, actualExitFailed = false
         const processReference = (observation: unknown): ProcessRef | undefined => {
           const request = submission.declaration?.request
-          if (!request || !submission.binding || request.name !== 'codex_exec_command' &&
+          if (!bundled || !request || !submission.binding || request.name !== 'codex_exec_command' &&
             (submission.declaration?.schemaVersion !== 2 || computerToolExecutor(request.name) !== 'processes' || request.name === 'codex_write_stdin')) return
           const sessionId = (observation as { result?: { session_id?: number } } | undefined)?.result?.session_id
           if (typeof sessionId !== 'number' || !Number.isSafeInteger(sessionId) || sessionId < 1) return
@@ -170,6 +188,8 @@ export function createComputerWorkerExecutorComponent(identity: { readonly worke
             if (submission.kind === 'tool' && (!accepting || tx.get('SELECT cancel_requested FROM computer_worker_operations WHERE operation_id = ?', [submission.operationId])?.cancel_requested || tx.get('SELECT cancelled FROM computer_worker_runs WHERE run_id = ?', [submission.runId])?.cancelled)) {
               tx.execute("UPDATE computer_worker_operations SET state = 'cancelled' WHERE operation_id = ?", [submission.operationId]); return false
             }
+            // A queued declaration from a previous boot can only start on the exact same contract.
+            if (submission.kind === 'tool') checkTool(submission.declaration!)
             // Durable starting precedes the synchronous acquisition of every tool resource.
             tx.execute("UPDATE computer_worker_operations SET state = 'starting', execute_count = execute_count + 1 WHERE operation_id = ?", [submission.operationId])
             return true
@@ -224,12 +244,12 @@ export function createComputerWorkerExecutorComponent(identity: { readonly worke
           const current = await scope(submission)
           const request = submission.declaration!.request
           // Long processes are conservatively fenced before the operation can create one.
-          if (['codex_exec_command', 'codex_write_stdin', 'claude_code_Bash', 'deepseek_harness_bash'].includes(request.name)) {
+          if (bundled && ['codex_exec_command', 'codex_write_stdin', 'claude_code_Bash', 'deepseek_harness_bash'].includes(request.name)) {
             await db.transaction(tx => tx.execute('UPDATE computer_worker_runs SET has_processes = 1 WHERE run_id = ?', [submission.runId]))
           }
           const cancelled = await db.read(reader => reader.get('SELECT cancel_requested FROM computer_worker_operations WHERE operation_id = ?', [submission.operationId])?.cancel_requested || reader.get('SELECT cancelled FROM computer_worker_runs WHERE run_id = ?', [submission.runId])?.cancelled)
           if (cancelled || !accepting) { await finish(submission.operationId, 'cancelled'); return }
-          call = current.execution.execute(request, submission.binding!)
+          call = current.execution.execute(request, submission.binding!, submission.operationId)
           active.set(submission.operationId, call)
           void call.result.then(value => { resultValue = value }, () => {})
           void call.done.catch(() => { actualExitFailed = true })
@@ -303,7 +323,7 @@ export function createComputerWorkerExecutorComponent(identity: { readonly worke
       ctx.effect(() => () => unsubscribe(), 'stop observing attachment revocations')
       const service: ComputerWorkerPort = {
         info: async () => ({ ...identity, platform: process.platform, architecture: process.arch, toolManifest, workspaceScopeVersion: 1,
-          ...(workerBuildId === undefined ? {} : { buildId: workerBuildId }), runtime: workerRuntimeHealth() }),
+          ...(workerBuildId === undefined ? {} : { buildId: workerBuildId }), runtime: workerRuntimeHealth(bundled) }),
         claimRun(input) {
           assertOpen(); auth(input)
           return db.transaction(tx => {
@@ -335,16 +355,13 @@ export function createComputerWorkerExecutorComponent(identity: { readonly worke
                 declaration.projectId !== binding.projectId || declaration.workspaceId !== binding.workspaceId || declaration.computerId !== binding.computerId || declaration.workspaceRevision !== binding.revision || !isAbsolute(binding.path) || binding.path.includes('\0') ||
                 !Number.isSafeInteger(binding.instanceGeneration) || binding.instanceGeneration < 1 || !Number.isSafeInteger(binding.workspaceEpoch) || binding.workspaceEpoch < 1 ||
                 declaration.spec.platform !== process.platform || declaration.spec.architecture !== process.arch || computerDeclarationDigest(declaration) !== input.declarationDigest) throw workerError('worker-invalid')
-              validateToolBatch([declaration.request], [declaration.tool.definition])
+              checkTool(declaration)
               // New work checks both grants against this worker's actual directory identity. Existing receipts return above.
               const attachment = attachments.requireApprovedIn(tx, input.attachmentId)
               if (declaration.schemaVersion === 2) {
                 const scope = declaration.workspaceScope
                 if (!scope) throw workerError('worker-invalid')
                 text(scope.parentRunId); text(scope.bindingId); text(scope.unitId)
-                const tool = getToolById(declaration.tool.toolId)
-                if (!tool || tool.version !== declaration.tool.version || !isDeepStrictEqual(tool.definition, declaration.tool.definition) ||
-                  !computerToolExecutor(tool.definition.name)) throw workerError('worker-scope-rejected')
                 if (scope.attachmentId !== input.attachmentId || scope.unitEpoch !== attachment.epoch ||
                   scope.unitId !== (input.attachmentId === localWorkerAttachmentId ? localComputerUnitId : identity.workerId) ||
                   computerWorkspaceScopeId(scope) !== input.runId) throw workerError('worker-binding-conflict')
@@ -372,7 +389,7 @@ export function createComputerWorkerExecutorComponent(identity: { readonly worke
                 const bound = JSON.parse(String(other.binding_json)) as typeof binding
                 if (bound.workspaceId === binding.workspaceId && (bound.workspaceEpoch !== binding.workspaceEpoch || bound.computerInstanceId !== binding.computerInstanceId || bound.instanceGeneration !== binding.instanceGeneration)) throw workerError('worker-binding-conflict')
               }
-              if (workerRuntimeHealth().state !== 'ready') throw workerError('worker-restart-required')
+              if (workerRuntimeHealth(bundled).state !== 'ready') throw workerError('worker-restart-required')
               tx.execute('INSERT INTO computer_worker_workspace_fences (workspace_id, workspace_epoch, instance_id, instance_generation, path) VALUES (?, ?, ?, ?, ?) ON CONFLICT(workspace_id) DO UPDATE SET workspace_epoch = excluded.workspace_epoch, instance_id = excluded.instance_id, instance_generation = excluded.instance_generation, path = excluded.path',
                 [binding.workspaceId, binding.workspaceEpoch, binding.computerInstanceId, binding.instanceGeneration, binding.path])
               tx.execute('INSERT INTO computer_worker_instance_fences (computer_id, instance_id, instance_generation) VALUES (?, ?, ?) ON CONFLICT(computer_id) DO UPDATE SET instance_id = excluded.instance_id, instance_generation = excluded.instance_generation', [binding.computerId, binding.computerInstanceId, binding.instanceGeneration])

@@ -38,7 +38,7 @@
 1. 同步检查组件仍接受调用、workspacePath 是不含 NUL 的绝对路径、命令非空且不含 NUL；非法输入同步抛出 `BashFailure('invalid-request')`。
 2. 同步登记资源所有权，使用必填的受信 workspacePath；不异步查询应用数据或推断项目路径。
 3. 经 `prepareShellCommand({bash:true,login:false})` 与 `spawnManagedProcess` 启动原生 Bash，`cwd` 为固定工作目录，stdin 忽略，stdout/stderr 使用管道。Windows 用 Job Object，Unix 用独立进程组。
-4. 私有 shell 适配仅继承 PATH、HOME、临时目录、语言及 Windows shell 运行必需的系统路径变量；不传模型 Key、Provider 或应用配置。完整白名单位于 `packages/computer-tools/src/platform/shell.ts`。
+4. 私有 shell 适配仅继承 PATH、HOME、临时目录、语言及 Windows shell 运行必需的系统路径变量；不传模型 Key、Provider 或应用配置。完整白名单见[共享环境](../../../packages/computer-tools/src/platform/shell-common.ts)、[POSIX](../../../packages/computer-tools/src/platform/posix.ts) 和 [Windows](../../../packages/computer-tools/src/platform/windows.ts)。
 5. 按到达顺序共享输出字节预算；超出部分丢弃并置 `truncated: true`，但继续读取管道，避免因输出填满而阻塞退出。
 6. 分别等待初始进程 `exited` 与完整资源 `done`，确认后代与管道退出后生成正常结果；调用 `done` 等待真实退出、清理计时器并移除活动调用。
 

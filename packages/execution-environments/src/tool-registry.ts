@@ -20,6 +20,12 @@ export type ToolRegistration = {
   readonly contextualTarget?: boolean
   readonly runtime: RuntimeProvider<ContextualToolEnvironment>
 } | {
+  /** Target selection comes from the application (e.g. a project's Computer). */
+  readonly kind: 'contextual'
+  readonly inject: readonly string[]
+  targets(deps: Dependencies, reader?: StorageReader): readonly TargetedToolEnvironmentTarget[]
+  readonly runtime: RuntimeProvider<ContextualToolEnvironment>
+} | {
   readonly kind: 'targeted'
   readonly inject?: readonly string[]
   targets(deps: Dependencies, reader?: StorageReader): readonly TargetedToolEnvironmentTarget[]
@@ -52,7 +58,10 @@ export function createToolRegistry(generation: string, configure: (registry: Too
           ...(catalog.historyTools ? { historyTools: structuredClone(catalog.historyTools) } : {}),
           ...(catalog.validateSelection ? { validateSelection: catalog.validateSelection.bind(catalog) } : {}),
         }
-        if (registration.kind === 'targeted') {
+        if (registration.kind === 'contextual') {
+          registrations.set(environmentId, { ...registration, catalog: capturedCatalog, inject: [...registration.inject],
+            targets: registration.targets.bind(registration), runtime: { inject: [...runtime.inject ?? []], bind: registration.runtime.bind.bind(registration.runtime) } })
+        } else if (registration.kind === 'targeted') {
           registrations.set(environmentId, { ...registration, catalog: capturedCatalog, inject: [...registration.inject ?? []],
             targets: registration.targets.bind(registration), runtime: { inject: [...runtime.inject ?? []], bind: registration.runtime.bind.bind(runtime) } })
         } else {
@@ -69,13 +78,14 @@ export function createToolRegistry(generation: string, configure: (registry: Too
     configuring = false
   }
   const providers = [...registrations.values()]
-  const inject = Object.freeze([...new Set(providers.flatMap(provider => provider.kind === 'targeted' ? provider.inject ?? [] : []))])
+  const inject = Object.freeze([...new Set(providers.flatMap(provider => provider.kind !== 'static' ? provider.inject ?? [] : []))])
   const contextual = providers.flatMap(provider =>
-    provider.kind === 'static' && provider.contextualTarget ? [provider.catalog.descriptor.environmentId] : [])
+    provider.kind === 'contextual' || provider.kind === 'static' && provider.contextualTarget ? [provider.catalog.descriptor.environmentId] : [])
+  const discovered = providers.flatMap(provider => provider.kind === 'contextual' ? [provider.catalog.descriptor.environmentId] : [])
   const trustedConfigurationEnvironmentIds: ReadonlySet<string> = new Set(providers.flatMap(provider =>
     provider.trustedConfiguration ? [provider.catalog.descriptor.environmentId] : []))
   const catalogFor = (deps: Dependencies) => createToolEnvironmentCatalog(providers.map(provider =>
-    provider.kind === 'targeted' ? { ...provider.catalog, targets: reader => provider.targets(deps, reader) } : { ...provider.catalog, contextualTarget: provider.contextualTarget }))
+    provider.kind !== 'static' ? { ...provider.catalog, contextualTarget: provider.kind === 'contextual', targets: reader => provider.targets(deps, reader) } : { ...provider.catalog, contextualTarget: provider.contextualTarget }))
   const runtime: ToolEnvironmentRuntimeBinding = Object.freeze({
     inject: Object.freeze([...new Set([...providers.flatMap(provider => provider.runtime.inject ?? []), ...inject])]),
     bind(deps: Dependencies) {
@@ -92,7 +102,7 @@ export function createToolRegistry(generation: string, configure: (registry: Too
     inject, trustedConfigurationEnvironmentIds, runtime,
     describe(deps: Dependencies) {
       const catalog = catalogFor(deps)
-      return { catalog, bindings: createFunctionBindings(catalog.environments, generation, catalog.targets, contextual) }
+      return { catalog, bindings: createFunctionBindings(catalog.environments, generation, catalog.targets, contextual, discovered) }
     },
   })
 }

@@ -4,11 +4,12 @@ import { createHash, createPublicKey, createPrivateKey, KeyObject } from 'node:c
 import { createRequire } from 'node:module'
 import { mkdir, readFile, writeFile, readdir, lstat, realpath, cp } from 'node:fs/promises'
 import { dirname, join, resolve, relative, sep } from 'node:path'
+import { providerWorkspaces, verifyComputerPackage } from './computer-providers.mjs'
 
 const sharedPackages = Object.freeze(['@nya/core', '@anybox/application-api', '@anybox/storage-sqlite'])
 // The builder consumes the same explicitly declared dependency as the host contract validator.
 const { satisfies } = createRequire(new URL('../packages/host/package.json', import.meta.url))('semver')
-const localPackages = new Set(['@anybox/host', '@anybox/application-api', '@anybox/storage-sqlite', '@anybox/directory-picker', '@anybox/models', '@anybox/api-key-manager', '@anybox/tool-api', '@anybox/execution-environments', '@anybox/mcp-environment', '@anybox/computer-tools', '@anybox/app-harness', '@anybox/app-personal-agent', '@nya/core'])
+const localPackages = new Set(['@anybox/host', '@anybox/application-api', '@anybox/storage-sqlite', '@anybox/directory-picker', '@anybox/models', '@anybox/api-key-manager', '@anybox/tool-api', '@anybox/execution-environments', '@anybox/mcp-environment', '@anybox/computer-tools', '@anybox/computer-protocol', '@anybox/computer-shared', '@anybox/computer-runtime', '@anybox/app-harness', '@anybox/app-personal-agent', '@nya/core'])
 const safeRelative = value => typeof value === 'string' && value.length > 0 && !value.includes('\\') && !value.startsWith('/') && !value.split('/').some(part => !part || part === '.' || part === '..')
 const jsonBytes = value => Buffer.from(JSON.stringify(value, null, 2) + '\n')
 const sha256 = bytes => createHash('sha256').update(bytes).digest('hex')
@@ -66,6 +67,7 @@ export async function stageProductionClosure(root, output, entryPackages, { targ
   const metadataFor = name => lock.packages?.[`node_modules/${name}`]
   await mkdir(join(output, 'node_modules'), { recursive: true })
   const add = async (name, from, callerDestination = output, { optional = false, range } = {}) => {
+    if (providerWorkspaces.some(provider => name === '@anybox/' + provider)) throw new Error('Unbundled Computer provider: ' + name)
     if (name === 'electron' || name.startsWith('@types/')) return undefined
     const found = await locatePackage(name, from)
     if (!found) {
@@ -106,6 +108,7 @@ export async function stageProductionClosure(root, output, entryPackages, { targ
       const referencedLicense = typeof manifest.license === 'string' ? /^SEE LICEN[CS]E IN (.+)$/i.exec(manifest.license)?.[1] : undefined
       if (/^(?:licen[sc]e|copying|notice)(?:\.|$)/i.test(file) || file === referencedLicense) licenses.push({ name, version: manifest.version, file, source: copied })
     }
+    await verifyComputerPackage(name, destination, target)
     const selectedDependencies = {}, selectedOptional = {}, selectedPeers = {}
     for (const dependency of Object.keys(manifest.dependencies ?? {}).sort()) {
       if (Object.hasOwn(manifest.optionalDependencies ?? {}, dependency)) continue

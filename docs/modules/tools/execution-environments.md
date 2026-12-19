@@ -45,7 +45,7 @@
 
 Anybox Harness 在“工作电脑与工具”中展示所选 Agent 服务的电脑和工具来源。Personal Agent 沿用“执行环境”。接入其他电脑和管理提供工具的本机 worker 见[Computer worker 独立管理](../../computer-worker-management.md)。
 
-Anybox Harness 的电脑列表显示系统和连接状态，展开可查看目录范围、工具范围和 worker 的最近报告。「工具来源」汇总每个目标的工具数及已获授权的 Agent 数。展开后，表格逐项列出工具 ID 和获准使用它的 Agent。「技术标识」提供完整的环境与目标身份。工具来源的目录计数与 worker 的实际报告分别展示。
+Anybox Harness 的电脑列表显示系统和连接状态，展开可查看目录范围、工具范围和 worker 的最近报告。「工具来源」汇总每个目标的工具数及已获授权的 Agent 数。展开后，表格逐项列出工具 ID 和获准使用它的 Agent。「技术标识」提供完整的环境与目标身份。工具来源的目录计数与 worker 的实际报告分别展示。目标仍在但目录为空时保留该行，明确显示 0 项工具。
 
 “Agent 工具”按目标授予或撤销具体工具，还可单独保存环境及工具偏好，并管理 MCP 连接。保存偏好后，普通项目会话从新建时生效。Personal Agent 连续对话的下一次运行读取已采用目标范围内的工具偏好，采用新的环境或 MCP 目标集合须点击“应用已保存的环境到后续运行”。
 
@@ -57,11 +57,13 @@ Anybox Harness 的电脑列表显示系统和连接状态，展开可查看目�
 | `GET /agents/:id/environment-access` | 读取目标、授权及修订、偏好及版本，以及仍在等待退出证明的变更。 |
 | `POST /agents/:id/environment-access/grants` | 提交 `expectedRevision`、唯一 `requestId` 和完整 `tools` 数组。新增项必须取自该 Agent 的目标清单。保留继续授权的条目，省略要撤销的条目。空数组撤销全部。 |
 | `GET /agents/:id/environment-access/changes/:requestId` | 查询原变更的状态和受影响、等待退出、退出未知的操作数。提交响应丢失时按原请求 ID 查询。 |
-| `POST /agents/:id/environment-access/preferences` | 提交 `expectedVersion`、`environmentIds`，以及可选的 `toolIdsByEnvironment` 或 `toolIdsByTarget`。Computer 的工具偏好仍由 `/agents/:id/tools` 保存。 |
+| `POST /agents/:id/environment-access/preferences` | 提交 `expectedVersion`、`environmentIds`，以及可选的 `toolIdsByEnvironment` 或 `toolIdsByTarget`。按电脑选择使用 `toolIdsByTarget`，内置工具的通用偏好仍可由 `/agents/:id/tools` 保存。 |
 | `GET /sessions/:id/environments` | Personal Agent 读取会话当前采用的环境及版本。 |
 | `POST /sessions/:id/environments` | Personal Agent 为连续对话提交 `environmentIds`、可选的 `toolIdsByTarget`、`expectedVersion` 和 `expectedGrantRevision`，只影响随后接纳的运行。 |
 
 例如，给原本没有工具的 Agent 启用某个提供方的托管搜索，先读取 Agent 的 `environment-access`，从目标清单中取出该提供方确切的 `web_search` 条目。将其加入原授权列表，连同当前授权修订和新请求 ID 提交到 `/grants`。再将 `model-search` 加入 `environmentIds` 并保存到 `/preferences`。需要在已有连续对话中使用时，读取该会话的环境版本，再用刚保存的授权修订显式采用新的集合。运行时还会检查实际模型的提供方、协议、搜索能力和参数。历史工具详情显示当时固定的环境与目标。
+
+Computer 使用 `JSON.stringify(["computer", attachmentId])` 作为 `toolIdsByTarget` 的键。值是该电脑上的工具 ID 列表，显式 `[]` 停用该目标的全部工具，删除该键恢复继承。偏好不签发权限。工具授权仍精确绑定附着、单元、代次、工具 ID、版本和定义摘要。新工具或变更定义的工具不能沿用仅凭 ID 匹配的内置授权。服务端只为与发行版定义及版本一致的工具保留既有受信初始化路径。
 
 偏好示例采用 `{"expectedVersion":0,"environmentIds":["notes"],"toolIdsByEnvironment":{"notes":["notes.read"]}}`，表示选用资料库的读取工具。给 `notes` 传空数组表示该环境内不选工具。从显式提交的映射移除 `notes` 表示恢复选用其中全部获准工具。省略整个映射会保留已有工具偏好。授权始终单独提交。 [管理投影](../../../packages/execution-environments/src/management.ts) · [界面与恢复测试](../../../packages/execution-environments/tests/settings-view.test.mjs)
 

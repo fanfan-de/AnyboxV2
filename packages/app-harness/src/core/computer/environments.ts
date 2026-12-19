@@ -20,6 +20,31 @@ function reportedTools(info: (Omit<WorkerInfo, 'toolManifest'> & { readonly tool
   return manifest ? Object.freeze({ state: 'reported', workerId: info.workerId, bootId: info.bootId, manifest }) : unknownTools
 }
 
+function directoryOf(capabilities: JsonValue | undefined) {
+  return capabilities && typeof capabilities === 'object' && !Array.isArray(capabilities)
+    ? (capabilities as Readonly<Record<string, JsonValue>>).computerTools : undefined
+}
+
+/** Null means an explicitly invalid report; absence alone permits legacy discovery. */
+export function currentComputerManifest(unit: UnitAttachment, localInfo?: ObservedWorkerInfo,
+  connection?: UnitConnection): ComputerToolManifest | null | undefined {
+  if (unit.unitKind !== 'computer' || unit.state !== 'approved') return null
+  let raw: unknown
+  if (unit.origin === 'local') {
+    if (localInfo && (localInfo.platform !== process.platform || localInfo.architecture !== process.arch)) return null
+    raw = localInfo?.toolManifest
+  } else if (connection) {
+    if (connection.attachmentId !== unit.attachmentId || connection.unitId !== unit.unitId) return null
+    raw = directoryOf(connection.capabilities)
+    // A legacy boot must never inherit an earlier boot's native tools.
+    const previous = directoryOf(unit.capabilities)
+    if (raw === undefined && previous && typeof previous === 'object' && 'schemaVersion' in previous && previous.schemaVersion === 2) return null
+  } else {
+    raw = directoryOf(unit.capabilities)
+  }
+  return raw === undefined ? undefined : parseComputerToolManifest(raw) ?? null
+}
+
 /** Public environment identity is its existing attachment identity; no execution or credential is exposed. */
 export interface ComputerEnvironment {
   readonly environmentId: string
@@ -50,8 +75,7 @@ export function projectComputerEnvironments(attachments: readonly UnitAttachment
     if (attachment.state === 'approved') {
       if (isLocal && localInfo?.platform === local.platform && localInfo.architecture === local.architecture) toolSupport = reportedTools(localInfo)
       else if (!isLocal && connection && connection.unitId === attachment.unitId) {
-        const report = connection.capabilities
-        const toolManifest = report && typeof report === 'object' && !Array.isArray(report) ? (report as Readonly<Record<string, JsonValue>>).computerTools : undefined
+        const toolManifest = directoryOf(connection.capabilities)
         toolSupport = reportedTools({ workerId: connection.unitId, bootId: connection.bootId, platform: connection.platform, architecture: connection.architecture,
           toolManifest })
       }

@@ -58,6 +58,22 @@ node packages/distribution/dist/entrypoints/anybox-main.js computer-worker stop 
 
 目录必须是执行设备上的绝对路径。`"all"` 表示不限，`[]` 表示不允许。使用交互输入或受信管道提供附着码，不需要把凭据写入文件；正式单元凭据仍仅存在 worker 的系统 Vault（`ANYBOX_COMPUTER_WORKER_NAMESPACE`，默认 `anybox.computer-worker`）。
 
+## 选择本机系统工具
+
+普通启动会自动加载[适用的系统工具](modules/computers/worker-executor.md#发行版按系统选择工具)，无需额外指定系统或工具文件。在 Anybox Harness 的“工作电脑与工具”中查看设备报告及默认 Shell。到“Agent 工具”中为目标电脑勾选所需授权，保存后再勾选该电脑的工具偏好并保存。创建使用该电脑工作区的新会话即可调用。例如，只授权和选用 `macos.battery` 就能询问 Mac 剩余电量。只调整 Agent 使用范围时保留当前 worker；需要完全替换执行实现时再装载本机模块。
+
+## 装载本机工具模块
+
+在仓库根目录构建后，以下命令用独立目录启动[机器状态示例](../examples/computer-worker-tools.mjs)。这个示例只提供 `example.machine_status`，读取平台、架构与可用并行度，无需模型或凭据。
+
+```sh
+node packages/distribution/dist/entrypoints/anybox-main.js computer-worker serve ./data/status-worker --tools "$PWD/examples/computer-worker-tools.mjs"
+```
+
+在第二个终端执行 `node packages/distribution/dist/entrypoints/anybox-main.js computer-worker status ./data/status-worker`，可在 `toolManifest.tools` 看到该工具。改用 `stop` 即可关闭。运行时接入 Agent 服务仍须按上文完成附着，并在 Agent 工具设置中按设备授权和选用。
+
+`--tools` 只适用于前台 `serve`，需指定受信本机模块的绝对文件路径。模块以 worker 进程的权限运行，导出的 `tools` 数组替换随包工具，接口见[执行器手册](modules/computers/worker-executor.md#由-worker-提供工具)。模块路径不写入工作目录，也不由 Agent 服务下发。**每次重启都要显式传入同一参数**。省略参数或使用普通 `start` 新建进程时会采用随包工具。常驻部署应在服务管理器中保留完整启动命令并使用单独的 worker 数据目录。
+
 ## 生命周期与兼容
 
 管理请求固定一次连接，不自动重放附着、权限修改或撤销。关闭管理观察只中止等待；worker 已接纳的管理变更继续完成，应重连查询实际状态。权限变更与撤销按附着串行，不允许并发修改恢复已撤销的记录。worker 根关闭取消拨出请求，并等待在途管理操作、工具执行和存储退出。

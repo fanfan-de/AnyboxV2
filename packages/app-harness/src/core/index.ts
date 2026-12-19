@@ -52,7 +52,7 @@ import { unitAttachmentsServiceKey } from './unit/port.js'
 import type { AttachCodeInput, UnitAttachment, UnitAttachmentsPort } from './unit/port.js'
 import { localComputerUnitId, localModelsUnitId } from './unit/domain.js'
 import type { ToolEnvironment } from '@anybox/tool-api'
-import { computerInventoryTargets, computerRunTargets, computerToolRegistration, createComputerRunPreparation } from './tool-environments/computer.js'
+import { computerInventoryTargets, computerRunTargets, computerToolRegistration } from './tool-environments/computer.js'
 
 /** Reject the removed selector for JavaScript consumers before any component or storage is installed. */
 export function validateComputerEnvironmentOptions(options: object): void {
@@ -149,16 +149,8 @@ export function createHarnessServerAgentComponents(context: Context, options: Ha
     inject: tools.inject,
     trustedConfigurationEnvironmentIds: tools.trustedConfigurationEnvironmentIds,
     describe: tools.describe,
-    prepareRun: createComputerRunPreparation(reportedComputerContracts),
     runTargets: computerRunTargets,
     inventoryTargets: computerInventoryTargets,
-  }
-  function reportedComputerContracts(unit: UnitAttachment) {
-    const connection = lookup<UnitTransportPort>(unitTransportServiceKey)?.connection(unit.attachmentId)
-    const observed = projectComputerEnvironments([unit], {platform: process.platform, architecture: process.arch},
-      new Map([[unit.attachmentId, connection ?? false]]), lookup<ComputerWorkerPort>(localComputerWorkerServiceKey)?.observedInfo?.())
-    const support = observed.environments[0]?.toolSupport
-    return support?.state === 'reported' ? new Map(support.manifest.tools.map(tool => [tool.toolId, tool.version + '@' + tool.definitionHash])) : undefined
   }
   const configuredProtocols = lookup<ModelsSettingsService>(modelsSettingsServiceKey)?.protocols().map(value => value.id) ?? []
   const protocolComponents = lookup(protocolAgentServiceKey) ? [] : [createProtocolAgentsComponent(),

@@ -2,25 +2,55 @@
 
 [返回 Computer 模块](README.md) · [本机客户端](local-worker-client.md) · [固定项目绑定](worker-project-bindings.md)
 
-`createComputerWorkerExecutorComponent({workerId,bootId})` 在独立 worker 进程的唯一 Nya 根安装 `computer-worker-executor`，提供该根的 `computer.worker`。源码：[执行器](../../../packages/app-harness/src/core/computer/worker-component.ts)、[执行适配器](../../../packages/app-harness/src/core/computer/worker-execution.ts)、[服务生命周期](../../../packages/app-harness/src/core/computer/worker-server.ts)。Authority 根中的同名服务是 HTTP 代理，两个进程不直接 inject 彼此。
+`createComputerWorkerExecutorComponent({workerId,bootId}, tools?)` 在独立 worker 进程的唯一 Nya 根安装 `computer-worker-executor`，提供该根的 `computer.worker`。可查看[执行器](../../../packages/app-harness/src/core/computer/worker-component.ts)、[执行适配器](../../../packages/app-harness/src/core/computer/worker-execution.ts)和[服务生命周期](../../../packages/app-harness/src/core/computer/worker-server.ts)。Authority 根中的同名服务是 HTTP 代理，两个进程不直接 inject 彼此。
 
-执行器 inject worker 独占的 `local-storage`、`tools.bash`、`tools.apply-patch`、`tools.processes`、`tools.files`、`harness.image-assets` 和 [`computer.worker-attachments`](worker-attachments.md)。每个 Run scope 固定工具依赖代及精确 WorkspaceBinding；所有调用传入 binding.path，不读取 Authority 项目目录或 Session 表。worker 自己安装 Bash、补丁、管道进程、文件与图片组件，资源仍由各组件 Effect 持有。内部 `createWorkerExecution` 是闭包适配器，不另注册组件。
+执行器 inject worker 独占的 `local-storage`、`harness.image-assets` 和 [`computer.worker-attachments`](worker-attachments.md)。每个 Run scope 固定工具依赖代及精确 WorkspaceBinding。调用使用 binding.path，不读取 Authority 项目目录或 Session 表。内部 `createWorkerExecution` 是闭包适配器，不另注册组件。
 
-四个工具资源组件来自独立 `@anybox/computer-tools` 包；来源参数先经纯 adapter 转换为中立文件/进程操作。`computer-worker-tool-images` 将 `harness.image-assets` 窄适配为 `tools.images`，详见[图片适配](../tools/image-adapter.md)。工具执行只接收必填 workspacePath 与不透明 scope，worker 不再安装只为满足工具依赖的虚假 Projects 组件。
+省略 `tools` 时，worker 装配随包发布的 `@anybox/computer-tools`。执行器进一步 inject `tools.bash`、`tools.apply-patch`、`tools.processes`、`tools.files`。来源参数先经纯 adapter 转换为中立文件和进程操作，各资源由组件 Effect 持有。`computer-worker-tool-images` 将 `harness.image-assets` 窄适配为 `tools.images`，详见[图片适配](../tools/image-adapter.md)。
 
 此根支持 Harness 私有原生后端：Windows 工具进程由 Job Object 监督，Unix 使用进程组；Bash、Processes、Files 与图片仍由现有组件持有，不新增平台组件。Windows 目录授权在 canonical 路径检查之上核对真实目录身份，同时保留设备 ceiling 与批准 scope 的交集，junction 与大小写别名不能扩大范围。平台配置、宿主启动边界及分轮验证见[原生平台支持](../../native-platform-support.md)。
 
-## 只读工具支持报告
+## 发行版按系统选择工具
 
-`info()` 返回稳定 workerId、本次 bootId、平台与架构，并可带 `toolManifest`。清单从本根实际装配的工具执行适配导出，包含 `schemaVersion/revision/tools/constraints`，逐项报告工具 ID、契约版本、定义摘要 `definitionHash` 及执行器 `executor`（`bash/processes/files/apply-patch`），同时公开管道命令、无独立后台作业、非文件系统沙箱、UTF-8 文本和 JPEG/PNG/WebP 静态图片等约束。定义摘要由受信 ToolDefinition 的 JSON 字节计算 SHA-256；清单修订按工具 ID 排序后计算。未升级的 worker 缺少该字段时，调用方将支持状态保留为未知。定义与校验见 [tool-support.ts](../../../packages/app-harness/src/core/computer/tool-support.ts)。
+Anybox Harness 和 Personal Agent 共用 [Worker 运行时](../../../packages/computer-runtime/src/index.ts)。[构建脚本](../../../scripts/computer-providers.mjs)只将目标平台的实现编入运行时，同时[编译对应的 Shell 适配](../../../packages/computer-tools/scripts/build-tools.mjs)和原生监督器。Node 发行包、桌面打包目录和独立应用包均排除三个平台源码工作区。发行时核对平台、架构和工具实现摘要。
 
-报告只表示该 boot 实现这些契约，不执行命令或探测项目，不证明 Shell/依赖当前就绪，也不授予调用权限。读取报告不创建 Run、操作账本或 WorkspaceBinding。实际工具声明、授权复核、接纳和执行仍走下述原有流程；宿主不加载 worker 提供的任意工具 schema 或代码。环境侧投影与边界见[执行环境管理](environments.md#工具支持清单)。
+Worker 启动时探测本机依赖，按同一份结果注册处理器并发布[工具目录](environments.md#工具支持清单)。项目绑定到远端时只认远端的报告。客户端系统与 Agent 服务所在系统均不改变远端选择。应用保留 19 项来源工具的通用偏好，实际可选工具以每台电脑的报告和批准范围为准。
+
+| Worker 所在系统 | 默认命令 | 专用查询 | 满足依赖时的目录总数 |
+| --- | --- | --- | --- |
+| [macOS](../../../packages/computer-macos/src/index.ts) | Bash | `macos.system_info` 查询系统版本与架构，`macos.battery` 查询电源、电量和剩余时间，`macos.disk_info` 查询工作区所在卷的容量 | 22 |
+| [Linux](../../../packages/computer-linux/src/index.ts) | Bash | `linux.system_info` 查询发行版与内核，`linux.memory` 查询内存、交换区和可用的 cgroup v2 限额，`linux.load` 查询负载与运行时长，`linux.filesystem` 查询工作区磁盘，`linux.service_status` 查询一项 systemd 服务 | 23 或 24 |
+| [Windows](../../../packages/computer-windows/src/index.ts) | PowerShell 7 | `windows.system_info` 查询系统版本、内存和启动时间，`windows.drives` 查询本地磁盘，`windows.services` 查询服务，`windows.processes` 查询进程名、PID 和工作集 | 20 |
+
+Windows 省略固定使用 Bash 的 `anybox.bash`、`claude-code.Bash` 和 `deepseek-harness.bash`。通用命令 `codex.exec_command` 默认使用 PowerShell 7，需已安装或配置对应运行时。旧会话固定的工具若在新目录中缺失，须调整偏好后新建会话。原始记录保留，已有操作仍按原身份查回。Windows 只在生成目录时调用绝对路径的 `pwsh.exe --version`，最多等待 3 秒。检测不到 PowerShell 7 时省略四项专用查询和 Codex 命令对。macOS 和 Linux 缺少可执行的 Bash 时省略所有依赖 Bash 的命令工具。macOS 按系统程序是否可执行筛选查询。Linux 按 `/proc` 文件可读性筛选内存和负载查询，只有检测到 systemd 运行目录、控制套接字和可执行的 systemctl 时才提供服务查询。实际访问取决于本机服务状态与权限。
+
+专用查询全部只读，可在[Agent 工具](../tools/execution-environments.md)单独授权并选用，无需命令权限。Linux 服务查询要求 `{"unit":"nginx.service"}` 这样的完整服务名。Windows 盘符过滤参数为 `letter`，服务和进程支持 `name` 精确匹配、`offset` 与 `limit` 分页，默认 25 项、最多 100 项，分别可再按 `status` 或 `pid` 筛选。其余查询使用空对象。无电池的 Mac 报告电源类型及 `battery: null`。
+
+[系统查询适配](../../../packages/computer-shared/src/index.ts)直接读取受限字段或执行固定的系统程序。Windows 查询经 PowerShell 7 的固定脚本执行，过滤参数作为环境数据传入。命令查询输出上限 256 KiB，15 秒后请求终止，取消后继续等待原生监督器的实际退出。文件查询等待读取和关闭完成。此处没有增加服务组件或持久状态。
+
+## 由 Worker 提供工具
+
+Anybox Harness 与 Personal Agent 的 `openComputerWorker(directory, { tools })` 都接受 [ComputerWorkerTool 数组](../../../packages/tool-api/src/computer.ts)。该数组决定本次启动的完整目录。传入 `[]` 只保留控制和工作区查询能力。自定义目录不安装随包的四个工具组件和工具图片适配器，也不要求进程和搜索辅助程序就绪。
+
+本机受信模块导出名为 `tools` 的数组。参见[机器状态示例](../../../examples/computer-worker-tools.mjs)和[命令行用法](../../computer-worker-management.md#装载本机工具模块)。应用代码也能在独立 worker 的启动入口直接提供同一数组。
+
+```ts
+import { openComputerWorker } from '@anybox/app-harness/core/computer/worker-server'
+import { tools } from './computer-worker-tools.mjs'
+
+const worker = await openComputerWorker('./data/status-worker', { tools })
+// 进程关闭时等待 worker.close()。
+```
+
+启动时固定每个实现和声明，拒绝工具 ID、调用名重复或 schema 无法校验的目录。`info()` 只发布 JSON 声明和稳定 workerId、本次 bootId、平台与架构。目录格式、历史兼容和目标绑定见[执行环境管理](environments.md#工具支持清单)。报告本身不授予调用权限。实现代码仅由设备所有者在 worker 进程装载。
+
+通过 `execute({ operationId, runId, sessionId, workspacePath, arguments, signal })` 执行。目录基准来自已固定的工作区。三个 ID 都作为不透明标识使用。处理器须同步返回 `{ result, cancel, done }`，其中 `result` 为解析成 `{ result: JSON值 }` 的 Promise。单次取消会触发该调用的 signal 和 cancel。每次调用必须在 done 中等待其全部资源退出，清理失败让 done 拒绝。工具可使用设备本地任意实现，修改行为时应同步更新契约版本。相同调用名在不同设备上可以有不同参数要求。
 
 ## 账本与执行提交
 
 `WorkerOperation` 事实带工具操作的 `sessionId`（来自固定声明），拨出循环据此读取并推送该操作的图片字节。`computer-worker` 迁移域归执行器，当前 v3：v1 使用独立 `worker.sqlite` 保存 Run owner、不可变 binding、scope 状态，以及 operation 声明、摘要、接纳 receipt、实际 dispatch 次数、结果、错误、ProcessRef 与图片引用；v2 在 Run 表增加 `attachment_id`，旧行默认 `local:computer`。v3 增加可空的父 Run 和工作区绑定身份，新声明在首次接纳工具的事务中固定它们。SQLite 使用跨事务排他 OS 锁；Runtime 无权打开此连接。workerId 跨启动稳定，bootId 每次启动更新；进程恢复凭证不能只由 PID 构成。
 
-接纳先校验 owner、工具契约及完整声明摘要，固定 Run placement，再同一 worker 事务创建 receipt/queued 记录。同 ID、同摘要及同 binding 返回原 receipt；冲突拒绝。启动前先耐久记录 starting 和 executeCount，再同步取得工具资源，保存 running；等 result/done 实际退出后保存终态及原始结果。重复领取返回原结果，包括固定输出范围、截断、部分补丁事实和调用时间，不再次执行或 drain 输出。
+接纳先校验 owner、声明摘要、当前目录中的工具 ID、版本、完整定义、原始调用名和参数，固定 Run placement，再同一 worker 事务创建 receipt/queued 记录。同 ID、同摘要及同 binding 返回原 receipt，原工具已下线时也能查询。排队操作在进入 starting 前再次核对当前目录，旧 boot 排队的调用不能改用不同的工具契约。启动前先耐久记录 starting 和 executeCount，再同步取得工具资源，保存 running。等 result/done 实际退出后保存终态及原始结果。重复领取返回原结果，包括固定输出范围、截断、部分补丁事实和调用时间，不再次执行或 drain 输出。
 
 `claimRun` 只允许 owner epoch 单调提升；旧 owner 的接纳、查询、stdin、取消和关闭被拒绝。提升 owner 不取消原已接纳执行；新 owner 可观察原事实。instanceGeneration、workspaceEpoch 以及整个 Run binding 也在 worker 接纳端校验，不重新解析当前机器。
 
@@ -52,11 +82,15 @@ worker 异常重启将可能开始的 starting/running 操作转为 outcome-unkn
 
 ## 构建身份与运行条件
 
-构建在 `dist/core/computer/worker-build.json` 保存确定性身份，覆盖实际 worker 代码及生产依赖字节（含工具包、Nya 与原生辅助程序）；身份在模块加载时固定。`info()` 的 `runtime` 每次核对当前构建回执、worker 自己加载的进程 helper 与搜索二进制的平台、普通文件及可执行条件，分别报告 `build-changed`、`process-unavailable` 或 `search-unavailable`。检查不启动工具进程，也不保证未来执行成功；绕过应用构建单独替换依赖内容，不保证由回执检查发现。
+构建在 `dist/core/computer/worker-build.json` 保存确定性身份，覆盖随包发布的 worker 代码及生产依赖字节（含工具包、Nya 与原生辅助程序），在模块加载时固定。外部自定义工具模块由设备所有者单独部署。`info()` 的 `runtime` 每次核对当前构建回执，随包工具还会核对进程 helper 与搜索二进制的平台、普通文件及可执行条件，分别报告 `build-changed`、`process-unavailable` 或 `search-unavailable`。检查不启动工具进程，也不保证未来执行成功。绕过应用构建单独替换依赖内容，不保证由回执检查发现。
 
 新工具在原 boot、声明及授权检查后、持久接纳前检查健康；已有 operation 的幂等事实与控制清理继续可用。远端 worker 只检查其自身运行条件，不与 harness server 的本机构建身份比较。实现位于 [构建身份](../../../packages/app-harness/src/core/computer/worker-build.ts)、[运行条件](../../../packages/app-harness/src/core/computer/worker-runtime.ts)及[身份生成脚本](../../../packages/app-harness/scripts/build-worker-identity.mjs)。
 
 ## 验证
+
+[分平台构建与独立安装](../../../tests/computer-platform-builds.test.mjs)、[本机清单](../../../tests/computer-tool-support.test.mjs)及[逐项授权到模型调用](../../../tests/native-tool-library.test.mjs)覆盖两款应用的目录选择和 Harness 请求链路。系统专项测试见 [macOS](../../../packages/computer-macos/tests/macos-tools.test.mjs)、[Linux](../../../packages/computer-linux/tests/linux-tools.test.mjs)、[Windows](../../../packages/computer-windows/tests/windows-tools.test.mjs) 和[查询取消与资源退出](../../../packages/computer-shared/tests/platform-query.test.mjs)。
+
+[自定义目录与命令行测试](../../../tests/computer-worker-native-tools.test.mjs)覆盖空目录、声明篡改、工具删除后查回、显式取消与本机模块装载。[多台电脑集成测试](../../../tests/native-computer-targets.test.mjs)让两台拨出 worker 提供同名但 schema 不同的工具，验证按设备选择、授权、模型声明和实际路由。
 
 [Worker 行为](../../../tests/computer-worker.test.mjs)与[故障注入](../../../tests/computer-worker-resume.test.mjs)验证真实独立进程、接纳去重、owner 栅栏、排队取消、固定 scope、stdin/output 重复领取、worker 故障未知事实及 Runtime SIGKILL 后接续；[worker 附着测试](../../../tests/computer-worker-attachments.test.mjs)验证按附着授权与上限拒绝。[只读查询测试](../../../tests/computer-worker-query.test.mjs)以真实 SQLite 和文件句柄验证关闭/取消/撤销等待、canonical 范围交集及远端目录上限。补丁逐文件事实及取消屏障继续由 [Apply Patch 测试](../../../tests/apply-patch-component.test.mjs)验证。完整入口为 `npm run check`。
 

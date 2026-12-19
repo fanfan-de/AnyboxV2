@@ -1,4 +1,5 @@
 import { spawn } from 'node:child_process'
+import { nativeComputerToolLimits } from '@anybox/computer-protocol'
 import { readFile, open } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -32,10 +33,11 @@ function restartReason(info: WorkerInfo): LocalComputerWorkerStatus['reason'] {
 function copyToolReport(value: unknown): JsonValue | undefined {
   try {
     const json = JSON.stringify(value)
-    if (json === undefined || Buffer.byteLength(json, 'utf8') > 16_384) return undefined
-    let remaining = 2_048
+    if (json === undefined) return undefined
+    if (Buffer.byteLength(json, 'utf8') > nativeComputerToolLimits.maxBytes) return null
+    let remaining = nativeComputerToolLimits.maxBytes
     const freeze = (item: JsonValue, depth: number): JsonValue => {
-      if (--remaining < 0 || depth > 16) throw new Error('invalid worker report')
+      if (--remaining < 0 || depth > 72) throw new Error('invalid worker report')
       if (item && typeof item === 'object') {
         for (const child of Object.values(item)) freeze(child, depth + 1)
         Object.freeze(item)
@@ -43,7 +45,7 @@ function copyToolReport(value: unknown): JsonValue | undefined {
       return item
     }
     return freeze(JSON.parse(json) as JsonValue, 0)
-  } catch { return undefined }
+  } catch { return null }
 }
 function live(pid: number): boolean {
   try { process.kill(pid, 0); return true } catch (error) { return error instanceof Error && 'code' in error && error.code === 'EPERM' }
@@ -245,6 +247,14 @@ export function connectLocalComputerWorker(options: ComputerWorkerOptions): Comp
   return {
     control,
     observedInfo: () => accepting ? observedInfo : undefined,
+    refreshInfo: () => tracked((async () => {
+      const previous = current
+      const target = await endpoint(directory)
+      if (!accepting || previous !== current || !target || !live(target.pid)) return
+      // One process can host successive boots. Invalidate its stale route before authenticating the new endpoint.
+      if (current && current.bootId !== target.bootId) current = undefined
+      await send(target, '/info', {})
+    })()),
     start: () => tracked(ensure(true).then(target => ready(target))),
     status: signal => tracked((async () => {
       if (!accepting) throw workerError('worker-observer-closed')
@@ -289,9 +299,11 @@ export function connectLocalComputerWorker(options: ComputerWorkerOptions): Comp
   }
 }
 export function createLocalComputerWorkerComponent(options: ComputerWorkerOptions): Component.Object {
-  return { name: 'personal-agent-computer-local-worker-client', apply(ctx) {
+  return { name: 'personal-agent-computer-local-worker-client', async apply(ctx) {
     const client = connectLocalComputerWorker(options)
     ctx.effect(() => () => client.closeObserver(), 'cancel and join local worker observers')
+    // A separately launched worker can already have a custom directory before the first Run.
+    await client.refreshInfo?.().catch(() => {}) // An unavailable worker stays on demand.
     ctx.provide(localComputerWorkerServiceKey, client)
     ctx.provide(localComputerWorkerControlServiceKey, client.control)
   } }

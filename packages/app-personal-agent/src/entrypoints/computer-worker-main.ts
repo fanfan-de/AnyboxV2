@@ -1,7 +1,12 @@
+import { realpath, stat } from 'node:fs/promises'
+import { isAbsolute } from 'node:path'
 import { pathToFileURL } from 'node:url'
+import type { ComputerWorkerTool } from '@anybox/tool-api/computer'
 
 export const computerWorkerUsage = `Usage: anybox-personal-agent-computer-worker <command> <directory> [attachment-id]
   serve        Run the independent worker in the foreground
+               Add --tools <absolute-module-path> after <directory> to load a trusted local module.
+               Its named tools array replaces all bundled tools for this boot only.
   start        Explicitly start the worker in the background (or reuse it)
   status       Read worker and attachment status; never starts it
   attach       Read { harnessUrl, code, ceiling } JSON from stdin
@@ -11,6 +16,19 @@ export const computerWorkerUsage = `Usage: anybox-personal-agent-computer-worker
 The legacy form computer-worker <directory> is equivalent to serve.
 Attach, permissions and revoke require a running worker. Credentials are never printed.
 `
+async function loadTools(file: string): Promise<readonly ComputerWorkerTool[]> {
+  const local = (path: string) => isAbsolute(path) && !/^[\\/]{2}/.test(path)
+  if (!local(file)) throw new Error('--tools requires an absolute local module path')
+  try {
+    const path = await realpath(file)
+    if (local(path) && (await stat(path)).isFile()) {
+      const { tools } = await import(pathToFileURL(path).href)
+      if (Array.isArray(tools)) return tools
+    }
+  } catch { /* A module error may contain private data. */ }
+  throw new Error('--tools requires a readable local module exporting a tools array')
+}
+
 async function readInput(): Promise<unknown> {
   if (process.stdin.isTTY) throw new Error('Provide JSON on stdin; do not put attach codes in command arguments')
   const chunks: Buffer[] = []
@@ -28,11 +46,13 @@ export async function main(args: readonly string[] = process.argv.slice(2)): Pro
   const commands = ['serve', 'start', 'status', 'attach', 'permissions', 'revoke', 'stop']
   const legacy = args.length === 1 && !commands.includes(args[0]!)
   const command = legacy ? 'serve' : args[0], directory = legacy ? args[0] : args[1], id = args[2]
-  const count = command === 'permissions' || command === 'revoke' ? 3 : 2
-  if (!command || !commands.includes(command) || !directory?.trim() || (!legacy && args.length !== count) || (count === 3 && !id?.trim())) throw new Error(computerWorkerUsage)
+  const custom = command === 'serve' && id === '--tools'
+  const count = custom ? 4 : command === 'permissions' || command === 'revoke' ? 3 : 2
+  if (!command || !commands.includes(command) || !directory?.trim() || directory === '--tools' || (!legacy && args.length !== count) || (count === 3 && !id?.trim())) throw new Error(computerWorkerUsage)
   if (command === 'serve') {
     const { openComputerWorker } = await import('../core/computer/worker-server.js')
-    const worker = await openComputerWorker(directory, { credentialNamespace: process.env.ANYBOX_PERSONAL_AGENT_COMPUTER_WORKER_NAMESPACE })
+    const tools = custom ? await loadTools(args[3]!) : undefined
+    const worker = await openComputerWorker(directory, { tools, credentialNamespace: process.env.ANYBOX_PERSONAL_AGENT_COMPUTER_WORKER_NAMESPACE })
     const stop = () => { void worker.close().finally(() => { if (process.connected) process.disconnect() }).catch(() => { process.exitCode = 1 }) }
     process.once('SIGINT', stop); process.once('SIGTERM', stop)
     process.send?.({ type: 'ready', ...worker.endpoint, token: undefined })

@@ -145,13 +145,16 @@ export function createWorkerDialoutComponent(options: WorkerDialoutOptions = {})
       let info: WorkerInfo
       loop.done = (async () => {
         info = await worker.info()
-        const pollHeaders = info.toolManifest ? { ...headers, [unitCapabilitiesHeader]: JSON.stringify({ computerTools: info.toolManifest }) } : headers
+        // V2 contains Unicode descriptions and schemas; it cannot fit into a bounded ASCII header.
+        const pollRequest = info.toolManifest?.schemaVersion === 2
+          ? { method: 'POST' as const, headers, body: JSON.stringify({ computerTools: info.toolManifest }) }
+          : { method: 'GET' as const, headers: info.toolManifest ? { ...headers, [unitCapabilitiesHeader]: JSON.stringify({ computerTools: info.toolManifest }) } : headers }
         let backoff = 1_000
         while (!abort.signal.aborted) {
           try {
             const waitMs = options.pollWaitMs ?? transportLimits.defaultWaitMs
             const query = new URLSearchParams({ unitId: info.workerId, bootId: info.bootId, platform: info.platform, architecture: info.architecture, waitMs: String(waitMs) })
-            const response = await http(`${unitApiUrl(attachment.harnessUrl, 'poll')}?${query}`, { method: 'GET', headers: pollHeaders }, waitMs + (options.requestTimeoutMs ?? 30_000), abort.signal)
+            const response = await http(`${unitApiUrl(attachment.harnessUrl, 'poll')}?${query}`, pollRequest, waitMs + (options.requestTimeoutMs ?? 30_000), abort.signal)
             if (response.status === 401 || (response.status === 409 && errorCode(response.body) === 'unit-attachment-state')) {
               // The harness server no longer honours this attachment: stop accepting and drop the credential.
               loop.state = 'revoked'; loop.lastError = errorCode(response.body) ?? 'unit-credential-invalid'

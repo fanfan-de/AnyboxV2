@@ -2,6 +2,32 @@ import { environmentToolKey, targetKey } from './contracts.js'
 import type { EnvironmentTool, GrantChange } from './contracts.js'
 import type { EnvironmentAccessView, EnvironmentSelection, EnvironmentTarget } from './management.js'
 
+/** One CSV row. A blank field has different permission semantics from an invalid list. */
+export function parseToolIdList(value: string): readonly string[] | undefined {
+  if (!value.trim()) return []
+  const ids = new Set<string>()
+  const field = /(?:\s*"((?:[^"]|"")*)"\s*|([^",]*))(?:,|$)/y
+  while (field.lastIndex < value.length) {
+    const match = field.exec(value)
+    if (!match) return undefined
+    const id = match[1]?.replaceAll('""', '"') ?? match[2].trim()
+    if (!id.trim()) return undefined
+    ids.add(id)
+  }
+  return [...ids]
+}
+
+export function formatToolIdList(ids: readonly string[]): string {
+  return ids.map(id => /[",]/.test(id) || id.trim() !== id ? '"' + id.replaceAll('"', '""') + '"' : id).join(', ')
+}
+
+export function reportedToolLabel(tool: { readonly toolId: string; readonly shell?: 'bash' | 'pwsh' }, allowed?: ReadonlySet<string>) {
+  const shell = tool.shell === 'pwsh' ? ' · PowerShell 7' : tool.shell === 'bash' ? ' · Bash' : ''
+  return tool.toolId + shell + (allowed && !allowed.has(tool.toolId) ? '（超出工具范围）' : '')
+}
+
+export const invalidToolIdList = '请检查工具 ID。含逗号的 ID 请用英文双引号括起，ID 内的双引号请写两次。'
+
 interface Options {
   api<T>(path: string, body?: object): Promise<T>
   messageFor(error: unknown): string
@@ -15,6 +41,7 @@ interface Draft {
   environments: Set<string>
   picked: Map<string, Set<string>>
   targeted: Map<string, Set<string>>
+  computerDefaults?: readonly string[]
   connections?: readonly McpConnection[]
   newConnection: { transport: 'http' | 'stdio'; name: string; endpoint: string; command: string; args: string; cwd: string }
   open: Set<string>
@@ -90,8 +117,11 @@ function targetEnvironment(key: string): string {
 }
 
 function selectedTargetKeys(selection: EnvironmentSelection, includeEmpty = false) {
-  return Object.entries(selection.toolIdsByTarget ?? {}).filter(([key, ids]) =>
-    (includeEmpty || ids.length > 0) && selection.environmentIds.includes(targetEnvironment(key))).map(([key]) => key)
+  // Projects choose the Computer. Its preferences follow the Agent on each continuous Run.
+  return Object.entries(selection.toolIdsByTarget ?? {}).flatMap(([key, ids]) => {
+    const env = targetEnvironment(key)
+    return env !== 'computer' && (includeEmpty || ids.length > 0) && selection.environmentIds.includes(env) ? [key] : []
+  })
 }
 
 function sameSelection(left: EnvironmentSelection, right: EnvironmentSelection) {
@@ -321,7 +351,7 @@ export function mountEnvironmentAccess(panel: HTMLElement, options: Options) {
         if (target.environmentId === 'model-search') details.append(section('p', '搜索由模型提供方执行。撤权会阻止后续发送，已提交的搜索以提供方回执为准。'))
         for (const tool of target.tools) {
           const key = environmentToolKey(tool)
-          const label = toolLabel(tool.environmentId, tool.toolId) + (tool.environmentId === 'mcp' ? '' : ' · ' + tool.version.split('@')[0])
+          const label = toolLabel(tool.environmentId, tool.toolId) + (tool.environmentId === 'mcp' ? '' : ' · ' + tool.version.replace(/@[0-9a-f]{64}$/, ''))
           const row = choice(key, label, draft.tools.has(key), draft.busy || !!draft.pendingId || dirty.preference, selected => {
             if (selected) draft.tools.set(key, tool)
             else draft.tools.delete(key)
@@ -351,24 +381,36 @@ export function mountEnvironmentAccess(panel: HTMLElement, options: Options) {
           if (selected) draft.environments.add(env)
           else draft.environments.delete(env)
         }))
-        if (env === 'computer') continue
         const availableTargets = new Map(view.targets.filter(target => target.environmentId === env && target.selectionId !== undefined)
           .map(target => [targetKey(env, target.selectionId!), target]))
         const targetKeys = new Set([...availableTargets.keys(), ...[...draft.targeted.keys()].filter(key => targetEnvironment(key) === env)])
-        if (targetKeys.size || env === 'mcp') {
+        if (targetKeys.size || env === 'mcp' || env === 'computer') {
           for (const key of targetKeys) {
             const target = availableTargets.get(key)
-            const selected = draft.targeted.get(key) ?? new Set<string>()
-            const offered = new Set(target?.tools.map(tool => tool.toolId) ?? [])
+            const offered = new Map(target?.tools.map(tool => [tool.toolId, tool]))
+            const inherited = env === 'computer' && !draft.targeted.has(key)
+            const selected = draft.targeted.get(key) ?? new Set(inherited ? draft.computerDefaults?.filter(id => offered.has(id)) : [])
             const label = target?.name ?? (JSON.parse(key) as [string, string])[1]
             const details = group('preference:target:' + key, label + '的工具偏好')
-            for (const toolId of new Set([...offered, ...selected])) details.append(choice(JSON.stringify(['pick-target', key, toolId]),
-              toolLabel(env, toolId) + (offered.has(toolId) ? '' : '（不可用）'), selected.has(toolId), false, on => {
-                if (on) selected.add(toolId)
-                else selected.delete(toolId)
-                if (selected.size) draft.targeted.set(key, selected)
-                else draft.targeted.delete(key)
-              }))
+            if (env === 'computer') {
+              details.append(section('small', target ? target.selectionId : '当前电脑不可用。'))
+              if (inherited) details.append(section('p', draft.computerDefaults
+                ? '沿用 Agent 的默认工具偏好。勾选或取消后，这台电脑将单独保存偏好。'
+                : '尚未读取默认偏好，请在下方的 Computer 默认工具偏好中重新加载。'))
+              else details.append(button('恢复默认工具偏好', false, () => { draft.targeted.delete(key); render() }))
+            }
+            for (const toolId of new Set([...offered.keys(), ...selected])) {
+              const tool = offered.get(toolId)
+              const status = !tool ? '（不可用）' : env === 'computer' && !draft.tools.has(environmentToolKey(tool)) ? '（未授权）' : ''
+              details.append(choice(JSON.stringify(['pick-target', key, toolId]), toolLabel(env, toolId) + status,
+                selected.has(toolId), inherited && !draft.computerDefaults, on => {
+                  if (on) selected.add(toolId)
+                  else selected.delete(toolId)
+                  // An explicit empty Computer selection suppresses default tools.
+                  if (selected.size || env === 'computer') draft.targeted.set(key, selected)
+                  else draft.targeted.delete(key)
+                }))
+            }
             preferences.append(details)
           }
           continue
@@ -431,6 +473,12 @@ export function mountEnvironmentAccess(panel: HTMLElement, options: Options) {
     }
   }
   return {
+    setComputerDefaults(id: string, toolIds: readonly string[]) {
+      const draft = drafts.get(id)
+      if (!draft || draft.computerDefaults === toolIds) return
+      draft.computerDefaults = toolIds
+      if (active === id) render()
+    },
     selectAgent(id: string, name?: string) {
       if (disposed) return
       const existing = drafts.get(id)

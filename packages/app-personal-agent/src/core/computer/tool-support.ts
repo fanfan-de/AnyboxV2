@@ -1,5 +1,16 @@
+import { createWorkerToolset } from '@anybox/computer-runtime'
+import { resolveRuntimeDirectory } from '../platform/runtime-path.js'
 import { createHash } from 'node:crypto'
 import { listTools } from '@anybox/computer-tools/contracts'
+import { parseNativeComputerToolManifest, type NativeComputerToolManifest } from '@anybox/computer-protocol'
+export { createNativeComputerToolManifest, type NativeComputerTool, type NativeComputerToolManifest } from '@anybox/computer-protocol'
+
+export type ComputerToolManifest = LegacyComputerToolManifest | NativeComputerToolManifest
+
+/** Default distribution only. A worker may instead provide its own complete directory (including none). */
+export function defaultComputerToolManifest(): NativeComputerToolManifest {
+  return createWorkerToolset(undefined, { runtimeDirectory: resolveRuntimeDirectory() }).toolManifest
+}
 
 export type ComputerToolExecutor = 'bash' | 'processes' | 'files' | 'apply-patch'
 
@@ -46,7 +57,7 @@ const constraints = Object.freeze({
 })
 
 /** Reports contract implementation, not permissions, installed dependencies or readiness. */
-export interface ComputerToolManifest {
+export interface LegacyComputerToolManifest {
   readonly schemaVersion: 1
   readonly revision: string
   readonly tools: readonly ComputerToolContract[]
@@ -63,7 +74,7 @@ const contracts = new Map(listTools().flatMap(tool => {
 }))
 
 /** A tool set has a stable revision regardless of caller or object key order. */
-export function createComputerToolManifest(toolIds: readonly string[] = [...contracts.keys()]): ComputerToolManifest {
+export function createComputerToolManifest(toolIds: readonly string[] = [...contracts.keys()]): LegacyComputerToolManifest {
   if (!Array.isArray(toolIds) || toolIds.length > computerToolManifestLimits.maxTools || new Set(toolIds).size !== toolIds.length) {
     throw new TypeError('invalid Computer tool set')
   }
@@ -85,10 +96,11 @@ function exactKeys(value: Record<string, unknown>, keys: readonly string[]): boo
   return Object.keys(value).length === keys.length && keys.every(key => Object.hasOwn(value, key))
 }
 
-/** Accept only known immutable contracts; foreign schemas and implementation code never cross this boundary. */
+/** V2 carries complete declarations. Only legacy v1 reports need the historical built-in catalog. */
 export function parseComputerToolManifest(value: unknown): ComputerToolManifest | undefined {
   try {
     const input = record(value)
+    if (input?.schemaVersion === 2) return parseNativeComputerToolManifest(input)
     if (!input || !exactKeys(input, ['schemaVersion', 'revision', 'tools', 'constraints']) || input.schemaVersion !== 1 ||
       typeof input.revision !== 'string' || !/^[0-9a-f]{64}$/.test(input.revision) || !Array.isArray(input.tools) ||
       input.tools.length > computerToolManifestLimits.maxTools) return undefined

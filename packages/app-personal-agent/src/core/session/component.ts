@@ -1,3 +1,5 @@
+import { localComputerWorkerServiceKey, type ComputerWorkerPort } from '../computer/worker-port.js'
+import { matchesBundledTool } from '../tool-environments/computer.js'
 import { createTargetedToolManagement } from '@anybox/execution-environments/management'
 import { environmentManagerKey } from '../tool-environments/access.js'
 import type { ExecutionEnvironmentManager } from '@anybox/execution-environments'
@@ -57,7 +59,11 @@ export function createSessionComponent(inputs: RuntimeInputs, environmentSource?
       }, images, files, deps[computerOperationsServiceKey], deps[unitAttachmentsServiceKey], environments, manager, bindings, assembly?.runTargets)
       const functionsFor = (units: readonly import('../unit/port.js').UnitAttachment[]) =>
         bindings?.available(assembly?.inventoryTargets(units)) ?? []
-      const availableFunctions = async () => functionsFor(await deps[unitAttachmentsServiceKey].list())
+      const refreshLocal = () => (deps[localComputerWorkerServiceKey] as ComputerWorkerPort | undefined)?.refreshInfo?.()
+      const availableFunctions = async () => {
+        await refreshLocal()
+        return functionsFor(await deps[unitAttachmentsServiceKey].list())
+      }
       if (manager && assembly) {
         const attachments = deps[unitAttachmentsServiceKey]
         const known = await attachments.list()
@@ -72,7 +78,7 @@ export function createSessionComponent(inputs: RuntimeInputs, environmentSource?
           }))
           for (const seed of seeds) manager.seedIn(tx, seed.id, offered.filter(tool =>
             assembly.trustedConfigurationEnvironmentIds.has(tool.environmentId) && seed.environments.includes(tool.environmentId) &&
-            (tool.environmentId !== 'computer' || seed.selection.toolIds.includes(tool.toolId))))
+            (tool.environmentId !== 'computer' || seed.selection.toolIds.includes(tool.toolId) && matchesBundledTool(tool))))
         })
       }
       let accepting = true
@@ -242,6 +248,7 @@ export function createSessionComponent(inputs: RuntimeInputs, environmentSource?
             const agent = requireAgent(agentId)
             const project = projectId === undefined ? await projects.openAgentWorkspace(agent.id) :
               await projects.requireAvailable(nonEmpty(projectId, 'projectId'), agent.id)
+            if (project.computerAttachmentId === 'local:computer') await refreshLocal()
             return withEffectiveModel(await records.openAgentSession(inputs.newId(), project.id, agent.id, inputs.now(), agent.environmentIds))
           })
         },
@@ -252,8 +259,8 @@ export function createSessionComponent(inputs: RuntimeInputs, environmentSource?
           })
         },
         listArchivedSessions: () => track(() => records.listArchivedSessions()),
-        getSession: id => track(async () => {
-          const session = await records.getSession(id)
+        getSession: (id, projectId) => track(async () => {
+          const session = await records.getSession(id, projectId)
           return session ? withEffectiveModel(session) : undefined
         }),
         listSessions: projectId => track(async () => {

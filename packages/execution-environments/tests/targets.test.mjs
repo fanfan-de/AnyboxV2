@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { checkedTargetToolPreferences, createFunctionBindings, resolveRunAccess, targetKey } from '../dist/bindings.js'
 import { createToolEnvironmentCatalog, createToolRegistry, parseToolEnvironmentSnapshot } from '../dist/catalog.js'
-import { managedModelTools } from '../dist/run-policy.js'
+import { createToolAccessPlanner, managedModelTools } from '../dist/run-policy.js'
 
 const manifest = { environmentId: 'targeted', version: '1', tools: [] }
 const makeTarget = (selectionId, epoch = 1) => ({
@@ -340,4 +340,32 @@ test('a contextual provider dispatches and restores the same tool ID in distinct
     assert.deepEqual(exits, targets.map(target => [target, true]))
   }
   assert.deepEqual(opened, [['open', targets[0]], ['open', targets[1]], ['restore', targets[0]], ['restore', targets[1]]])
+})
+
+test('contextual directories resolve transitive dependencies per target at selection, authorization and send', () => {
+  const ids = ['action', 'prepare', 'read', 'extra']
+  const target = { ...first, tools: ids.map(toolId => ({ toolId, version: '1',
+    definition: { name: toolId, parameters: { type: 'object' } } })),
+    dependencies: new Map([['action', ['prepare']], ['prepare', ['read']], ['read', []], ['extra', []]]) }
+  const registry = createToolRegistry('test', tools => tools.register({
+    kind: 'contextual', catalog: { descriptor: manifest }, inject: ['device'],
+    targets: deps => [deps.device], runtime: { bind() { assert.fail('selection cannot open the worker') } },
+  }))
+  const { catalog, bindings } = registry.describe({ device: target })
+  const key = targetKey(manifest.environmentId, target.selectionId)
+  const placements = new Map([[manifest.environmentId, target.selectionId]])
+  const snapshot = chosen => catalog.snapshot([manifest.environmentId], undefined, { [key]: chosen }, undefined, placements)
+  assert.deepEqual(snapshot(['action', 'prepare']).environments[0].tools, [])
+  const selection = snapshot(ids)
+  const plan = createToolAccessPlanner(() => selection, () => assert.fail('native dependencies override historical defaults'))
+  const input = { tools: target.tools.map(tool => tool.definition) }
+  const pinned = new Map([[manifest.environmentId, target.targetId]])
+  const grants = { agentId: 'agent', revision: 1,
+    grants: bindings.available().filter(tool => tool.toolId !== 'read').map(tool => ({ tool, generation: 1 })) }
+  const { access, initialization } = plan(bindings, grants, input, pinned, undefined, false)
+  assert.deepEqual(initialization.tools.map(tool => tool.name), ['extra'])
+  assert.throws(() => plan(bindings, grants, input, pinned, undefined, true), { code: 'environment-authorization-changed' })
+  bindings.assertCurrentTargetedAccess(selection.environments, access)
+  target.dependencies.set('extra', ['read'])
+  assert.throws(() => bindings.assertCurrentTargetedAccess(selection.environments, access), { code: 'environment-authorization-changed' })
 })

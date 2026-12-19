@@ -3,6 +3,7 @@ import type { Api } from './client-types.js'
 import type { UnitAttachment, UnitScope } from '../core/unit/domain.js'
 import type { ComputerEnvironment, ComputerEnvironments } from '../core/computer/environments.js'
 import { createPageRequests } from './page-lifecycle.js'
+import { formatToolIdList, invalidToolIdList, parseToolIdList, reportedToolLabel } from './vendor/environment-settings.js'
 import type { LocalComputerWorkerStatus } from '../core/computer/worker-port.js'
 
 const environmentLabel = (environment: ComputerEnvironment): string => environment.origin === 'local' ? '本机（默认）'
@@ -80,7 +81,7 @@ export function setupLocalAttachments(source: Api, messageFor: (error: unknown) 
   const urlLabel = el('label', '目标执行设备地址（HTTPS）'), urlInput = el('input'); urlInput.type = 'url'; urlInput.required = true; urlLabel.append(urlInput)
   const codeLabel = el('label', '附着码'), codeInput = el('input'); codeInput.type = 'password'; codeInput.required = true; codeInput.autocomplete = 'off'; codeLabel.append(codeInput)
   const projectsLabel = el('label', '允许对方访问的目录（每行一个绝对路径，留空表示不限）'), projectsInput = el('textarea'); projectsInput.rows = 3; projectsLabel.append(projectsInput)
-  const toolsLabel = el('label', '允许对方使用的工具契约 ID（逗号分隔，留空表示不限）'), toolsInput = el('input'); toolsInput.type = 'text'; toolsLabel.append(toolsInput)
+  const toolsLabel = el('label', '允许对方使用的工具契约 ID（逗号分隔，含逗号的 ID 用英文双引号括起，留空表示不限）'), toolsInput = el('input'); toolsInput.type = 'text'; toolsLabel.append(toolsInput)
   const attachButton = el('button', '附着', 'primary-button'); attachButton.type = 'submit'
   form.append(el('p', '在对方执行设备的「执行环境」中生成附着码，再填写地址和附着码。', 'settings-hint'), urlLabel, codeLabel, projectsLabel, toolsLabel, attachButton)
   connection.append(el('summary', '连接到其他执行设备'), form)
@@ -113,8 +114,8 @@ export function setupLocalAttachments(source: Api, messageFor: (error: unknown) 
           const editor = el('form', undefined, 'execution-environment-form'), projectLabel = el('label', '目录（每行一个，留空表示不允许）'), projects = el('textarea')
           projects.rows = 3; projects.value = attachment.ceiling.projects === 'all' ? '' : attachment.ceiling.projects.join('\n'); projectLabel.append(projects)
           const allProjectsLabel = el('label', '不限目录', 'computer-grant-toggle'), allProjects = el('input'); allProjects.type = 'checkbox'; allProjects.checked = attachment.ceiling.projects === 'all'; allProjectsLabel.append(allProjects)
-          const toolLabel = el('label', '工具契约 ID（逗号分隔，留空表示不允许）'), tools = el('input')
-          tools.value = attachment.ceiling.tools === 'all' ? '' : attachment.ceiling.tools.join(', '); toolLabel.append(tools)
+          const toolLabel = el('label', '工具契约 ID（逗号分隔，含逗号的 ID 用英文双引号括起，留空表示不允许）'), tools = el('input')
+          tools.value = attachment.ceiling.tools === 'all' ? '' : formatToolIdList(attachment.ceiling.tools); toolLabel.append(tools)
           const allToolsLabel = el('label', '不限工具', 'computer-grant-toggle'), allTools = el('input'); allTools.type = 'checkbox'; allTools.checked = attachment.ceiling.tools === 'all'; allToolsLabel.append(allTools)
           projects.disabled = allProjects.checked; tools.disabled = allTools.checked
           allProjects.addEventListener('change', () => { projects.disabled = allProjects.checked }); allTools.addEventListener('change', () => { tools.disabled = allTools.checked })
@@ -122,7 +123,12 @@ export function setupLocalAttachments(source: Api, messageFor: (error: unknown) 
           const cancel = el('button', '取消', 'secondary-button'); cancel.type = 'button'
           cancel.addEventListener('click', () => render())
           editor.append(allProjectsLabel, projectLabel, allToolsLabel, toolLabel, el('p', '保存后会取消并等待该附着的当前工具执行退出。新请求使用新的权限上限。', 'settings-hint'), save, cancel)
-          editor.addEventListener('submit', event => { event.preventDefault(); void view.permissions(attachment.attachmentId, { projects: allProjects.checked ? 'all' : parseGrantList(projects.value), tools: allTools.checked ? 'all' : parseGrantList(tools.value) }).catch(() => {}) })
+          editor.addEventListener('submit', event => {
+            event.preventDefault()
+            const allowed = allTools.checked ? 'all' : parseToolIdList(tools.value)
+            if (!allowed) return setNotice(invalidToolIdList)
+            void view.permissions(attachment.attachmentId, { projects: allProjects.checked ? 'all' : parseGrantList(projects.value), tools: allowed }).catch(() => {})
+          })
           row.replaceChildren(el('strong', attachment.harnessUrl), editor)
         })
         const revoke = el('button', '撤销附着', 'secondary-button'); revoke.type = 'button'
@@ -184,7 +190,9 @@ export function setupLocalAttachments(source: Api, messageFor: (error: unknown) 
     event.preventDefault()
     const code = codeInput.value.trim()
     codeInput.value = ''
-    void view.attach({ harnessUrl: urlInput.value.trim(), code, projects: parseGrantList(projectsInput.value), tools: parseGrantList(toolsInput.value) }).catch(() => {})
+    const tools = parseToolIdList(toolsInput.value)
+    if (!tools) return setNotice(invalidToolIdList)
+    void view.attach({ harnessUrl: urlInput.value.trim(), code, projects: parseGrantList(projectsInput.value), tools }).catch(() => {})
   })
   void view.refresh()
   return view
@@ -253,7 +261,7 @@ export function setupUnitsSettings(source: Api | undefined, messageFor: (error: 
   const connect = el('details', undefined, 'execution-environment-disclosure')
   const form = el('form', undefined, 'execution-environment-form')
   const projectsLabel = el('label', '允许访问的目录（每行一个绝对路径，留空表示不限）'), projectsInput = el('textarea'); projectsInput.rows = 3; projectsLabel.append(projectsInput)
-  const toolsLabel = el('label', '允许的工具契约 ID（逗号分隔，留空表示不限）'), toolsInput = el('input'); toolsInput.type = 'text'; toolsLabel.append(toolsInput)
+  const toolsLabel = el('label', '允许的工具契约 ID（逗号分隔，含逗号的 ID 用英文双引号括起，留空表示不限）'), toolsInput = el('input'); toolsInput.type = 'text'; toolsLabel.append(toolsInput)
   const issueButton = el('button', '生成附着码', 'primary-button'); issueButton.type = 'submit'
   const once = el('p', undefined, 'token-once'); once.hidden = true
   once.setAttribute('role', 'status')
@@ -289,8 +297,10 @@ export function setupUnitsSettings(source: Api | undefined, messageFor: (error: 
       const details = el('details', undefined, 'execution-environment-disclosure'); details.append(el('summary', '身份与权限'), el('p', environment.environmentId))
       if (attachment) details.append(el('p', describeAttachment(attachment)))
       const support = environment.toolSupport
+      const scope = attachment?.scope
+      const allowed = scope?.kind === 'computer' && scope.tools !== 'all' ? new Set(scope.tools) : undefined
       details.append(el('p', support?.state === 'reported'
-        ? 'Worker 最近报告的工具：' + (support.manifest.tools.map(tool => tool.toolId).join('、') || '无')
+        ? 'Worker 最近报告的工具：' + (support.manifest.tools.map(tool => reportedToolLabel(tool, allowed)).join('、') || '无')
         : '尚未收到可用的 Worker 工具报告。'))
       details.append(el('p', '命令以执行设备的系统账户运行。项目目录限制用于工具准入，不提供操作系统级文件隔离。'))
       row.append(rowHeading, details)
@@ -370,7 +380,9 @@ export function setupUnitsSettings(source: Api | undefined, messageFor: (error: 
   }
   form.addEventListener('submit', event => {
     event.preventDefault()
-    void view.issue({ projects: parseGrantList(projectsInput.value), tools: parseGrantList(toolsInput.value) }).catch(() => {})
+    const tools = parseToolIdList(toolsInput.value)
+    if (!tools) { clearIssuedCode(); return setNotice(invalidToolIdList) }
+    void view.issue({ projects: parseGrantList(projectsInput.value), tools }).catch(() => {})
   })
   refreshButton.addEventListener('click', () => { if (!busy) void view.refresh() })
   void view.refresh()

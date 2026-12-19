@@ -1,3 +1,13 @@
+import { createHash } from 'node:crypto'
+import { currentComputerManifest } from '../computer/environments.js'
+import { defaultComputerToolManifest } from '../computer/tool-support.js'
+import type { ComputerToolManifest } from '../computer/tool-support.js'
+import { localComputerWorkerServiceKey, type ComputerWorkerPort } from '../computer/worker-port.js'
+import { unitTransportServiceKey, type UnitTransportPort } from '../unit/transport-component.js'
+import { unitAttachmentsServiceKey, type UnitAttachmentsPort } from '../unit/port.js'
+import { functionKey } from '@anybox/execution-environments/bindings'
+import type { EnvironmentTool } from '@anybox/execution-environments/contracts'
+import type { TargetedToolEnvironmentTarget } from '@anybox/execution-environments/catalog'
 import type { ToolDescriptor } from '@anybox/tool-api'
 import type { ContextualToolEnvironment, ToolEnvironmentSnapshot, ToolEnvironmentSnapshotTool } from '@anybox/execution-environments/catalog'
 import { parseToolEnvironmentSnapshot, originalToolDescriptor } from '@anybox/execution-environments/catalog'
@@ -5,8 +15,8 @@ import { targetKey, environmentError } from '@anybox/execution-environments/cont
 import type { ProjectWorkspace } from '../project/component.js'
 import type { NativeInitialization } from '../run/program.js'
 import { getToolById, legacyToolSelection } from '../tool/catalog.js'
-import { computerToolEnvironmentCatalogEntry, computerToolEnvironmentId, computerToolTarget,
-  createComputerToolEnvironment as createComputerProvider } from '@anybox/computer-tools/environment'
+import { computerToolEnvironmentCatalogEntry, computerToolEnvironmentDescriptor } from '@anybox/computer-tools/environment'
+import { bindComputerOperations, computerToolEnvironmentId, computerToolTarget } from '@anybox/computer-protocol'
 import type { FunctionBindingTarget } from '@anybox/execution-environments/bindings'
 import type { ToolRegistration } from '@anybox/execution-environments/catalog'
 import { computerOperationsServiceKey } from '../computer/operations-port.js'
@@ -21,8 +31,8 @@ import type { PrepareRunToolEnvironment, RunToolTargets, ToolEnvironmentRuntimeB
 import { attachmentBinding, localAttachmentId } from '../unit/domain.js'
 import type { RunUnitBinding, RunUnitBindings, UnitAttachment } from '../unit/port.js'
 
-export { computerToolEnvironmentCatalogEntry, computerToolEnvironmentDescriptor, computerToolEnvironmentId,
-  computerToolEnvironmentVersion, computerToolTarget } from '@anybox/computer-tools/environment'
+export { computerToolEnvironmentCatalogEntry, computerToolEnvironmentDescriptor } from '@anybox/computer-tools/environment'
+export { computerToolEnvironmentId, computerToolEnvironmentVersion, computerToolTarget } from '@anybox/computer-protocol'
 
 export const computerRunTargets: RunToolTargets = units => {
   const targets = new Map<string, string>()
@@ -33,7 +43,8 @@ export const computerRunTargets: RunToolTargets = units => {
 
 /** Bind the model's declarations at Session creation while keeping grants keyed by the original contract. */
 export function bindComputerWorkspaces(snapshot: ToolEnvironmentSnapshot, selected: readonly ProjectWorkspace[],
-  attachmentFor: (attachmentId: string) => UnitAttachment | undefined): ToolEnvironmentSnapshot {
+  attachmentFor: (attachmentId: string) => UnitAttachment | undefined,
+  toolsFor?: (attachmentId: string) => readonly ToolDescriptor[]): ToolEnvironmentSnapshot {
   if (selected.length < 2) return snapshot
   if (!snapshot.environments.some(entry => entry.environmentId === computerToolEnvironmentId)) throw environmentError('environment-target-unavailable', 409)
   const ordered = orderedWorkspaces(selected)
@@ -44,14 +55,15 @@ export function bindComputerWorkspaces(snapshot: ToolEnvironmentSnapshot, select
       if (!attachment || attachment.unitKind !== 'computer') throw environmentError('environment-target-unavailable', 409)
       const targetId = computerToolTarget(attachmentBinding(attachment))
       const ceiling = attachment.scope?.kind === 'computer' ? attachment.scope.tools : []
-      const candidates = entry.tools.filter(tool => ceiling === 'all' || ceiling.includes(tool.toolId))
+      const candidates = (toolsFor?.(attachment.attachmentId) ?? entry.tools).filter(tool => ceiling === 'all' || ceiling.includes(tool.toolId))
       const supported = new Set(candidates.map(tool => tool.toolId))
-      const tools = candidates.filter(tool => getToolById(tool.toolId)?.dependencies.every(id => supported.has(id)))
+      const tools = toolsFor ? candidates : candidates.filter(tool => getToolById(tool.toolId)?.dependencies.every(id => supported.has(id)))
       if (!tools.length) throw environmentError('environment-target-unavailable', 409)
       const prefix = workspace.primary ? 'main__' : 'workspace' + (index + 1) + '__'
       return tools.map(tool => {
         const originalName = tool.definition.name
-        const name = prefix + originalName
+        const name = (prefix + originalName).length <= 64 ? prefix + originalName :
+          prefix + originalName.slice(0, 51 - prefix.length) + '_' + createHash('sha256').update(originalName).digest('hex').slice(0, 12)
         return { ...tool, definition: { ...tool.definition, name }, targetId, workspaceBindingId: workspace.id, originalName }
       })
     })
@@ -72,7 +84,8 @@ export function computerOperationBinding(initialization: NativeInitialization, n
   if (!tool) return
   if (tool.workspaceBindingId === undefined) {
     if (units?.workspaces) throw environmentError('environment-target-unavailable', 409)
-    return { tool, unit: units?.computer }
+    if (tool.targetId !== undefined && (!units || tool.targetId !== computerToolTarget(units.computer))) throw environmentError('environment-target-unavailable', 409)
+    return { tool: originalToolDescriptor(tool), unit: units?.computer }
   }
   const member = units?.workspaces?.find(member => member.id === tool.workspaceBindingId)
   if (!member || tool.targetId !== computerToolTarget(member.unit)) throw environmentError('environment-target-unavailable', 409)
@@ -88,9 +101,51 @@ export function computerInventoryTargets(units: readonly UnitAttachment[]): Read
   return new Map([[computerToolEnvironmentId, targets]])
 }
 
-export function createComputerRunPreparation(
-  reportedContracts?: (unit: UnitAttachment) => ReadonlyMap<string, string> | undefined,
-): PrepareRunToolEnvironment {
+type Dependencies = Readonly<Record<string, unknown>>
+let bundledLocalManifest: ReturnType<typeof defaultComputerToolManifest> | undefined
+function manifestFor(unit: UnitAttachment, deps: Dependencies) {
+  const local = (deps[localComputerWorkerServiceKey] as ComputerWorkerPort).observedInfo?.()
+  const connection = (deps[unitTransportServiceKey] as UnitTransportPort).connection(unit.attachmentId)
+  const manifest = currentComputerManifest(unit, local, connection)
+  // A cold, bundled local worker is started only on demand. An explicit empty or invalid report never falls back.
+  if (manifest === undefined && unit.origin === 'local' && !local) return bundledLocalManifest ??= defaultComputerToolManifest()
+  return manifest
+}
+
+function workerTools(manifest: ComputerToolManifest | null | undefined) {
+  if (manifest === null) return []
+  if (manifest?.schemaVersion === 2) return manifest.tools
+  // Only the old protocol needs the bundled descriptor table to expand a digest-only report.
+  return computerToolEnvironmentDescriptor.tools.filter(tool => !manifest || manifest.tools.some(raw => raw.toolId === tool.toolId))
+    .map(tool => ({ ...tool, dependencies: getToolById(tool.toolId)?.dependencies }))
+}
+
+function computerTargets(deps: Dependencies, units: readonly UnitAttachment[]): readonly TargetedToolEnvironmentTarget[] {
+  return units.flatMap(unit => {
+    if (unit.state !== 'approved' || unit.unitKind !== 'computer' || !unit.unitId || unit.scope?.kind !== 'computer') return []
+    const ceiling = unit.scope.tools
+    const offered = workerTools(manifestFor(unit, deps)).filter(tool => ceiling === 'all' || ceiling.includes(tool.toolId))
+    const tools = offered.map(({ toolId, version, definition }): ToolDescriptor => ({ toolId, version, definition }))
+    return [{ targetId: computerToolTarget({ attachmentId: unit.attachmentId, unitId: unit.unitId, epoch: unit.epoch }),
+      selectionId: unit.attachmentId, tools, dependencies: new Map(offered.map(tool => [tool.toolId, tool.dependencies ?? []])) }]
+  })
+}
+
+/** Only bundled contracts can inherit a pre-existing trusted installation's grant. */
+export function matchesBundledTool(tool: EnvironmentTool): boolean {
+  const original = getToolById(tool.toolId)
+  return !!original?.selectable && functionKey(computerToolEnvironmentDescriptor, tool.targetId, original).version === tool.version
+}
+
+export function createComputerRunPreparation(deps?: Dependencies): PrepareRunToolEnvironment {
+  function report(unit: UnitAttachment) {
+    const manifest = deps && manifestFor(unit, deps)
+    return {
+      versions: manifest === null ? new Map<string, string>() : manifest &&
+        new Map(manifest.tools.map(tool => [tool.toolId, tool.version + '@' + tool.definitionHash])),
+      native: manifest?.schemaVersion === 2 ? manifest.tools : undefined,
+    }
+  }
   return async ({ project, session, modelSupportsTools, workspaces }, attachments) => {
     if (session.toolEnvironments && !session.toolEnvironments.environments.some(environment => environment.environmentId === computerToolEnvironmentId)) return {}
     if (workspaces && workspaces.length > 1) {
@@ -100,7 +155,7 @@ export function createComputerRunPreparation(
         if (!attachment || attachment.unitKind !== 'computer' || attachment.scope?.kind !== 'computer') throw environmentError('environment-target-unavailable', 409)
         const unit = attachmentBinding(attachment), target = computerToolTarget(unit)
         return { member: { id: workspace.id, revision: workspace.revision, name: workspace.name, path: workspace.path, unit },
-          target, allowed: attachment.scope.tools, reported: reportedContracts?.(attachment), platform: computerPlatform(attachment) }
+          target, allowed: attachment.scope.tools, reported: report(attachment), platform: computerPlatform(attachment) }
       }))
       const selection = session.toolEnvironments?.environments.find(environment => environment.environmentId === computerToolEnvironmentId)
       const primary = members[0]!.member
@@ -108,13 +163,16 @@ export function createComputerRunPreparation(
       return {
         units,
         supports: tool => tool.environmentId !== computerToolEnvironmentId || members.some(member => member.target === tool.targetId &&
-          (member.allowed === 'all' || member.allowed.includes(tool.toolId)) && (!member.reported || member.reported.get(tool.toolId) === tool.version)),
-        prompts: modelSupportsTools ? members.map(({ member, platform }) => {
-          const sample = selection?.tools.find(tool => tool.workspaceBindingId === member.id)
-          if (!sample?.originalName || !sample.definition.name.endsWith(sample.originalName)) throw environmentError('environment-target-unavailable', 409)
-          const prefix = sample.definition.name.slice(0, -sample.originalName.length)
-          return toolEnvironmentPrompt(platform, member.path, { name: member.name, prefix, primary: member.id === primary.id })
-        }) : [],
+          (member.allowed === 'all' || member.allowed.includes(tool.toolId)) && (!member.reported.versions || member.reported.versions.get(tool.toolId) === tool.version)),
+        prompts: names => !modelSupportsTools ? [] : members.map(({ member, platform, reported }, index) => {
+          const prefix = member.id === primary.id ? 'main__' : 'workspace' + (index + 1) + '__'
+          const commands = reported.native?.flatMap(tool => {
+            const alias = selection?.tools.find(entry => entry.workspaceBindingId === member.id && entry.toolId === tool.toolId)
+            if (!tool.shell || !alias || !names.has(alias.definition.name)) return []
+            return [{ name: alias.definition.name, shell: tool.shell }]
+          })
+          return toolEnvironmentPrompt(platform, member.path, { name: member.name, prefix, primary: member.id === primary.id }, commands)
+        }),
       }
     }
     const attachmentId = project.computerAttachmentId
@@ -124,15 +182,19 @@ export function createComputerRunPreparation(
     const units = Object.freeze({ schemaVersion: 1 as const, models, computer })
     const attachment = await attachments.get(attachmentId)
     const allowed = attachment?.scope?.kind === 'computer' ? attachment.scope.tools : []
-    const reported = attachment && reportedContracts?.(attachment)
+    const reported = attachment && report(attachment)
     const remotePlatform = attachment ? computerPlatform(attachment) : 'unknown'
-    // The generic command tool requires the platform's default shell instructions.
-    const needsShellPrompt = modelSupportsTools && session.toolSelection.tools.some(tool => tool.toolId === 'codex.exec_command')
+    const selection = session.toolEnvironments?.environments.find(entry => entry.environmentId === computerToolEnvironmentId)
+    const native = reported?.native?.filter(tool => selection?.tools.some(entry => entry.toolId === tool.toolId))
     return {
       units,
       supports: tool => tool.environmentId !== computerToolEnvironmentId ||
-        (allowed === 'all' || allowed.includes(tool.toolId)) && (!reported || reported.get(tool.toolId) === tool.version),
-      ...(needsShellPrompt ? { prompts: [toolEnvironmentPrompt(local ? process.platform : remotePlatform, project.path)] } : {}),
+        (allowed === 'all' || allowed.includes(tool.toolId)) && (!reported?.versions || reported.versions.get(tool.toolId) === tool.version),
+      prompts(names) {
+        const commands = native?.filter(tool => tool.shell && names.has(tool.definition.name))
+        if (!modelSupportsTools || !(commands ? commands.length : names.has('codex_exec_command'))) return []
+        return [toolEnvironmentPrompt(local ? process.platform : remotePlatform, project.path, undefined, commands?.map(tool => ({ name: tool.definition.name, shell: tool.shell })))]
+      },
     }
   }
 }
@@ -150,9 +212,16 @@ export const computerToolEnvironmentProvider = {
   }),
 }
 
+// Only the history reader needs the old global catalog. Live declarations always come from the target.
+const discoveredDescriptor = { ...computerToolEnvironmentDescriptor, tools: [] }
 export const computerToolRegistration: ToolRegistration = {
-  kind: 'static', catalog: computerToolEnvironmentCatalogEntry, contextualTarget: true, trustedConfiguration: true,
-  runtime: computerToolEnvironmentProvider,
+  kind: 'contextual', trustedConfiguration: true,
+  catalog: { descriptor: discoveredDescriptor, historyTools: [...computerToolEnvironmentDescriptor.tools, ...computerToolEnvironmentCatalogEntry.historyTools],
+    validateSelection: computerToolEnvironmentCatalogEntry.validateSelection },
+  inject: [unitAttachmentsServiceKey, unitTransportServiceKey, localComputerWorkerServiceKey],
+  targets: (deps, reader) => computerTargets(deps, (deps[unitAttachmentsServiceKey] as UnitAttachmentsPort).listIn(reader)),
+  runtime: { inject: computerToolEnvironmentProvider.inject,
+    bind: deps => ({ ...computerToolEnvironmentProvider.bind(deps), ...discoveredDescriptor }) },
 }
 
 /** Assemble a Runtime with only the Computer provider. */
@@ -168,7 +237,7 @@ export function createComputerToolEnvironmentBinding(): ToolEnvironmentRuntimeBi
 export function createComputerToolEnvironment(dependencies: { readonly records: SessionRunPort; readonly operations: ComputerOperationsPort }): ContextualToolEnvironment {
   if (!dependencies?.records || !dependencies.operations) throw new TypeError('Computer tool environment execution dependencies are required')
   const { records, operations } = dependencies
-  const forTarget = (targetId?: string) => createComputerProvider({
+  const forTarget = (targetId?: string) => bindComputerOperations(computerToolEnvironmentDescriptor, {
     async openRunScope(context) {
       const run = await records.getRun(context.scopeId)
       if (!run) return undefined
@@ -192,9 +261,11 @@ export function createComputerToolEnvironment(dependencies: { readonly records: 
           computerToolTarget({ attachmentId: declaration.workspaceScope.attachmentId, unitId: declaration.workspaceScope.unitId,
             epoch: declaration.workspaceScope.unitEpoch }) !== targetId) return undefined
         // The worker sees its native process handle. The provider checks the original model-facing arguments.
-        return { request: { ...request, name: declaration.request.name } }
+        return { tool: declaration.tool, request: { ...request, name: declaration.request.name } }
       }
-      return needsComputer(request) ? { request } : {
+      const declaration = (await operations.get?.(operationId))?.declaration
+      if (declaration && declaration.runId !== scopeId) return undefined
+      return declaration ? { tool: declaration.tool, request } : needsComputer(request) ? { request } : {
         request, historicalResult: () => updateToolPlan(request.name, request.arguments),
       }
     },
@@ -205,7 +276,7 @@ export function createComputerToolEnvironment(dependencies: { readonly records: 
       if (!member) throw environmentError('environment-target-unavailable', 409)
       return operations.hasRunResources(scopeId, member.id)
     },
-  })
+  }, getToolById)
   return { ...forTarget(),
     openBoundScope: (target, context) => forTarget(target).openScope(context),
     restoreBoundScope: (target, context) => forTarget(target).restoreScope!(context) }

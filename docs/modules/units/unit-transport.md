@@ -18,9 +18,9 @@
 
 单元每次轮询都声明 workerId、bootId、平台与架构；`connection()` 用于连接状态及本代 claim 缓存，实例激活仍通过 `info` 请求向实际 worker 确认身份。单元换了 `bootId` 再来轮询时，上一代领取而未回复的请求立即按 `unit-claimed-unavailable` 失败，该错误保留“已领取、执行结果未知”的事实，不能按无人领取处理；由调用方按原 ID 向活着的单元查回或幂等重传。
 
-`capabilities` 是与本次 `unitId/bootId` 一起记录的可选通用 JSON 观察；HTTP 使用 `x-anybox-unit-capabilities` 请求头携带，头值为能力对象的 JSON 序列化（如 `JSON.stringify({ computerTools: manifest })`），上限 8 KiB，不增加轮询查询参数。传输单独保存最新轮询的能力报告，只有其身份与公开 `connection()` 相符时才附带返回；缺字段、身份错配或过时轮询不能沿用另一 boot 的能力。
+原生目录通过认证后的 `POST …/units/unit/poll` 发送。查询串保留 `unitId`、`bootId`、平台、架构和等待期限，JSON 请求体只有 `computerTools` 字段。它必须是[合法的 v2 目录](../../../packages/computer-protocol/src/manifest.ts)，最多 256 项、256 KiB。HTTP 入口核对附着的单元身份，拒绝同时从请求头或查询串传入目录。原有 `GET …/poll` 仍接收可选的 `x-anybox-unit-capabilities` 请求头，通用能力上限为 8 KiB。
 
-Computer 拨出当前使用 `capabilities.computerTools` 公布工具清单，Computer 环境投影负责解释工具契约，传输组件不认识具体工具、不加载 schema 或代码，也不据报告扩大授权。读取 `connection()` 和环境列表只读取既有内存，不向单元发起额外查询；尚未收到清单的旧单元保持未知。
+首次收到原生目录修订或修订变化时，轮询先等待[附着账本](unit-attachments.md)确认。写入按到达顺序串行，较早的写入完成不能覆盖后来的轮询。新 boot 会唤醒并释放旧 boot 的等待，旧轮询不能领取新请求，也不能替换新 boot 的身份和报告。关闭时等待已接纳的目录写入退出。身份和能力必须来自同一轮询，旧 worker 省略字段时当前观察保持未知。
 
 ## 数据与资源归属
 
@@ -32,7 +32,7 @@ Computer 拨出当前使用 `capabilities.computerTools` 公布工具清单，Co
 
 ## 失败与兼容边界
 
-组件不区分单元种类，Models 远端单元（U3）沿用同一邮箱。它不做请求重投递：领取后丢失的请求超时失败，代理组件按既有"同 ID 同摘要返回原事实"规则重试。它也不校验 instanceId：HTTP 层用 `x-anybox-instance-id` 头与本实例身份比对，单元从附着响应得到该身份。被撤销的附着在下一次 `authenticate` 失败；撤销前已经领取的请求仍可回执。
+不同单元共用邮箱机制，原生工具目录只接受 Computer 附着。它不做请求重投递：领取后丢失的请求超时失败，代理组件按既有"同 ID 同摘要返回原事实"规则重试。它也不校验 instanceId：HTTP 层用 `x-anybox-instance-id` 头与本实例身份比对，单元从附着响应得到该身份。被撤销的附着在下一次 `authenticate` 失败；撤销前已经领取的请求仍可回执。
 
 ## 验证
 

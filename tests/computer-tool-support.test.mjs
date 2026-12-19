@@ -124,3 +124,63 @@ test('the shared binding preserves worker dispatch, workspace ownership and Owne
     { command: 'echo deepseek', timeoutMs: 200, workdir: '/other' })
   assert.equal(execution.close().done, done)
 })
+
+test('a Computer can declare a bounded, data-only directory unknown to the server', async () => {
+  const { createNativeComputerToolManifest } = await import('../packages/app-harness/dist/core/computer/tool-support.js')
+  const tool = { toolId: 'mac.build', version: 'one', definition: { name: 'xcode_build', description: '编译'.repeat(3100),
+    parameters: { type: 'object', properties: { scheme: { type: 'string' } }, required: ['scheme'], additionalProperties: false } } }
+  const shell = { toolId: 'mac.shell', version: 'one', definition: { name: 'shell', parameters: { type: 'object' } }, shell: 'bash', dependencies: [tool.toolId] }
+  const manifest = createNativeComputerToolManifest([tool, shell])
+  assert.equal(manifest.schemaVersion, 2)
+  assert.ok(Buffer.byteLength(JSON.stringify(manifest)) > 16_384)
+  assert.deepEqual(parseComputerToolManifest(JSON.parse(JSON.stringify(manifest))), manifest)
+  assert.deepEqual(createNativeComputerToolManifest([shell, tool]), manifest)
+  assert.ok(Object.isFrozen(manifest.tools[0].definition.parameters.properties))
+  assert.deepEqual(parseComputerToolManifest(createNativeComputerToolManifest([])).tools, [])
+  for (const mutate of [
+    value => { value.tools[0].definition.name = 'renamed' },
+    value => { value.tools[0].definitionHash = '0'.repeat(64) },
+    value => { value.tools[0].definition.command = 'run' },
+    value => { value.tools[0].execute = 'run' },
+    value => { value.tools[1].shell = 'opaque' },
+    value => { value.revision = 'a'.repeat(64) },
+    value => { value.authorization = 'private' },
+  ]) {
+    const candidate = structuredClone(manifest)
+    mutate(candidate)
+    assert.equal(parseComputerToolManifest(candidate), undefined)
+  }
+  for (const invalid of [
+    [tool, tool], [tool, { ...tool, toolId: 'other' }], [shell],
+    [{ ...tool, definition: { ...tool.definition, parameters: { unsafeKeyword: true } } }],
+    [{ ...tool, definition: { ...tool.definition, description: 'x'.repeat(262_144) } }],
+    [{ ...tool, execute() {} }], [{ ...tool, dependencies: [tool.toolId] }],
+  ]) assert.throws(() => createNativeComputerToolManifest(invalid))
+  tool.definition.parameters.required.length = 0
+  assert.deepEqual(manifest.tools[0].definition.parameters.required, ['scheme'])
+})
+
+test('the bundled worker selects only its own platform and shell while the shared preference catalog remains portable', async () => {
+  const { defaultComputerToolManifest } = await import('../packages/app-harness/dist/core/computer/tool-support.js')
+  const { defaultComputerToolManifest: personal } = await import('../packages/app-personal-agent/dist/core/computer/tool-support.js')
+  const { workerPlatform, createWorkerToolset } = await import('@anybox/computer-runtime')
+  const manifest = defaultComputerToolManifest()
+  assert.equal(workerPlatform, process.platform)
+  assert.deepEqual(personal(), manifest)
+  assert.deepEqual(parseComputerToolManifest(manifest), manifest)
+  const prefix = { darwin: 'macos.', linux: 'linux.', win32: 'windows.' }[process.platform]
+  const shared = listTools().map(tool => tool.toolId)
+  const ids = manifest.tools.map(tool => tool.toolId)
+  const command = manifest.tools.find(item => item.toolId === 'codex.exec_command')
+  if (command) assert.equal(command.shell, process.platform === 'win32' ? 'pwsh' : 'bash')
+  assert.equal(ids.includes('codex.write_stdin'), !!command)
+  for (const id of ['anybox.bash', 'claude-code.Bash', 'deepseek-harness.bash']) {
+    assert.equal(ids.includes(id), command?.shell === 'bash')
+  }
+  assert.ok(ids.filter(id => !shared.includes(id)).every(id => id.startsWith(prefix)))
+  assert.ok(ids.includes('codex.apply_patch'))
+  assert.ok(manifest.tools.every(tool => !('execute' in tool)))
+  const empty = createWorkerToolset([])
+  assert.equal(empty.bundled, false)
+  assert.deepEqual(empty.toolManifest.tools, [])
+})

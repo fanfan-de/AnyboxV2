@@ -102,16 +102,22 @@ test('targeted provider choices and new grants use the registered directory, inc
   let live = [target]
   const catalog = createToolEnvironmentCatalog([{ descriptor, targets: reader => reader?.targets ?? live }])
   const management = createTargetedToolManagement(catalog)
-  assert.deepEqual(management.choices().get(targetKey('library', 'docs:1')), { selectionId: 'docs', name: 'Documents' })
+  const choice = management.choices().get(targetKey('library', 'docs:1'))
+  assert.equal(choice.selectionId, 'docs')
+  assert.equal(choice.name, 'Documents')
   const offered = functionKey(descriptor, target.targetId, tool)
   management.validateNewGrants({ targets: [target] }, [offered, hosted])
   assert.throws(() => management.validateNewGrants({ targets: [] }, [offered]),
     { status: 403, code: 'environment-tool-unavailable' })
   assert.throws(() => management.validateNewGrants({ targets: [{ ...target, tools: [{ ...tool, version: '2' }] }] }, [offered]),
     { status: 403, code: 'environment-tool-unavailable' })
+  let next = [{ ...target, tools: [] }]
   const inventory = createEnvironmentManagement({
     agents: () => [], tools: async () => [offered], targetedTools: management,
-    async names() { live = []; return new Map() },
+    async names() { live = next; return new Map() },
   })
+  assert.deepEqual(await inventory.targets(), [{ environmentId: 'library', targetId: 'docs:1', selectionId: 'docs',
+    name: 'Documents', tools: [], agents: [] }], 'an empty directory is visible and cannot retain previously reported tools')
+  next = []
   assert.deepEqual(await inventory.targets(), [])
 })

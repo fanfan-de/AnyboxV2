@@ -1,3 +1,4 @@
+import { reportedToolLabel } from './vendor/environment-settings.js'
 import type { ComputerEnvironment } from '../core/computer/environments.js'
 import type { UnitAttachment } from '../core/unit/domain.js'
 import { computerPlatformLabel, environmentLabel, environmentStateLabel } from './project-directory-client.js'
@@ -46,15 +47,20 @@ export function renderEnvironmentDevice(environment: ComputerEnvironment, attach
   const body = element('div', undefined, 'environment-device-body')
   const fields = element('dl', undefined, 'environment-device-fields')
   fields.append(element('dt', '接入状态'), element('dd', attachmentStates[environment.state]))
-  const scope = attachment?.scope ?? attachment?.requestedScope
+  const requested = environment.state === 'pending'
+  const scope = requested ? attachment?.requestedScope : attachment?.scope
   if (scope?.kind === 'computer') {
-    const requested = environment.state === 'pending'
     fields.append(element('dt', requested ? '申请的目录' : '目录范围'), element('dd', scope.projects === 'all' ? '不限' : scope.projects.join('、') || '无'),
       element('dt', requested ? '申请的工具' : '工具范围'), element('dd', scope.tools === 'all' ? '不限' : scope.tools.join('、') || '无'))
   }
   if (support?.state === 'reported' && support.manifest.tools.length) {
     const tools = element('ul', undefined, 'environment-reported-tools')
-    for (const tool of support.manifest.tools) tools.append(element('li', tool.toolId))
+    const allowed = scope?.kind === 'computer' && scope.tools !== 'all' ? new Set(scope.tools) : undefined
+    for (const tool of support.manifest.tools) {
+      const item = element('li', reportedToolLabel(tool, allowed))
+      if ('definition' in tool && tool.definition.description) item.title = tool.definition.description
+      tools.append(item)
+    }
     const value = element('dd')
     value.append(tools)
     fields.append(element('dt', '工具报告'), value)

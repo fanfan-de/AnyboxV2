@@ -44,7 +44,7 @@ export interface SessionPort {
   openContinuousSession(projectId: string | undefined, agentId: string): Promise<Session>
   selectSessionModel(sessionId: string, modelId: string): Promise<Session>
   listArchivedSessions(): Promise<readonly Session[]>
-  getSession(id: string): Promise<Session | undefined>
+  getSession(id: string, projectId?: string): Promise<Session | undefined>
   listSessions(projectId: string): Promise<readonly Session[]>
   getNode(sessionId: string, id: string): Promise<ConversationNode | undefined>
   getContinuousHistory(sessionId: string, before?: string, limit?: number): Promise<ContinuousHistoryPage>

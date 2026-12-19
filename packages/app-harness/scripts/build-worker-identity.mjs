@@ -42,7 +42,7 @@ async function dependency(name, parent, optional) {
 await include(join(root, 'package.json'), '@anybox/app-harness/package.json')
 await tree(join(root, 'dist/core'), '@anybox/app-harness/dist/core')
 await include(join(root, 'dist/entrypoints/computer-worker-main.js'), '@anybox/app-harness/dist/entrypoints/computer-worker-main.js')
-const seeds = ['@anybox/api-key-manager', '@anybox/application-api', '@anybox/computer-tools', '@anybox/storage-sqlite', '@anybox/tool-api', '@nya/core', 'sharp']
+const seeds = ['@anybox/api-key-manager', '@anybox/application-api', '@anybox/computer-protocol', '@anybox/computer-runtime', '@anybox/computer-tools', '@anybox/execution-environments', '@anybox/storage-sqlite', '@anybox/tool-api', '@nya/core', 'sharp']
 const queue = seeds.map(name => ({ name, parent: root, label: name, optional: false })), visited = new Set()
 for (let index = 0; index < queue.length; index++) {
   const item = queue[index], found = await dependency(item.name, item.parent, item.optional)

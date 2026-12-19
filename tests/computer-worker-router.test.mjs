@@ -30,7 +30,7 @@ import { unitComputerId, computerDeclarationDigest } from '../packages/app-harne
 import { openComputerWorker } from '../packages/app-harness/dist/core/computer/worker-server.js'
 import { connectLocalComputerWorker } from '../packages/app-harness/dist/core/computer/worker-client.js'
 import { getToolById } from '../packages/app-harness/dist/core/tool/catalog.js'
-import { createComputerToolManifest, parseComputerToolManifest } from '../packages/app-harness/dist/core/computer/tool-support.js'
+import { defaultComputerToolManifest, parseComputerToolManifest } from '../packages/app-harness/dist/core/computer/tool-support.js'
 import { createFixtureApplicationApiComponent } from './helpers/application-api.mjs'
 import { startHarnessServerHttp } from './helpers/harness-server-http.mjs'
 import { controlledModels } from './helpers/controlled-models.mjs'
@@ -139,7 +139,7 @@ test('the router routes by attachment and its Effect abandons only local observa
   const remoteInfo = await f.local.info()
   assert.equal(remoteInfo.workerId, f.worker.endpoint.workerId)
   assert.equal(remoteInfo.bootId, f.worker.endpoint.bootId)
-  assert.deepEqual(parseComputerToolManifest(remoteInfo.toolManifest), createComputerToolManifest())
+  assert.deepEqual(parseComputerToolManifest(remoteInfo.toolManifest), defaultComputerToolManifest())
   // The read-only query surface answers from the unit under its ceiling and never touches the operation ledger.
   const listed = await worker.query({ attachmentId: f.attached.attachmentId, query: { kind: 'list', root: directory, path: '' } })
   assert.equal(listed.kind, 'list'); assert.ok(listed.entries.some(entry => entry.name === 'unit-worker' && entry.kind === 'directory'))
@@ -374,7 +374,7 @@ test('the default local environment coexists with multiple remote environments a
     assert.equal(report.state, 'reported')
     assert.equal(report.workerId, expectedWorker.endpoint.workerId)
     assert.equal(report.bootId, expectedWorker.endpoint.bootId)
-    assert.deepEqual(parseComputerToolManifest(report.manifest), createComputerToolManifest())
+    assert.deepEqual(parseComputerToolManifest(report.manifest), defaultComputerToolManifest())
   }
   assert.equal(existsSync(localWorkerDirectory), false, 'listing all environments does not probe or start the local worker')
   const api = core.api
@@ -403,7 +403,7 @@ test('the default local environment coexists with multiple remote environments a
   assert.equal(localSupport.state, 'reported')
   assert.equal(localSupport.workerId, observedLocal.workerId)
   assert.equal(localSupport.bootId, observedLocal.bootId)
-  assert.deepEqual(parseComputerToolManifest(localSupport.manifest), createComputerToolManifest())
+  assert.deepEqual(parseComputerToolManifest(localSupport.manifest), defaultComputerToolManifest())
   script = [{ id: 'call-remote', name: 'bash', arguments: { command: 'printf remote > where.txt' } }]
   const remoteRun = await api.waitRun((await api.startRun({ sessionId: remoteSession.id, parentNodeId: null, input: 'go', idempotencyKey: 'remote' })).id)
   assert.equal(remoteRun.status, 'completed', JSON.stringify(remoteRun.error ?? null)); assert.equal(remoteRun.units.computer.attachmentId, attached.attachmentId)

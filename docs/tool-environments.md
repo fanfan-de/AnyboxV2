@@ -6,7 +6,7 @@
 
 Personal Agent 和 Anybox Harness 分别在自己的执行端装配共享包 `@anybox/execution-environments`。函数工具来自受信的执行提供方，模型托管搜索绑定到确切的提供方与协议。保存偏好后，Run 仍须持有对应目标、工具版本及签发代次的授权。撤权会封闭新准入并等待原调用和 scope 退出。连接和凭据由两款应用及各自提供方保存。设置与历史兼容见[执行环境授权组件](modules/tools/execution-environments.md)。
 
-两款应用在各自组合根通过共享工具注册表装配提供方。每份注册同时声明工具目录、可选的目标查询和执行绑定。Session 和 Run 从注册读取纯目录，RunRuntime 绑定本轮 Nya 依赖提供的执行能力。Computer 提供项目附着目标，MCP 提供连接目标，管理接口使用同一份目标目录。Agent Loop 继续通过统一接口编码工具和提交调用。RunRuntime 负责耐久意图、取消传播、观察与结算。
+两款应用在各自组合根通过共享工具注册表装配提供方。每份注册同时声明工具目录、可选的目标查询和执行绑定。Session 和 Run 从注册读取纯目录，RunRuntime 绑定本轮 Nya 依赖提供的执行能力。Computer 按项目附着提供[各自的工具目录](modules/computers/environments.md#工具支持清单)，MCP 提供连接目标，管理接口使用同一份目标目录。Agent Loop 继续通过统一接口编码工具和提交调用。RunRuntime 负责耐久意图、取消传播、观察与结算。
 
 应用可以通过受信装配插入自定义环境，也可以在「Agent 工具」中管理 [MCP 执行环境](modules/tools/mcp-environment.md)。MCP 在应用执行端校验工具声明，通过选定的 Streamable HTTP 或 stdio 连接调用。Agent 仍按连接和具体工具取得授权。模型调用参数只参与既定工具的参数校验。
 
@@ -15,7 +15,7 @@ Personal Agent 和 Anybox Harness 分别在自己的执行端装配共享包 `@a
 - [`@anybox/tool-api`](../packages/tool-api/README.md)：JSON、工具描述、`ToolCall`、图片引用、纯 `ToolEnvironmentDescriptor` 和带执行入口的 `ToolEnvironment`，不依赖 Harness、Models、Nya、SQL 或 HTTP。
 - [`@anybox/computer-tools`](../packages/computer-tools/README.md)：四个真实 Nya 资源组件、来源契约适配、原生进程后端和搜索资源。可以安装在其他消费者自己的 Nya 根上。
 
-Computer 工具描述通过纯 `/contracts` 入口提供，参数与结果适配通过 `/adapters` 提供。模型、Session 与描述查询不导入执行组件。工具包接收受信的工作目录和不透明 scope，不查询 Project、Session 或 Run。
+发行版内置 Computer 工具描述通过纯 `/contracts` 入口提供，参数与结果适配通过 `/adapters` 提供。模型、Session 与描述查询不导入执行组件。工具包接收受信的工作目录和不透明 scope，不查询 Project、Session 或 Run。
 
 ## 插入与选择
 
@@ -59,15 +59,15 @@ await installHarnessServerCore(root, {
 
 运行 `npm run build` 后执行 `node examples/tool-environments/notes/demo.mjs`，可以看到无环境会话工具为空，新会话声明并调用 `notes_search`、`notes_read`，旧会话仍为空。
 
-环境之间的工具 ID 与模型调用名必须唯一；含糊绑定在创建快照时明确拒绝。通用参数校验支持的 JSON Schema 子集与拒绝边界见 tool-api README。所有工具先完成整批参数预检，再允许任何工具副作用。
+同一模型请求的调用名必须唯一。多工作区允许各电脑提供同名工具，执行端加工作区前缀，按原定义和精确目标授权。通用参数校验支持的 JSON Schema 子集与拒绝边界见 tool-api README。所有工具先完成整批参数预检，再允许任何工具副作用。
 
-内部 `createToolEnvironmentCatalog()` 提供纯描述与显式选择策略，用于创建和校验 Session 快照。目录项可枚举同一环境的多个目标。`snapshot(environmentIds, toolIdsByEnvironment?, toolIdsByTarget?, reader?)` 通过环境和目标偏好筛选。多目标工具需要显式选中。Computer 的成对工具依赖和仅供旧历史使用的退役描述由 Computer 目录项声明。`catalog.bind(providers, targetedProviders?)` 校验提供方的身份、版本和定义并生成本代执行注册表。绑定不打开 scope，缺失、重复或不匹配的绑定明确拒绝。`createToolEnvironmentRegistry(providers)` 为普通受信提供方保留描述与执行合用的便利入口。
+内部 `createToolEnvironmentCatalog()` 提供纯描述与显式选择策略，用于创建和校验 Session 快照。目录项可枚举同一环境的多个目标。`snapshot(environmentIds, toolIdsByEnvironment?, toolIdsByTarget?, reader?, placements?)` 通过环境和目标偏好筛选。Computer 注册为 `contextual`，应用通过 `placements` 指定项目的附着。目录按目标提供各自的工具和依赖，退役描述只供历史使用。`catalog.bind(providers, targetedProviders?)` 校验提供方的身份、版本和定义并生成本代执行注册表。绑定不打开 scope，缺失、重复或不匹配的绑定明确拒绝。`createToolEnvironmentRegistry(providers)` 为普通受信提供方保留描述与执行合用的便利入口。
 
 ## 会话快照与兼容
 
 创建 Session 的同一业务事务保存环境身份、环境契约版本、工具 ID/版本和完整模型定义；Session 只消费纯环境目录，不持有执行提供方。Agent 的 Computer 工具偏好由受信组合显式转换为该环境的工具筛选，只进一步缩小 Computer 环境提供的工具。环境未提供的工具不能通过 Agent 设置获得。
 
-同一应用代的受信提供方固定，MCP 的目标与工具目录可以显式刷新。普通 Session 的 `toolEnvironments` 和 `toolSelection` 在创建后保持原样。带多目标环境的 v2 快照为选中的工具保存确切 `targetId`，先前的 v1 快照继续读取。目标不可用或工具版本失配时拒绝后续执行，历史仍可阅读。Personal Agent 连续会话可显式采用新的环境或目标集合。
+同一应用代的受信提供方固定，Computer 目录随 worker 报告更新，MCP 的目标与工具目录可以显式刷新。普通 Session 的 `toolEnvironments` 和 `toolSelection` 在创建后保持原样。带多目标环境的 v2 快照为选中的工具保存确切 `targetId`，多工作区 v3 同时保存工作区、原始名称和别名。先前的 v1 快照继续读取。目标不可用或工具版本失配时拒绝后续执行，历史仍可阅读。Personal Agent 连续会话可显式采用新的环境或目标集合。
 
 `run-state` v12 新增不可变 `tool_environments_json`；没有该字段的旧 Session 保留旧 Computer 路径。新初始化使用 `NativeInitialization` v3 / `tool-environments-v1`，v1/v2 和已退役计划工具的旧冻结快照继续兼容。升级前停止应用并备份业务库；回退代码需要恢复升级前备份。
 

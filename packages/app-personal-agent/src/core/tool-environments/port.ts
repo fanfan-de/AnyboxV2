@@ -11,7 +11,6 @@ export type { ToolEnvironmentCatalog, ToolEnvironmentCatalogEntry, ToolEnvironme
 export interface ToolEnvironmentAssembly {
   readonly inject: readonly string[]
   readonly trustedConfigurationEnvironmentIds: ReadonlySet<string>
-  readonly prepareRun: PrepareRunToolEnvironment
   readonly runTargets: RunToolTargets
   inventoryTargets(units: readonly UnitAttachment[]): ReadonlyMap<string, readonly FunctionBindingTarget[]>
   describe(deps: Readonly<Record<string, unknown>>): { readonly catalog: ToolEnvironmentCatalog; readonly bindings: FunctionBindings }
@@ -26,5 +25,5 @@ export type PrepareRunToolEnvironment = (input: {
 }, attachments: Pick<UnitAttachmentsPort, 'local' | 'binding' | 'get'>) => Promise<{
   readonly units?: RunUnitBindings
   readonly supports?: (tool: EnvironmentTool) => boolean
-  readonly prompts?: readonly PromptSnapshot[]
+  readonly prompts?: (declaredNames: ReadonlySet<string>) => readonly PromptSnapshot[]
 }>

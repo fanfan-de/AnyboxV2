@@ -1,4 +1,5 @@
 import type { JsonValue } from '@anybox/models'
+import { nativeComputerToolLimits, parseNativeComputerToolManifest } from '@anybox/computer-protocol'
 import { validateUnitId } from './domain.js'
 
 /** Unit dial-out transport: the unit long-polls for requests and posts replies. Rules here are pure. */
@@ -38,10 +39,21 @@ export const transportLimits = Object.freeze({
   staleAfterMs: 45_000,
   maxRepliesPerPost: 256, maxRequestsPerPoll: 64,
   maxCapabilityBytes: 8_192,
+  maxPollBodyBytes: nativeComputerToolLimits.maxBytes + 64,
+  maxAttachBodyBytes: nativeComputerToolLimits.maxBytes + 65_536,
 })
 export const unitCapabilitiesHeader = 'x-anybox-unit-capabilities'
 
 function capabilities(value: unknown): JsonValue {
+  // Larger native directories are allowed only as one validated, data-only field.
+  if (value && typeof value === 'object' && 'computerTools' in value) {
+    const native = value.computerTools
+    if (native && typeof native === 'object' && 'schemaVersion' in native && native.schemaVersion === 2) {
+      const directory = parseNativeComputerToolManifest(native)
+      if (!directory || Object.keys(value).length !== 1) throw transportError('unit-transport-invalid')
+      return Object.freeze({ computerTools: directory }) as unknown as JsonValue
+    }
+  }
   let remaining = 2_048
   const copy = (input: unknown, depth: number): JsonValue => {
     if (--remaining < 0 || depth > 16) throw transportError('unit-transport-invalid')

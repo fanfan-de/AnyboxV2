@@ -1,3 +1,4 @@
+import type { ComputerWorkerTool } from '@anybox/tool-api/computer'
 import { createServer } from 'node:http'
 import { timingSafeEqual } from 'node:crypto'
 import { readFile, rename, writeFile, unlink, open } from 'node:fs/promises'
@@ -26,6 +27,8 @@ import { processRuntimeAvailable } from '@anybox/computer-tools/platform/process
 
 export interface WorkerEndpoint { readonly url: string; readonly token: string; readonly pid: number; readonly workerId: string; readonly bootId: string }
 export interface OpenComputerWorkerOptions {
+  /** A complete, trusted set of local handlers for this boot. An empty set offers no tools. */
+  readonly tools?: readonly ComputerWorkerTool[]
   /** Unit credentials live in this system credential namespace; a host without one cannot attach to remote harness servers. */
   readonly credentialNamespace?: string
   readonly openEntry?: WorkerAttachmentsOptions['openEntry']
@@ -37,7 +40,8 @@ function authentic(given: string | undefined, token: string): boolean {
   return a.length === b.length && timingSafeEqual(a, b)
 }
 export async function openComputerWorker(directory: string, options: OpenComputerWorkerOptions = {}): Promise<{ readonly endpoint: WorkerEndpoint; close(): Promise<void> }> {
-  if (!processRuntimeAvailable()) throw workerError('worker-platform-unsupported')
+  const { tools } = options
+  if (tools === undefined && !processRuntimeAvailable()) throw workerError('worker-platform-unsupported')
   let path: string
   try { path = await ensurePrivateDirectory(resolve(directory)) } catch { throw workerError('worker-directory-unavailable') }
   // A failed process leaves no application-owned lock: the SQLite OS lock proves exclusive ownership.
@@ -76,18 +80,20 @@ export async function openComputerWorker(directory: string, options: OpenCompute
     }
     const bootId = randomUUID()
     await root.installComponent(createImageAssetsComponent({ directory: join(path, 'images') }))
-    await root.installComponent({ name: 'personal-agent-computer-worker-tool-images', inject: [imageAssetsServiceKey],
-      apply(ctx, _config, deps: { [imageAssetsServiceKey]: ImageAssetsPort }) {
-        const service: ToolImagesPort = { importImage: (input, signal) => deps[imageAssetsServiceKey].importImage(input, signal) }
-        ctx.provide(toolImagesServiceKey, service)
-      } })
-    const shell = { runtimeDirectory: resolveRuntimeDirectory() }
-    await root.installComponent(createBashComponent({ shell }))
-    await root.installComponent(createApplyPatchComponent())
-    await root.installComponent(createProcessToolsComponent({ shell }))
-    await root.installComponent(createFileToolsComponent())
+    if (tools === undefined) {
+      await root.installComponent({ name: 'personal-agent-computer-worker-tool-images', inject: [imageAssetsServiceKey],
+        apply(ctx, _config, deps: { [imageAssetsServiceKey]: ImageAssetsPort }) {
+          const service: ToolImagesPort = { importImage: (input, signal) => deps[imageAssetsServiceKey].importImage(input, signal) }
+          ctx.provide(toolImagesServiceKey, service)
+        } })
+      const shell = { runtimeDirectory: resolveRuntimeDirectory() }
+      await root.installComponent(createBashComponent({ shell }))
+      await root.installComponent(createApplyPatchComponent())
+      await root.installComponent(createProcessToolsComponent({ shell }))
+      await root.installComponent(createFileToolsComponent())
+    }
     await root.installComponent(createWorkerAttachmentsComponent({ namespace: options.credentialNamespace, openEntry: options.openEntry }))
-    await root.installComponent(createComputerWorkerExecutorComponent({ workerId, bootId }))
+    await root.installComponent(createComputerWorkerExecutorComponent({ workerId, bootId }, tools))
     await root.installComponent(createWorkerDialoutComponent(options.dialout))
     const token = randomUUID() + randomUUID()
     server = createComputerWorkerHttpServer(root, token, () => { void close().catch(() => { process.exitCode = 1 }) })

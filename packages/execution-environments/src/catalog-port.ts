@@ -32,6 +32,8 @@ export interface TargetedToolEnvironmentTarget {
   readonly name?: string
   /** Stable identity used by preferences across revisions of this target. */
   readonly selectionId: string
+  /** Exact prerequisites for tools on this target only. */
+  readonly dependencies?: ReadonlyMap<string, readonly string[]>
   readonly tools: readonly ToolDescriptor[]
 }
 
@@ -63,7 +65,7 @@ export interface ToolEnvironmentCatalogEntry {
 export interface ToolEnvironmentCatalog {
   isTargeted(environmentId: string): boolean
   targets(environmentId: string, reader?: StorageReader): readonly TargetedToolEnvironmentTarget[]
-  snapshot(environmentIds: readonly string[], toolIdsByEnvironment?: ToolPreferences, toolIdsByTarget?: ToolPreferencesByTarget, reader?: StorageReader): ToolEnvironmentSnapshot
+  snapshot(environmentIds: readonly string[], toolIdsByEnvironment?: ToolPreferences, toolIdsByTarget?: ToolPreferencesByTarget, reader?: StorageReader, placements?: ReadonlyMap<string, string>): ToolEnvironmentSnapshot
   validate(snapshot: ToolEnvironmentSnapshot, reader?: StorageReader): ToolEnvironmentSnapshot
   bind(providers: readonly ContextualToolEnvironment[], targetedProviders?: readonly TargetedToolEnvironment[]): ToolEnvironmentRegistry
   readonly environments: readonly ToolEnvironmentDescriptor[]

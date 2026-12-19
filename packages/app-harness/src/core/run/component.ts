@@ -90,12 +90,12 @@ export function createRunComponent(inputs: RuntimeInputs, agents: readonly Agent
   [unitAttachmentsServiceKey]: UnitAttachmentsPort
   [contextCompactionServiceKey]: ContextCompactionPort
 } & Readonly<Record<string, unknown>>> {
-  const prepareRun = assembly?.prepareRun ?? createComputerRunPreparation()
   return {
     name: 'harness-runs',
     inject: [sessionServiceKey, sessionRunServiceKey, agentPromptServiceKey, modelsServiceKey, protocolAgentServiceKey, runRuntimeServiceKey, projectServiceKey, computerOperationsServiceKey, unitAttachmentsServiceKey, contextCompactionServiceKey, ...(assembly ? [environmentManagerKey, modelsSettingsServiceKey, ...assembly.inject] : [])],
     apply(ctx, _config, deps) {
       const { catalog: environments, bindings } = assembly?.describe(deps) ?? {}
+      const prepareRun = createComputerRunPreparation(assembly ? deps : undefined)
       const manager = bindings ? deps[environmentManagerKey] : undefined
       const sessions = deps[sessionServiceKey], records = deps[sessionRunServiceKey], prompts = deps[agentPromptServiceKey]
       const models = deps[modelsServiceKey], protocols = deps[protocolAgentServiceKey], runtime = deps[runRuntimeServiceKey], projects = deps[projectServiceKey]
@@ -272,7 +272,7 @@ export function createRunComponent(inputs: RuntimeInputs, agents: readonly Agent
             const requestedInitialization: NativeInitialization = fixedInitialization ?? Object.freeze({
               ...(session.toolEnvironments ? { schemaVersion: 3 as const, toolContractVersion: 'tool-environments-v1' as const, toolEnvironments: session.toolEnvironments }
                 : { schemaVersion: 2 as const, toolContractVersion: 'tool-library-v1' as const }),
-              prompts: Object.freeze([...prompts.resolveInitialPrompts(session.agentId), ...(toolPrompts ?? [])]),
+              prompts: Object.freeze([...prompts.resolveInitialPrompts(session.agentId)]),
               tools: Object.freeze(modelSupportsTools ? session.toolSelection.tools.map(tool => tool.definition) : []),
               toolSelection: session.toolSelection })
             const availableModel = models.get(modelId)
@@ -284,7 +284,9 @@ export function createRunComponent(inputs: RuntimeInputs, agents: readonly Agent
             const grants = manager && await manager.get(session.agentId)
             const approved = grants && bindings ? planToolAccess(bindings, grants, requestedInitialization, assembly?.runTargets(units),
               provider ? nativeSearchTool(provider) : undefined, Boolean(fixedInitialization), supports) : undefined
-            const initialization = approved?.initialization ?? requestedInitialization
+            const authorized = approved?.initialization ?? requestedInitialization
+            const hints = fixedInitialization ? [] : toolPrompts?.(new Set(authorized.tools.map(tool => tool.name))) ?? []
+            const initialization = hints.length ? Object.freeze({ ...authorized, prompts: Object.freeze([...authorized.prompts, ...hints]) }) : authorized
             const access = approved?.access
             if (!fixedInitialization && units?.workspaces) {
               const available = new Set(access?.functions.filter(route => route.grant.tool.environmentId === 'computer').map(route => route.grant.tool.targetId))

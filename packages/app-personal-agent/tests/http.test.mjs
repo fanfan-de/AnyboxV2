@@ -17,6 +17,7 @@ import { createLocalWebHost } from '../../distribution/dist/composition/local-we
 import { parseHarnessServerConfig } from '../../app-harness/dist/server-config.js'
 import { seedHarnessModel } from '../../../tests/helpers/configured-models.mjs'
 import { connectLocalComputerWorker } from '../dist/core/computer/worker-client.js'
+import { openComputerWorker } from '../dist/core/computer/worker-server.js'
 import { personalAgentServerApplication } from '../dist/registration.js'
 import { parsePersonalAgentServerConfig } from '../dist/server-config.js'
 
@@ -1436,6 +1437,75 @@ test('Personal Agent reuses compatible context and rebuilds complete history acr
       } else assert.equal(events.length, 2)
     }
   } finally { database.close() }
+})
+
+test('Personal Agent applies per-Computer native tool preferences on the next Run of one continuous Session', { timeout: 60_000 }, async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'anybox-personal-native-tools-'))
+  const workerDirectory = join(directory, 'worker'), clientPath = join(directory, 'client.sqlite')
+  let host, worker
+  t.after(async () => {
+    try { await host?.close() } finally {
+      try { await worker?.close() } finally { await rm(directory, { recursive: true, force: true }) }
+    }
+  })
+  const calls = [], declarations = []
+  const toolId = 'fixture,inspect', name = 'inspect_device'
+  worker = await openComputerWorker(workerDirectory, { tools: [{
+    toolId, version: 'v1', definition: { name, description: 'Read the device label.',
+      parameters: { type: 'object', properties: { label: { type: 'string' } }, required: ['label'], additionalProperties: false } },
+    execute(input) {
+      calls.push({ runId: input.runId, sessionId: input.sessionId, args: input.arguments })
+      return { result: Promise.resolve({ result: { text: 'native reply' } }), done: Promise.resolve(), cancel() {} }
+    },
+  }] })
+  const { openEntry } = vault(), config = parsePersonalAgentServerConfig({}, clientPath)
+  const [model] = await seedPersonalModels(config, openEntry, { id: 'native-worker',
+    capabilities: { ...unknownCapabilities(), tools: { support: 'supported' }, streaming: { support: 'unsupported' } } })
+  const application = personalAgentServerApplication(config, {
+    localWorkerDirectory: workerDirectory,
+    agents: [{ id: 'assistant', instructions: 'Read the device label when available.', modelId: model.runtimeModelId, environmentIds: ['computer'] }],
+    models: { openEntry, catalogAutoRefresh: false, async fetch(_url, init) {
+      const input = JSON.parse(init.body), last = input.messages.at(-1)
+      if (last.role === 'tool') return chatResponse(JSON.parse(last.content).text, input.stream)
+      declarations.push((input.tools ?? []).map(tool => tool.function.name))
+      if (!input.tools?.length) return chatResponse('no tools', input.stream)
+      return Response.json({ choices: [{ index: 0, finish_reason: 'tool_calls', message: { role: 'assistant', content: null,
+        tool_calls: [{ id: 'inspect-call', type: 'function', function: { name, arguments: JSON.stringify({ label: 'test' }) } }] } }] })
+    } },
+  })
+  host = await createLocalWebHost({ client: { path: clientPath, port: 0, openEntry },
+    execution: { config: parseHarnessServerConfig({ ANYBOX_HARNESS_DATABASE: join(directory, 'harness.sqlite') }),
+      options: { applications: [application] } } })
+  const api = personalExecution(host.url, await managedConnection(host.url, 'personal-agent'))
+  await api('/products/personal-agent/open', {})
+  const path = '/agents/assistant/environment-access', access = await api(path)
+  const target = access.targets.find(entry => entry.environmentId === 'computer' && entry.selectionId === 'local:computer')
+  assert.deepEqual(target?.tools.map(tool => tool.toolId), [toolId])
+  assert.ok(!access.authorization.grants.some(grant => grant.tool.toolId === toolId))
+  await api(path + '/grants', { requestId: 'native-grant', expectedRevision: access.authorization.revision, tools: target.tools })
+  const project = await api('/projects', { path: directory })
+  const session = await api('/agents/assistant/session', { projectId: project.id })
+  assert.equal(session.continuous, true)
+  let parentNodeId = null
+  async function send(input) {
+    const run = await api(`/sessions/${session.id}/runs`, { input, parentNodeId, projectId: project.id, idempotencyKey: input })
+    const settled = await api(`/runs/${run.id}/wait`)
+    assert.equal(settled.run.status, 'completed', JSON.stringify(settled))
+    parentNodeId = settled.run.resultNodeId
+    return settled.run
+  }
+  const key = JSON.stringify(['computer', target.selectionId])
+  const select = (ids, expectedVersion) => api(path + '/preferences', {
+    environmentIds: ['computer'], toolIdsByTarget: { [key]: ids }, expectedVersion,
+  })
+  assert.equal((await send('before-selection')).output, 'no tools')
+  const selected = await select([toolId], access.preference.version)
+  const used = await send('selected')
+  assert.equal(used.output, 'native reply')
+  await select([], selected.version)
+  assert.equal((await send('cleared')).output, 'no tools')
+  assert.deepEqual(declarations, [[], [name], []])
+  assert.deepEqual(calls, [{ runId: used.id, sessionId: session.id, args: { label: 'test' } }])
 })
 
 test('Personal Agent gateway explicitly adopts a hosted environment into an existing empty continuous conversation', { timeout: 60000 }, async t => {

@@ -6,6 +6,7 @@ import { pathToFileURL, fileURLToPath } from 'node:url'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import { verifyDefaultWebAssets } from './verify-web-assets.mjs'
+import { providerWorkspaces, verifyComputerPackage } from './computer-providers.mjs'
 
 const hash = bytes => createHash('sha256').update(bytes).digest('hex')
 const execute = promisify(execFile)
@@ -48,6 +49,11 @@ export async function verifyStagedApplication(root, output) {
   }
   const manifest = JSON.parse(await readFile(join(output, 'package.json'), 'utf8'))
   const release = JSON.parse(await readFile(join(output, 'release.json'), 'utf8'))
+  if (release.platform !== process.platform || release.arch !== process.arch ||
+      providerWorkspaces.some(name => manifest.dependencies['@anybox/' + name])) throw new Error('Unexpected Computer release platform or provider')
+  for (const name of ['computer-runtime', 'computer-tools']) {
+    await verifyComputerPackage('@anybox/' + name, join(output, 'packages', name))
+  }
   const lockBytes = await readFile(join(output, 'package-lock.json'))
   if (hash(lockBytes) !== release.lockSha256) throw new Error('Release lock integrity mismatch')
   const computerTools = JSON.parse(await readFile(join(output, 'packages/computer-tools/package.json'), 'utf8'))

@@ -1,8 +1,9 @@
+import { pruneDependencies } from './catalog.js'
 import { isDeepStrictEqual } from 'node:util'
 import type { ToolDefinition } from '@anybox/tool-api'
 import type { StorageReader } from '@anybox/storage-sqlite/port'
 import type { EnvironmentWork, ExecutionEnvironmentManager } from './index.js'
-import { environmentError } from './contracts.js'
+import { environmentError, targetKey } from './contracts.js'
 import type { AgentGrants, EnvironmentTool } from './contracts.js'
 import { resolveRunAccess, runGrants, validateDeclaredNames } from './bindings.js'
 import type { FunctionBindings, RunEnvironmentAccess } from './bindings.js'
@@ -23,9 +24,18 @@ export function createToolAccessPlanner<I extends DeclaredTools>(snapshotFor: (i
     if (initialization.tools.some(tool => !isDeepStrictEqual(tool, definitions.get(tool.name)))) throw environmentError('environment-authorization-changed', 409)
     const routes = bindings.routes(snapshot.environments, names, contextualTargets, reader).filter(route => supports(route.tool))
     const resolved = resolveRunAccess(grants, routes, search)
-    const functions = resolved.functions.filter(({ grant }) => prerequisites(grant.tool).every(required =>
-      resolved.functions.some(({ grant: candidate }) => candidate.tool.toolId === required &&
-        candidate.tool.environmentId === grant.tool.environmentId && candidate.tool.targetId === grant.tool.targetId)))
+    // Resolve prerequisites from the same directory read as the tool binding. Only legacy routes use the app fallback.
+    const dependencies = new Map(routes.map(route => [route.name, route.dependencies ?? prerequisites(route.tool)]))
+    const groups = new Map<string, { ids: Set<string>; dependencies: Map<string, readonly string[]> }>()
+    for (const { name, grant: { tool } } of resolved.functions) {
+      const key = targetKey(tool.environmentId, tool.targetId)
+      const group = groups.get(key) ?? { ids: new Set<string>(), dependencies: new Map<string, readonly string[]>() }
+      group.ids.add(tool.toolId)
+      group.dependencies.set(tool.toolId, dependencies.get(name)!)
+      groups.set(key, group)
+    }
+    for (const group of groups.values()) pruneDependencies(group.ids, id => group.dependencies.get(id)!)
+    const functions = resolved.functions.filter(({ grant: { tool } }) => groups.get(targetKey(tool.environmentId, tool.targetId))!.ids.has(tool.toolId))
     const selected = new Set(functions.map(route => route.name))
     const tools = initialization.tools.filter(tool => selected.has(tool.name))
     if (fixed && tools.length !== names.length) throw environmentError('environment-authorization-changed', 409)

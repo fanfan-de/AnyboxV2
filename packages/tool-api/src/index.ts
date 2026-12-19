@@ -65,12 +65,12 @@ function validateJson(value: unknown, rejectNul = false, depth = 0, ancestors = 
   } finally { ancestors.delete(value) }
 }
 function object(value: unknown): value is Record<string, JsonValue> { return !!value && typeof value === 'object' && !Array.isArray(value) }
-function equal(a: JsonValue, b: JsonValue): boolean {
+export function equalToolJson(a: JsonValue, b: JsonValue): boolean {
   if (a === b) return true
-  if (Array.isArray(a)) return Array.isArray(b) && a.length === b.length && a.every((value, index) => equal(value, b[index]))
+  if (Array.isArray(a)) return Array.isArray(b) && a.length === b.length && a.every((value, index) => equalToolJson(value, b[index]))
   if (!object(a) || !object(b)) return false
   const keys = Object.keys(a)
-  return keys.length === Object.keys(b).length && keys.every(key => Object.hasOwn(b, key) && equal(a[key], b[key]))
+  return keys.length === Object.keys(b).length && keys.every(key => Object.hasOwn(b, key) && equalToolJson(a[key], b[key]))
 }
 function assertSchema(value: unknown, depth = 0): asserts value is JsonSchema {
   if (depth > 64) throw new TypeError('tool schema nesting exceeds 64 levels')
@@ -109,8 +109,8 @@ function matchesType(value: JsonValue, type: JsonValue): boolean {
 function matchesSchema(value: JsonValue, schema: JsonSchema): boolean {
   if (typeof schema === 'boolean') return schema
   if (schema.type !== undefined && !(Array.isArray(schema.type) ? schema.type : [schema.type]).some(type => matchesType(value, type))) return false
-  if (Array.isArray(schema.enum) && !schema.enum.some(item => equal(item, value))) return false
-  if (Object.hasOwn(schema, 'const') && !equal(value, schema.const)) return false
+  if (Array.isArray(schema.enum) && !schema.enum.some(item => equalToolJson(item, value))) return false
+  if (Object.hasOwn(schema, 'const') && !equalToolJson(value, schema.const)) return false
   for (const [key, predicate] of [
     ['allOf', (values: boolean[]) => values.every(Boolean)],
     ['anyOf', (values: boolean[]) => values.some(Boolean)],
@@ -126,7 +126,7 @@ function matchesSchema(value: JsonValue, schema: JsonSchema): boolean {
     if (typeof schema.multipleOf === 'number') { const quotient = value / schema.multipleOf; if (Math.abs(quotient - Math.round(quotient)) > Number.EPSILON * Math.max(1, Math.abs(quotient)) * 4) return false }
   }
   if (Array.isArray(value)) {
-    if (typeof schema.minItems === 'number' && value.length < schema.minItems || typeof schema.maxItems === 'number' && value.length > schema.maxItems || schema.uniqueItems === true && value.some((item, index) => value.slice(0, index).some(other => equal(item, other)))) return false
+    if (typeof schema.minItems === 'number' && value.length < schema.minItems || typeof schema.maxItems === 'number' && value.length > schema.maxItems || schema.uniqueItems === true && value.some((item, index) => value.slice(0, index).some(other => equalToolJson(item, other)))) return false
     if (schema.items !== undefined && !value.every(item => matchesSchema(item, schema.items as JsonSchema))) return false
   }
   if (object(value)) {
@@ -149,6 +149,10 @@ export function validateToolArguments(definition: ToolDefinition, value: unknown
   validateToolDefinition(definition)
   validateJson(value, true)
   if (!object(value) || !matchesSchema(value, definition.parameters)) throw new TypeError('invalid tool arguments')
+  return value
+}
+export function validateToolResult(value: unknown): JsonValue {
+  validateJson(value)
   return value
 }
 export function validateToolDescriptor(value: unknown): ToolDescriptor {

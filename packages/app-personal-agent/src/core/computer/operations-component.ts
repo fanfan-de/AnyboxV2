@@ -169,7 +169,7 @@ export function createComputerOperationsComponent(inputs: RuntimeInputs, options
       }, 'stop local computer observations and join persistence')
       const service: ComputerOperationsPort = {
         acceptIn(tx, input) {
-          assertOpen(); if (!needsComputer(input.request)) throw operationError('computer-operation-conflict')
+          assertOpen(); if (!needsComputer(input.request, input.tool)) throw operationError('computer-operation-conflict')
           const epoch = input.runOwnerEpoch ?? 1
           if (!Number.isSafeInteger(epoch) || epoch < 1) throw operationError('computer-operation-owner')
           const prior = read(tx, input.operationId)

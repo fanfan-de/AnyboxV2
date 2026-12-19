@@ -1,3 +1,5 @@
+import { isDeepStrictEqual } from 'node:util'
+import { getToolById } from '../tool/catalog.js'
 import { createHash } from 'node:crypto'
 import type { JsonValue } from '@anybox/models'
 import type { ValidatedToolRequest } from '../run/domain.js'
@@ -44,7 +46,13 @@ export interface ComputerOperation {
 /** Computers served by a remote Computer unit are logical resources named after their attachment. */
 export function unitComputerId(attachmentId: string): string { return `unit:${attachmentId}` }
 export function unitAttachmentOfComputer(computerId: string): string | undefined { return computerId.startsWith('unit:') && computerId.length > 5 ? computerId.slice(5) : undefined }
-export function needsComputer(request: Pick<ValidatedToolRequest, 'name'>): boolean {
+export function matchesLegacyContract(tool: ComputerDeclaration['tool']): boolean {
+  const builtin = getToolById(tool.toolId)
+  return builtin?.version === tool.version && isDeepStrictEqual(builtin.definition, tool.definition)
+}
+
+export function needsComputer(request: Pick<ValidatedToolRequest, 'name'>, tool?: ComputerDeclaration['tool']): boolean {
+  if (tool && !matchesLegacyContract(tool)) return true
   return !['codex_update_plan', 'claude_code_TodoWrite', 'deepseek_harness_todo_write'].includes(request.name)
 }
 function canonical(value: unknown): string {

@@ -18,7 +18,7 @@ import { workerBuildId } from '../packages/app-harness/dist/core/computer/worker
 import { computerDeclarationDigest, computerWorkspaceScopeId } from '../packages/app-harness/dist/core/computer/operations-domain.js'
 import { ceilingPermits, localWorkerAttachment, validateHarnessUrl, validateWorkerAttachment } from '../packages/app-harness/dist/core/computer/worker-attachments-domain.js'
 import { getToolById } from '../packages/app-harness/dist/core/tool/catalog.js'
-import { createComputerToolManifest } from '../packages/app-harness/dist/core/computer/tool-support.js'
+import { defaultComputerToolManifest } from '../packages/app-harness/dist/core/computer/tool-support.js'
 import { startHarnessServerHttp } from './helpers/harness-server-http.mjs'
 import { nodeCommand } from './helpers/native-shell.mjs'
 
@@ -81,7 +81,7 @@ test('a worker serves a remote harness server through dial-out under the device 
   const { memory, openEntry } = memoryEntries()
   const polls = []
   const worker = await openComputerWorker(join(directory, 'worker'), { openEntry, dialout: { pollWaitMs: 300, getWaitMs: 200, fetch: (url, init) => {
-    if (new URL(url).pathname.endsWith('/units/unit/poll')) polls.push({ url: String(url), capabilities: new Headers(init.headers).get('x-anybox-unit-capabilities') })
+    if (new URL(url).pathname.endsWith('/units/unit/poll')) polls.push({ url: String(url), method: init.method, body: init.body, capabilities: new Headers(init.headers).get('x-anybox-unit-capabilities') })
     return fetch(url, init)
   } } })
   const local = connectLocalComputerWorker({ directory: join(directory, 'worker') })
@@ -106,10 +106,14 @@ test('a worker serves a remote harness server through dial-out under the device 
   await until(async () => (await local.control.listAttachments())[0].connection === 'connected', 'first poll completes')
   const connection = remote.transport.connection(attached.attachmentId)
   assert.equal(connection.unitId, worker.endpoint.workerId); assert.equal(connection.bootId, worker.endpoint.bootId); assert.equal(connection.platform, process.platform)
-  const manifest = createComputerToolManifest()
+  const manifest = defaultComputerToolManifest()
   assert.deepEqual(connection.capabilities, { computerTools: manifest })
-  assert.deepEqual(JSON.parse(polls[0].capabilities), { computerTools: manifest }, 'the worker publishes the manifest through an additive header')
-  assert.equal(new URL(polls[0].url).searchParams.has('capabilities'), false, 'older hosts keep receiving the existing poll query')
+  assert.equal(polls[0].method, 'POST')
+  assert.equal(polls[0].capabilities, null, 'native schemas must not travel in headers')
+  assert.deepEqual(JSON.parse(polls[0].body), { computerTools: manifest })
+  assert.deepEqual(serverSide.capabilities.computerTools, manifest)
+  assert.deepEqual(remote.units.listIn().find(unit => unit.attachmentId === attached.attachmentId), serverSide)
+  assert.equal(new URL(polls[0].url).searchParams.has('capabilities'), false, 'the directory does not enter the URL')
 
   // Requests travel through the mailbox; the unit derives the authorization from the attachment that delivered them.
   const id = attached.attachmentId
@@ -208,8 +212,8 @@ test('a worker restart keeps approved attachments and resumes dial-out from the 
   assert.notEqual(worker.endpoint.bootId, firstBoot)
   const connection = await until(() => { const c = remote.transport.connection(attached.attachmentId); return c?.connected && c.bootId === worker.endpoint.bootId ? c : undefined }, 'second boot polls with the stored credential')
   assert.equal(connection.unitId, worker.endpoint.workerId)
-  assert.deepEqual(await remote.transport.request(attached.attachmentId, { kind: 'info', payload: {} }), { workerId: worker.endpoint.workerId, bootId: worker.endpoint.bootId, platform: process.platform, architecture: process.arch, toolManifest: createComputerToolManifest(), workspaceScopeVersion: 1, buildId: workerBuildId, runtime: { state: 'ready' } })
-  assert.deepEqual(connection.capabilities, { computerTools: createComputerToolManifest() }, 'the new boot reports its own tool contracts')
+  assert.deepEqual(await remote.transport.request(attached.attachmentId, { kind: 'info', payload: {} }), { workerId: worker.endpoint.workerId, bootId: worker.endpoint.bootId, platform: process.platform, architecture: process.arch, toolManifest: defaultComputerToolManifest(), workspaceScopeVersion: 1, buildId: workerBuildId, runtime: { state: 'ready' } })
+  assert.deepEqual(connection.capabilities, { computerTools: defaultComputerToolManifest() }, 'the new boot reports its own tool contracts')
   assert.equal(memory.size, 1)
   const relink = connectLocalComputerWorker({ directory: join(directory, 'worker') })
   assert.equal((await relink.control.listAttachments())[0].connection, 'connected')
@@ -311,4 +315,44 @@ test('attach repeats only failures that prove the request never left: connect re
   await local.control.revokeAttachment(attached.attachmentId)
   const again = await local.control.consumeAttachCode({ harnessUrl: remote.web.url, code: second.code, ceiling })
   assert.equal(again.state, 'approved'); assert.notEqual(again.attachmentId, attached.attachmentId)
+})
+
+test('a large Unicode native directory travels through cold local discovery, attachment and a new boot with no tools', { timeout: 30_000 }, async t => {
+  const { currentComputerManifest } = await import('../packages/app-harness/dist/core/computer/environments.js')
+  const { createLocalComputerWorkerComponent } = await import('../packages/app-harness/dist/core/computer/worker-client.js')
+  const directory = await realpath(await mkdtemp(join(tmpdir(), 'anybox-native-directory-')))
+  const workerDirectory = join(directory, 'worker')
+  const remote = await harnessServer(t, directory)
+  const { openEntry } = memoryEntries()
+  const tool = { toolId: 'mac.build', version: 'one', definition: { name: 'xcode_build', description: '编译'.repeat(12_000),
+    parameters: { type: 'object' } }, execute() { throw new Error('discovery cannot execute a tool') } }
+  const opts = { openEntry, dialout: { pollWaitMs: 100 } }
+  let worker = await openComputerWorker(workerDirectory, { ...opts, tools: [tool] })
+  const root = new Context()
+  t.after(async () => {
+    try { await root.fiber.dispose(); await worker.close() }
+    finally { await rm(directory, { recursive: true, force: true }) }
+  })
+  await root.installComponent(createLocalComputerWorkerComponent({ directory: workerDirectory }))
+  const local = root.get('computer.local-worker')
+  const initial = local.observedInfo().toolManifest
+  assert.deepEqual(initial.tools.map(t => t.toolId), [tool.toolId])
+  assert.ok(Buffer.byteLength(JSON.stringify(initial)) > 65_536)
+  const ceiling = { kind: 'computer', projects: [directory], tools: [tool.toolId] }
+  const issued = await remote.units.createAttachCode({ unitKind: 'computer', scope: ceiling })
+  const attached = await local.control.consumeAttachCode({ harnessUrl: remote.web.url, code: issued.code, ceiling })
+  const unit = remote.units.listIn().find(unit => unit.attachmentId === attached.attachmentId)
+  assert.deepEqual(currentComputerManifest(unit), initial)
+  const connection = () => remote.transport.connection(attached.attachmentId)
+  await until(() => connection()?.connected, 'native directory was not published')
+  assert.deepEqual(currentComputerManifest(unit, undefined, connection()), initial)
+  assert.equal(currentComputerManifest(unit, undefined, { ...connection(), capabilities: undefined }), null)
+  assert.equal(currentComputerManifest(unit, undefined, { ...connection(), unitId: 'another-worker' }), null)
+  assert.equal(currentComputerManifest(unit, undefined, { ...connection(), capabilities: { computerTools: { schemaVersion: 2 } } }), null)
+  await worker.close()
+  worker = await openComputerWorker(workerDirectory, { ...opts, tools: [] })
+  await until(() => connection()?.bootId === worker.endpoint.bootId, 'new boot did not publish the empty directory')
+  assert.deepEqual(currentComputerManifest(unit, undefined, connection()).tools, [])
+  await local.refreshInfo()
+  assert.deepEqual(local.observedInfo().toolManifest.tools, [])
 })

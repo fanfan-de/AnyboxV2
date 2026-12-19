@@ -1,4 +1,5 @@
 import { randomBytes } from 'node:crypto'
+import { parseNativeComputerToolManifest } from '@anybox/computer-protocol'
 import type { Component } from '@nya/core'
 import type { JsonValue } from '@anybox/models'
 import type { RuntimeInputs } from '../contracts.js'
@@ -116,6 +117,14 @@ export function createUnitAttachmentsComponent(inputs: RuntimeInputs, options: U
         recordEvent(tx, attachment.attachmentId, 'approved', 1, { unitId, scope: attachment.scope }, at)
       }
     })
+    const inventory = (reader: StorageReader) => Object.freeze(reader.all('SELECT * FROM harness_unit_attachments ORDER BY created_at, attachment_id').map(attachmentFrom))
+    // Keep the synchronous discovery view behind the same commit boundary as the ledger.
+    let committed = await db.read(inventory)
+    const change = async <T>(work: (tx: StorageTransaction) => T): Promise<T> => {
+      const { result, next } = await db.transaction(tx => ({ result: work(tx), next: inventory(tx) }))
+      committed = next
+      return result
+    }
     let accepting = true
     const pending = new Set<Promise<unknown>>()
     const assertOpen = () => { if (!accepting) throw unitError('unit-attachments-closed') }
@@ -128,7 +137,24 @@ export function createUnitAttachmentsComponent(inputs: RuntimeInputs, options: U
     }
     ctx.effect(() => async () => { accepting = false; await Promise.allSettled([...pending]) }, 'stop unit attachment admission and join ledger operations')
     const service: UnitAttachmentsPort = {
-      list: () => track(() => db.read(reader => Object.freeze(reader.all('SELECT * FROM harness_unit_attachments ORDER BY created_at, attachment_id').map(attachmentFrom)))),
+      list: () => track(() => db.read(inventory)),
+      listIn(reader) { assertOpen(); return reader ? inventory(reader) : structuredClone(committed) },
+      observeComputerTools: (id, unitId, value) => track(() => {
+        const manifest = parseNativeComputerToolManifest(value)
+        if (!manifest) throw unitError('unit-invalid')
+        return change(tx => {
+          const attachment = readAttachment(tx, id)
+          if (attachment?.state !== 'approved' || attachment.origin !== 'remote' || attachment.unitKind !== 'computer' ||
+              attachment.unitId !== unitId) throw unitError('unit-attachment-mismatch')
+          const previous = attachment.capabilities ?? {}
+          if (typeof previous !== 'object' || Array.isArray(previous)) throw unitError('unit-invalid')
+          const before = 'computerTools' in previous ? previous.computerTools : undefined
+          if (before && typeof before === 'object' && 'revision' in before && before.revision === manifest.revision &&
+              parseNativeComputerToolManifest(before)) return
+          tx.execute('UPDATE harness_unit_attachments SET capabilities_json = ? WHERE attachment_id = ?',
+            [JSON.stringify({ ...previous, computerTools: manifest }), id])
+        })
+      }),
       get: attachmentId => track(() => { validateUnitId(attachmentId); return db.read(reader => readAttachment(reader, attachmentId)) }),
       listEvents: attachmentId => track(() => {
         validateUnitId(attachmentId)
@@ -141,7 +167,7 @@ export function createUnitAttachmentsComponent(inputs: RuntimeInputs, options: U
         const attachment: UnitAttachment = Object.freeze({ attachmentId: inputs.newId(), unitKind, origin: 'remote', state: 'pending', unitId: null,
           contractVersion: null, capabilities: null, requestedScope: scope, ceiling: null, scope: null, epoch: 1, credential: 'none',
           createdAt: at, codeExpiresAt, approvedAt: null, revokedAt: null })
-        return db.transaction(tx => {
+        return change(tx => {
           insertAttachment(tx, attachment, { codeDigest: secretDigest(code), credentialDigest: null })
           recordEvent(tx, attachment.attachmentId, 'created', 1, { origin: 'remote', unitKind, requestedScope: scope, codeExpiresAt }, at)
           return { attachment, code }
@@ -150,8 +176,14 @@ export function createUnitAttachmentsComponent(inputs: RuntimeInputs, options: U
       attach: input => track(() => {
         const unitKind = validateUnitKind(input?.unitKind), unitId = validateUnitId(input?.unitId), ceiling = validateUnitScope(input?.ceiling)
         if (typeof input.code !== 'string' || !input.code) throw unitError('unit-code-invalid')
+        const capabilities = input.capabilities
+        if (unitKind === 'computer' && capabilities && typeof capabilities === 'object' && 'computerTools' in capabilities) {
+          const raw = capabilities.computerTools
+          if (raw && typeof raw === 'object' && 'schemaVersion' in raw && raw.schemaVersion === 2 &&
+              (!parseNativeComputerToolManifest(raw) || ('workerId' in capabilities && capabilities.workerId !== unitId))) throw unitError('unit-invalid')
+        }
         const digest = secretDigest(input.code), credential = newSecret()
-        return db.transaction(tx => {
+        return change(tx => {
           const row = tx.get('SELECT * FROM harness_unit_attachments WHERE code_digest = ?', [digest])
           if (!row) throw unitError('unit-code-invalid')
           const prior = attachmentFrom(row), at = inputs.now()
@@ -167,7 +199,7 @@ export function createUnitAttachmentsComponent(inputs: RuntimeInputs, options: U
       }),
       revoke: attachmentId => track(() => {
         validateUnitId(attachmentId)
-        return db.transaction(tx => {
+        return change(tx => {
           const row = tx.get('SELECT * FROM harness_unit_attachments WHERE attachment_id = ?', [attachmentId])
           if (!row) throw unitError('unit-attachment-missing')
           const prior = attachmentFrom(row)

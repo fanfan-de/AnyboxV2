@@ -32,13 +32,23 @@ interface Pending {
   cleanup?: () => void
 }
 interface Poll { wake(): void }
-interface Mailbox { connection?: UnitConnection; report?: UnitRegistration; queued: Pending[]; inflight: Map<string, Pending>; polls: Set<Poll> }
+interface Mailbox {
+  connection?: UnitConnection
+  report?: UnitRegistration
+  latest?: UnitRegistration
+  storedRevision?: string
+  saving?: Promise<void>
+  queued: Pending[]
+  inflight: Map<string, Pending>
+  polls: Set<Poll>
+}
 
 /** Owns only in-memory mailboxes and waiting polls. Units keep their own ledgers; nothing here is a durable fact. */
 export function createUnitTransportComponent(inputs: RuntimeInputs): Component.Object<void, { [unitAttachmentsServiceKey]: UnitAttachmentsPort }> {
   return { name: 'harness-unit-transport', inject: [unitAttachmentsServiceKey], apply(ctx, _config, deps) {
     const attachments = deps[unitAttachmentsServiceKey]
     const mailboxes = new Map<string, Mailbox>()
+    const writes = new Set<Promise<void>>()
     let closing = false
     const mailbox = (attachmentId: string): Mailbox => {
       let box = mailboxes.get(attachmentId)
@@ -58,7 +68,8 @@ export function createUnitTransportComponent(inputs: RuntimeInputs): Component.O
         failInflight(box, transportError('unit-transport-closed'))
         for (const poll of box.polls) poll.wake()
       }
-    }, 'reject waiting unit requests and release polls')
+      if (writes.size) return Promise.allSettled([...writes]).then(() => {})
+    }, 'reject waiting unit requests, release polls and join accepted directory updates')
     const service: UnitTransportPort = {
       async authenticate(authorization) {
         const { attachmentId, credential } = parseUnitAuthorization(authorization)
@@ -67,8 +78,27 @@ export function createUnitTransportComponent(inputs: RuntimeInputs): Component.O
       async poll(attachmentId, registration, signal) {
         if (closing) throw transportError('unit-transport-closed')
         const input = validateUnitRegistration(registration), box = mailbox(attachmentId)
+        box.latest = input
+        const report = input.capabilities
+        const directory = report && typeof report === 'object' && 'computerTools' in report ? report.computerTools : undefined
+        if (directory && typeof directory === 'object' && 'schemaVersion' in directory && directory.schemaVersion === 2 &&
+            'revision' in directory && typeof directory.revision === 'string' && (box.saving || box.storedRevision !== directory.revision)) {
+          // The attachment ledger serializes updates in arrival order. An older completion cannot publish over a newer poll.
+          const saving = box.saving = attachments.observeComputerTools(attachmentId, input.unitId, directory)
+          box.storedRevision = undefined
+          writes.add(saving)
+          try { await saving } finally {
+            writes.delete(saving)
+            if (box.saving === saving) box.saving = undefined
+          }
+          if (closing || box.latest !== input) return Object.freeze([])
+          box.storedRevision = directory.revision
+        }
         // A new boot cannot answer requests the previous boot claimed; let callers retry against the live unit.
-        if (box.connection && box.connection.bootId !== input.bootId) failInflight(box, transportError('unit-claimed-unavailable'))
+        if (box.connection && box.connection.bootId !== input.bootId) {
+          failInflight(box, transportError('unit-claimed-unavailable'))
+          for (const poll of box.polls) poll.wake()
+        }
         // Reports follow the latest poll admission, never an older long poll's eventual completion.
         box.report = input
         const { waitMs, capabilities: _capabilities, ...identity } = input
@@ -93,8 +123,10 @@ export function createUnitTransportComponent(inputs: RuntimeInputs): Component.O
             box.polls.add(poll)
           })
           // A poll whose caller went away must not claim requests nobody will answer.
-          return closing || signal?.aborted ? Object.freeze([]) : take()
-        } finally { if (box.polls.size === 0) connect(false) }
+          return closing || signal?.aborted || box.report?.bootId !== input.bootId ? Object.freeze([]) : take()
+        } finally {
+          if (box.polls.size === 0 && box.connection?.bootId === input.bootId) box.connection = Object.freeze({ ...box.connection, polling: false, lastSeenAt: inputs.now() })
+        }
       },
       reply(attachmentId, replies) {
         const box = mailbox(attachmentId)

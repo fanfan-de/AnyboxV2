@@ -14,7 +14,7 @@ import { createWorkerAttachmentsComponent } from '../packages/app-harness/dist/c
 import { connectLocalComputerWorker, createLocalComputerWorkerComponent } from '../packages/app-harness/dist/core/computer/worker-client.js'
 import { computerDeclarationDigest } from '../packages/app-harness/dist/core/computer/operations-domain.js'
 import { getToolById } from '../packages/app-harness/dist/core/tool/catalog.js'
-import { createComputerToolManifest, parseComputerToolManifest } from '../packages/app-harness/dist/core/computer/tool-support.js'
+import { createComputerToolManifest, defaultComputerToolManifest, parseComputerToolManifest } from '../packages/app-harness/dist/core/computer/tool-support.js'
 import { projectComputerEnvironments } from '../packages/app-harness/dist/core/computer/environments.js'
 
 import { nodeCommand } from './helpers/native-shell.mjs'
@@ -36,7 +36,7 @@ async function fixture(t) {
   const cold = await Promise.all([port.info(), port.info(), port.info()])
   assert.deepEqual(cold[1], cold[0]); assert.deepEqual(cold[2], cold[0])
   const info = cold[0]
-  assert.deepEqual(info.toolManifest, createComputerToolManifest())
+  assert.deepEqual(info.toolManifest, defaultComputerToolManifest())
   assert.ok(parseComputerToolManifest(info.toolManifest))
   const observed = port.observedInfo()
   assert.deepEqual(observed, info)
@@ -84,7 +84,7 @@ test('a worker that died since the last call is replaced by the next call instea
     assert.equal(second.workerId, first.workerId, 'the directory keeps the worker identity')
     assert.notEqual(second.bootId, first.bootId, 'the first call after the death already talks to a replacement boot')
     assert.equal(port.observedInfo().bootId, second.bootId)
-    assert.deepEqual(port.observedInfo().toolManifest, createComputerToolManifest())
+    assert.deepEqual(port.observedInfo().toolManifest, defaultComputerToolManifest())
   } catch (error) {
     // This random fixture has no credentials or user tools. Keep the worker's
     // fixed startup diagnostic before cleanup removes evidence of a failure.

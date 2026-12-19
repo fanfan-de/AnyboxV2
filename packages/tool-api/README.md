@@ -6,6 +6,8 @@
 
 环境提供方负责资源、授权与副作用的真实执行语义。工具 API 不创建进程、不保存业务历史、不推断恢复或自动重试。测试运行 `npm test --workspace @anybox/tool-api`。
 
+`@anybox/tool-api/computer` 为本机工具提供方导出纯声明 `NativeComputerTool`、带处理器的 `ComputerWorkerTool` 与注册适配器 `createNativeComputerTools`。可执行处理器只留在提供方。调用接收固定目录与不透明标识，每项操作都要通过 `done` 交代资源退出结果。接入示例和生命周期见[Worker 执行器](../../docs/modules/computers/worker-executor.md#由-worker-提供工具)。
+
 `defineTool` 在调用前校验参数，把 `operationId` 与可取消的 `signal` 交给 `execute(args, context)`。返回或抛出前，函数应等待自己持有的工作退出。配置了稳定的 `resourceId` 时，该值代表受信资源身份，省略时由运行代限定身份。持有跨调用资源或需要按原操作恢复的提供方使用完整作用域契约。
 
 `ToolEnvironmentDescriptor` 仅以 `environmentId/version/tools` 及可选恢复声明描述能力，不提供执行入口，也不取得资源。`ToolEnvironment` 扩展该纯描述，以 `openScope({scopeId, ownerEpoch, signal})` 提供执行 scope；只有实际绑定了执行依赖的提供方才应实现这个接口，不能用缺少依赖的占位对象代替。调用使用稳定 `operationId` 与工具身份，结果和实际退出分别通过 `result/done` 返回；`cancel` 和 `close` 必须覆盖所有已接受工作及保留资源。环境接口不接收 Agent、Session 或 Project 对象。

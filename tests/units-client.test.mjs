@@ -35,6 +35,42 @@ const deferred = () => { let resolve; const promise = new Promise(done => { reso
 
 for (const [app, setup] of [['Harness', setupUnitsSettings], ['Personal Agent', setupPersonalUnitsSettings]]) {
   const harness = app === 'Harness'
+  test(`${app} distinguishes native worker reports from the attachment's allowed tools`, async t => {
+    dom(t)
+    const scope = computerScope([], ['native.build'])
+    const tools = ['native.build', 'other.deploy'].map(toolId => ({ toolId, version: 'v1', definition: { name: toolId.replace('.', '_') } }))
+    tools[0].shell = 'bash'
+    const { source, calls } = api({
+      '/units/attachments': () => [{ attachmentId: 'mac', unitKind: 'computer', unitId: 'mac-worker', origin: 'remote',
+        state: 'approved', scope, requestedScope: scope, epoch: 1 }],
+      '/computer-environments': () => ({ environments: [{ environmentId: 'mac', unitId: 'mac-worker', origin: 'remote',
+        state: 'approved', connectionState: 'connected', toolSupport: { state: 'reported', manifest: { schemaVersion: 2, tools } } }] }),
+      '/tool-environments': () => [{ environmentId: 'computer', selectionId: 'mac', targetId: 'mac@1', name: 'Mac',
+        agents: [], tools: [tools[0]] }],
+      '/units/attach-codes': () => ({ attachment: {}, code: 'sample' }),
+    })
+    const panel = new Element(), view = setup(source, messageFor, panel)
+    t.after(() => view.dispose())
+    await flush()
+    const report = elementText(panel.find(node => node.dataset.attachmentId === 'mac'))
+    assert.match(report, /native\.build · Bash/)
+    assert.match(report, /other\.deploy（超出工具范围）/)
+    assert.doesNotMatch(report, /native\.build（超出工具范围）/)
+    const catalog = elementText(panel.children.filter(node => node.className.split(' ').includes('execution-environment-section'))[1])
+    assert.match(catalog, /native\.build/)
+    assert.doesNotMatch(catalog, /other\.deploy|codex\.exec_command/)
+    const form = panel.find(node => node.tagName === 'form' && node.find(child => child.textContent === '生成附着码'))
+    const input = form.find(node => node.tagName === 'input' && node.type === 'text')
+    input.value = '"native,broken'
+    form.dispatchEvent(new Event('submit'))
+    await flush()
+    assert.equal(calls.some(call => call.body), false)
+    input.value = 'native.build, "native,test"'
+    form.dispatchEvent(new Event('submit'))
+    await flush()
+    assert.deepEqual(calls.find(call => call.path === '/units/attach-codes').body.scope.tools, ['native.build', 'native,test'])
+  })
+
   test(`${app} manages the client-local Computer without a selected connection`, async t => {
     dom(t)
     const pending = deferred()

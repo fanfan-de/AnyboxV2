@@ -81,12 +81,12 @@ export function createRunComponent(inputs: RuntimeInputs, isHarnessServerClosing
   [computerOperationsServiceKey]: ComputerOperationsPort
   [unitAttachmentsServiceKey]: UnitAttachmentsPort
 } & Readonly<Record<string, unknown>>> {
-  const prepareRun = assembly?.prepareRun ?? createComputerRunPreparation()
   return {
     name: 'personal-agent-runs',
     inject: [agentDirectoryServiceKey, sessionServiceKey, sessionRunServiceKey, modelsServiceKey, protocolAgentServiceKey, runRuntimeServiceKey, projectServiceKey, computerOperationsServiceKey, unitAttachmentsServiceKey, ...(assembly ? [environmentManagerKey, modelsSettingsServiceKey, ...assembly.inject] : [])],
     apply(ctx, _config, deps) {
       const { catalog: environments, bindings } = assembly?.describe(deps) ?? {}
+      const prepareRun = createComputerRunPreparation(assembly ? deps : undefined)
       const manager = bindings ? deps[environmentManagerKey] : undefined
       const sessions = deps[sessionServiceKey], records = deps[sessionRunServiceKey], agents = deps[agentDirectoryServiceKey]
       const models = deps[modelsServiceKey], protocols = deps[protocolAgentServiceKey], runtime = deps[runRuntimeServiceKey], projects = deps[projectServiceKey]
@@ -235,7 +235,7 @@ export function createRunComponent(inputs: RuntimeInputs, isHarnessServerClosing
             ensureOpen()
             const prior = await records.findAcceptedRun(input)
             if (prior) return prior
-            const session = await sessions.getSession(input.sessionId)
+            const session = await sessions.getSession(input.sessionId, input.projectId)
             if (!session) throw new Error(`unknown session ${input.sessionId}`)
             if (!session.continuous || session.historyMode !== 'native-local-v1') throw treeError('legacy-session-readonly')
             if (session.archivedAt !== null) throw treeError('session-archived')
@@ -261,7 +261,7 @@ export function createRunComponent(inputs: RuntimeInputs, isHarnessServerClosing
             const requestedInitialization: NativeInitialization = Object.freeze({
               ...(session.toolEnvironments ? { schemaVersion: 3 as const, toolContractVersion: 'tool-environments-v1' as const, toolEnvironments: session.toolEnvironments }
                 : { schemaVersion: 2 as const, toolContractVersion: 'tool-library-v1' as const }),
-              prompts: Object.freeze([agentPrompt(agent), ...(toolPrompts ?? [])]),
+              prompts: Object.freeze([agentPrompt(agent)]),
               tools: Object.freeze(modelSupportsTools ? session.toolSelection.tools.map(tool => tool.definition) : []),
               toolSelection: session.toolSelection })
             const availableModel = models.get(modelId)
@@ -273,7 +273,9 @@ export function createRunComponent(inputs: RuntimeInputs, isHarnessServerClosing
             const grants = manager && await manager.get(session.agentId)
             const approved = grants && bindings ? planToolAccess(bindings, grants, requestedInitialization, assembly?.runTargets(units),
               provider ? nativeSearchTool(provider) : undefined, false, supports) : undefined
-            const initialization = approved?.initialization ?? requestedInitialization
+            const authorized = approved?.initialization ?? requestedInitialization
+            const hints = toolPrompts?.(new Set(authorized.tools.map(tool => tool.name))) ?? []
+            const initialization = hints.length ? Object.freeze({ ...authorized, prompts: Object.freeze([...authorized.prompts, ...hints]) }) : authorized
             const access = approved?.access
             const images = (input.images?.length ? await records.describeImages(session.id, input.images.map(image => image.assetId)) : [])
               .map(({ expiresAt: _expiresAt, ...image }) => Object.freeze(image))

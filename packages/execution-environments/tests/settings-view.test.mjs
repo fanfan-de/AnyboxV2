@@ -1,6 +1,14 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { mountEnvironmentAccess } from '../dist/settings-view.js'
+import { formatToolIdList, mountEnvironmentAccess, parseToolIdList } from '../dist/settings-view.js'
+
+test('attachment tool ID lists preserve opaque IDs without broadening invalid input to all tools', () => {
+  const ids = ['native.build', '原生,工具', ' name with spaces ', 'say "hello"', 'a,b"c']
+  assert.deepEqual(parseToolIdList(formatToolIdList(ids)), ids)
+  assert.deepEqual(parseToolIdList(' native.build, "原生,工具", native.build'), ids.slice(0, 2))
+  assert.deepEqual(parseToolIdList('   '), [])
+  for (const malformed of [',', '""', 'a,,b', 'a, "b,c', '"foo"bar']) assert.equal(parseToolIdList(malformed), undefined)
+})
 
 class Element extends EventTarget {
   constructor(tag) { super(); this.tag = tag }
@@ -184,6 +192,82 @@ test('settings manage MCP connections and adopt explicitly selected targets inde
   assert.ok(dom.panel.find(el => el.textContent === '已停用'))
   assert.ok(dom.panel.find(el => el.textContent === '响应丢失'))
   assert.equal(paths.filter(path => path === '/mcp-connections/personal/disable').length, 1)
+})
+
+test('Computer preferences follow each attachment, including explicit empty overrides and restored defaults', async t => {
+  const dom = mountDOM(t)
+  const target = (name, ids) => ({
+    name, selectionId: name, targetId: name + '@epoch', environmentId: 'computer',
+    tools: ids.map(toolId => ({ toolId, targetId: name + '@epoch', environmentId: 'computer', version: '2@hash' })),
+  })
+  const mac = target('mac', ['editor.read', 'native.build']), linux = target('linux', ['native.build', 'linux.pack'])
+  const macKey = JSON.stringify(['computer', 'mac']), linuxKey = JSON.stringify(['computer', 'linux'])
+  const pick = (key, tool) => JSON.stringify(['pick-target', key, tool])
+  const get = key => dom.panel.find(el => el.dataset.control === key)
+  const access = { pendingChanges: [], targets: [mac, linux],
+    authorization: { agentId: 'writer', revision: 3, grants: [] },
+    preference: { environmentIds: ['computer'], version: 1, toolIdsByTarget: { [linuxKey]: ['linux.pack'] } } }
+  let conflict = true
+  const saved = []
+  const api = async (path, body) => {
+    if (path === '/agents/writer/environment-access') return structuredClone(access)
+    if (path === '/sessions/current/environments' && !body) return { version: 1, environmentIds: ['computer'] }
+    if (path.endsWith('/grants')) {
+      assert.deepEqual(body.tools, [mac.tools[1]])
+      access.authorization = { agentId: 'writer', revision: 4, grants: [{ tool: mac.tools[1], generation: 4 }] }
+      return { requestId: body.requestId, revision: 4, agentId: 'writer', state: 'completed', affectedCount: 0 }
+    }
+    if (path.endsWith('/preferences')) {
+      if (conflict) throw Object.assign(new Error('revision conflict'), { code: 'environment-revision-conflict', status: 409 })
+      assert.equal(body.expectedVersion, access.preference.version)
+      assert.deepEqual(body.toolIdsByEnvironment, {})
+      saved.push(body.toolIdsByTarget)
+      access.preference = { ...access.preference, version: body.expectedVersion + 1, toolIdsByTarget: body.toolIdsByTarget }
+      return structuredClone(access.preference)
+    }
+    assert.fail('unexpected endpoint ' + path)
+  }
+  const settings = mountEnvironmentAccess(dom.panel, { api, storageKey: 'server', messageFor: error => error.message,
+    continuousSessionId: () => 'current' })
+  t.after(() => settings.dispose())
+  settings.selectAgent('writer')
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(get(pick(macKey, 'editor.read')).disabled, true)
+  settings.setComputerDefaults('writer', ['editor.read', 'not.available'])
+  assert.equal(get(pick(macKey, 'not.available')), undefined)
+  assert.equal(get(pick(macKey, 'linux.pack')), undefined)
+  assert.equal(get(pick(macKey, 'editor.read')).checked, true)
+  assert.equal(get(pick(macKey, 'native.build')).checked, false)
+  assert.equal(get(pick(linuxKey, 'linux.pack')).checked, true)
+  assert.equal(settings.canLeave(), true)
+  dom.toggle(JSON.stringify(['computer', mac.targetId, 'native.build', '2@hash']), true)
+  await dom.click('保存授权')
+  assert.equal(get(pick(macKey, 'native.build')).checked, false, 'granting a new tool does not opt into it')
+  assert.equal(get(JSON.stringify(['computer', linux.targetId, 'native.build', '2@hash'])).checked, false)
+  assert.deepEqual(saved, [])
+  dom.toggle(pick(macKey, 'native.build'), true)
+  assert.equal(get(pick(linuxKey, 'native.build')).checked, false)
+  await dom.click('保存环境偏好')
+  assert.ok(dom.panel.find(el => el.textContent === 'revision conflict'))
+  assert.equal(get(pick(macKey, 'native.build')).checked, true)
+  assert.equal(settings.canLeave(), false)
+  conflict = false
+  await dom.click('放弃修改并重新读取')
+  dom.toggle(pick(macKey, 'native.build'), true)
+  await dom.click('保存环境偏好')
+  assert.deepEqual(saved[0], { [linuxKey]: ['linux.pack'], [macKey]: ['editor.read', 'native.build'] })
+  dom.toggle(pick(macKey, 'editor.read'), false)
+  dom.toggle(pick(macKey, 'native.build'), false)
+  await dom.click('保存环境偏好')
+  assert.deepEqual(saved[1], { [linuxKey]: ['linux.pack'], [macKey]: [] })
+  assert.equal(get(pick(macKey, 'editor.read')).checked, false)
+  assert.equal(dom.panel.find(el => el.textContent === '应用已保存的环境到后续运行').disabled, true,
+    'Computer picks follow the Agent without adopting new connections')
+  await dom.click('恢复默认工具偏好')
+  await dom.click('保存环境偏好')
+  assert.deepEqual(saved[2], { [linuxKey]: ['linux.pack'] })
+  assert.equal(get(pick(macKey, 'editor.read')).checked, true)
+  assert.equal(settings.canLeave(), true)
 })
 
 test('stdio settings send argument vectors to the execution device and leave discovery explicit', async t => {

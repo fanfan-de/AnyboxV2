@@ -1,7 +1,8 @@
 import { spawn } from 'node:child_process'
-import { accessSync, constants, readFileSync, statSync } from 'node:fs'
+import { accessSync, readFileSync, statSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { Readable, Writable } from 'node:stream'
+import { native } from './target.js'
 
 export interface ManagedProcessExit { readonly exitCode: number | null; readonly signal: NodeJS.Signals | null }
 export interface ManagedProcess {
@@ -32,9 +33,9 @@ const nativePath = (name: string) => fileURLToPath(new URL(`./native/${name}`, i
 export function processRuntimeAvailable(): boolean {
   try {
     const metadata = JSON.parse(readFileSync(nativePath('process-host.json'), 'utf8')) as { platform?: string; arch?: string; protocol?: number }
-    const executable = nativePath(process.platform === 'win32' ? 'anybox-process-host.exe' : 'anybox-process-host')
+    const executable = nativePath(native.supervisor.filename)
     if (metadata.platform !== process.platform || metadata.arch !== process.arch || metadata.protocol !== 1 || !statSync(executable).isFile()) return false
-    accessSync(executable, process.platform === 'win32' ? constants.F_OK : constants.X_OK)
+    accessSync(executable, native.supervisor.access)
     return true
   } catch { return false }
 }
@@ -106,8 +107,8 @@ export function spawnManagedProcess(options: ManagedProcessOptions): ManagedProc
     if (!processRuntimeAvailable() || !Number.isSafeInteger(limit) || limit < 1 || limit > maximumFrameBytes ||
       !Number.isSafeInteger(options.terminationGraceMs ?? 5_000) || (options.terminationGraceMs ?? 5_000) < 0 || (options.terminationGraceMs ?? 5_000) > 60_000) throw failure()
     const config = configuration(options)
-    child = spawn(nativePath(process.platform === 'win32' ? 'anybox-process-host.exe' : 'anybox-process-host'), [], {
-      stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true, detached: process.platform !== 'win32',
+    child = spawn(nativePath(native.supervisor.filename), [], {
+      stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true, detached: native.supervisor.detached,
     })
     child.once('error', () => { launchFailed = true; nativeDone = true; finish() })
     // An input write racing with a completed command may see EPIPE. The native

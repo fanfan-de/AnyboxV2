@@ -59,13 +59,15 @@ export interface WorkerInfo {
   /** Older workers omit this read-only report; it is not an execution or authorization guarantee. */
   readonly toolManifest?: ComputerToolManifest
 }
-/** A passive client retains bounded wire data; only the harness server validates the trusted tool catalog. */
+/** A passive client retains bounded wire data; the harness server validates the directory before use. */
 export type ObservedWorkerInfo = Omit<WorkerInfo, 'toolManifest'> & { readonly toolManifest?: JsonValue }
 /** Promises confirm durable worker facts; losing a caller never cancels accepted execution. */
 export interface ComputerWorkerPort {
   info(): Promise<WorkerInfo>
   /** Last authenticated info observation only; never connects to or starts a worker. */
   observedInfo?(): ObservedWorkerInfo | undefined
+  /** Refresh the authenticated read-only directory of a running worker, without launching it. */
+  refreshInfo?(): Promise<void>
   claimRun(input: WorkerAuthorization): Promise<void>
   submit(input: WorkerSubmission): Promise<WorkerOperation>
   get(input: WorkerAuthorization & { readonly operationId: string }): Promise<WorkerOperation | undefined>
