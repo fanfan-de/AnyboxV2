@@ -6,7 +6,7 @@
       <aside id="agent--workspace-sidebar" class="sidebar" aria-label="项目与会话" tabindex="-1">
         <div class="sidebar-actions" data-window-drag-region>
           <button id="agent--close-sidebar" class="icon-button sidebar-close" type="button" aria-label="关闭项目与会话" title="关闭项目与会话"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#agent--icon-close"/></svg></button>
-          <button id="agent--add-project" class="icon-button" type="button" aria-label="添加项目" title="添加执行设备上的项目" disabled><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#agent--icon-folder"/></svg></button>
+          <button id="agent--add-project" class="icon-button" type="button" aria-label="添加项目" title="选择工作电脑和项目目录" disabled><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#agent--icon-folder"/></svg></button>
         </div>
         <p id="agent--project-picker-status" class="picker-status" role="status">正在检查目录选择器…</p>
         <div class="sidebar-navigation">
@@ -38,20 +38,66 @@
       <button id="agent--close-settings" class="close-settings" type="button" aria-label="关闭设置" title="关闭设置" autofocus><svg aria-hidden="true"><use href="#agent--icon-close"/></svg></button>
       <div class="settings-sidebar">
         <nav class="settings-navigation" aria-label="设置分类">
-          <button type="button" data-settings-section="general" aria-controls="agent--general-settings" aria-current="page"><span>会话设置</span></button>
-          <button type="button" data-settings-section="connections" aria-controls="agent--connections-settings"><span>管理连接</span></button>
+          <button type="button" data-settings-section="environment" aria-controls="agent--environment-settings" aria-current="page">运行环境</button>
+          <div class="settings-group">客户端</div>
+          <button type="button" data-settings-section="connections" aria-controls="agent--connections-settings">Agent 服务连接</button>
+          <button type="button" data-settings-section="computer" aria-controls="agent--computer-settings">本机工具服务</button>
+          <div class="settings-group">Agent 服务<span id="agent--settings-service-name"></span></div>
+          <button type="button" data-settings-section="general" aria-controls="agent--general-settings"><span>会话设置</span></button>
           <button type="button" data-settings-section="models" aria-controls="agent--models-settings"><span>模型管理</span></button>
           <button type="button" data-settings-section="tools" aria-controls="agent--tools-settings"><span>Agent 工具</span></button>
           <button type="button" data-settings-section="prompts" aria-controls="agent--prompt-settings"><span>Prompt 管理</span></button>
+          <button type="button" data-settings-section="units" aria-controls="agent--units-settings">工作电脑与工具</button>
+          <div class="settings-group">全部服务</div>
           <button type="button" data-settings-section="archive" aria-controls="agent--archive-settings"><span>已归档会话</span></button>
-          <button type="button" data-settings-section="units" aria-controls="agent--units-settings"><span>执行环境</span></button>
         </nav>
-        <div class="settings-models-device-slot" data-models-device-slot hidden></div>
       </div>
       <div id="agent--settings-content" class="settings-content">
-        <div id="agent--settings-scope" class="settings-scope"><label for="agent--settings-device">正在设置：</label><select id="agent--settings-device" aria-label="正在设置的设备"></select><span id="agent--settings-all-devices" hidden>所有设备</span></div>
+        <section id="agent--environment-settings" class="settings-panel" data-settings-panel="environment" aria-labelledby="agent--environment-title">
+          <header class="settings-panel-heading">
+            <h3 id="agent--environment-title">运行环境</h3>
+            <p>选择当前客户端连接的 Agent 服务，再为新项目选择默认工作电脑。</p>
+          </header>
+          <div class="environment-path">
+            <div class="environment-node">
+              <svg viewBox="0 0 32 32" aria-hidden="true"><rect x="5" y="5" width="22" height="17" rx="2.5"/><path d="M2 26h28M10 11h12m-12 4h7"/></svg>
+              <span>客户端</span>
+              <strong>这台电脑</strong>
+            </div>
+            <div class="environment-arrow">连接</div>
+            <div class="environment-node">
+              <svg viewBox="0 0 32 32" aria-hidden="true"><rect x="4" y="4" width="24" height="10" rx="2.5"/><rect x="4" y="18" width="24" height="10" rx="2.5"/><path d="M9 9h1m5 0h8M9 23h1m5 0h8"/></svg>
+              <label for="agent--settings-device">Agent 服务</label>
+              <select id="agent--settings-device" aria-describedby="agent--service-hint" disabled></select>
+            </div>
+            <div class="environment-arrow">调用工具</div>
+            <div class="environment-node">
+              <svg viewBox="0 0 32 32" aria-hidden="true"><rect x="2" y="4" width="28" height="20" rx="3"/><path d="m8 10 4 4-4 4m8 0h6m-6 6v5m-5 0h10"/></svg>
+              <label for="agent--settings-computer">默认工作电脑</label>
+              <select id="agent--settings-computer" aria-describedby="agent--computer-hint agent--computer-status" disabled></select>
+            </div>
+          </div>
+          <div class="environment-detail">
+            <div><h4>Agent 服务</h4><p id="agent--service-hint"></p></div>
+            <button type="button" class="secondary-button" data-open-settings="connections">管理服务连接</button>
+          </div>
+          <div class="environment-detail">
+            <div>
+              <h4>默认工作电脑</h4>
+              <p id="agent--computer-hint">每个服务单独记住选择。新建项目时可临时改选，已有项目和会话仍使用原工作区。</p>
+              <p id="agent--computer-status" role="status" aria-live="polite" hidden></p>
+            </div>
+            <button type="button" class="secondary-button" data-open-settings="units">管理工作电脑</button>
+          </div>
+        </section>
         <section id="agent--connections-settings" class="settings-panel connections-settings" data-settings-panel="connections" aria-labelledby="agent--connections-title" hidden></section>
-        <section id="agent--general-settings" class="settings-panel" data-settings-panel="general" aria-labelledby="agent--agent-settings-title">
+        <section id="agent--computer-settings" class="settings-panel" data-settings-panel="computer" aria-labelledby="agent--computer-title" hidden>
+          <header class="settings-panel-heading"><h3 id="agent--computer-title">本机工具服务</h3>
+            <p>管理客户端所在电脑的工具服务。要将这台电脑接入其他 Agent 服务，请先在对方的「工作电脑与工具」中生成附着码。</p>
+          </header>
+          <div id="agent--local-computer" class="execution-environment-section"></div>
+        </section>
+        <section id="agent--general-settings" class="settings-panel" data-settings-panel="general" aria-labelledby="agent--agent-settings-title" hidden>
           <header class="settings-panel-heading"><h3 id="agent--agent-settings-title">会话设置</h3><p>设置新会话使用的 Agent 和默认模型。</p></header>
           <div class="settings-card settings-field-row">
             <div><label for="agent--agent-select">新会话使用的 Agent</label><p id="agent--agent-settings-hint" class="settings-hint">选择后用于接下来创建的会话。</p></div>
@@ -59,7 +105,7 @@
           </div>
           <div id="agent--session-defaults" class="settings-card session-defaults-settings">
             <div class="settings-field-row">
-              <div><label for="agent--default-model">新会话默认模型</label><p id="agent--default-model-hint" class="settings-hint" data-default-model-hint>请先选择执行设备上的 Agent。</p></div>
+              <div><label for="agent--default-model">新会话默认模型</label><p id="agent--default-model-hint" class="settings-hint" data-default-model-hint>请先选择当前服务上的 Agent。</p></div>
               <select id="agent--default-model" data-default-model aria-describedby="agent--default-model-hint" disabled><option value="">未设置默认模型</option></select>
             </div>
             <div class="settings-actions"><button type="button" data-save-session-defaults disabled>保存默认模型</button><button type="button" class="secondary-button" data-reload-session-defaults disabled>重新加载</button></div>
@@ -67,10 +113,10 @@
           </div>
         </section>
         <section id="agent--archive-settings" class="settings-panel" data-settings-panel="archive" aria-labelledby="agent--archive-title" hidden>
-          <header class="settings-panel-heading"><h3 id="agent--archive-title">已归档会话</h3><p>查看所有执行设备和项目的归档会话。恢复后可继续，历史内容和附件会保留。</p></header>
+          <header class="settings-panel-heading"><h3 id="agent--archive-title">已归档会话</h3><p>查看所有 Agent 服务和项目的归档会话。恢复后可继续，历史内容和附件会保留。</p></header>
           <button type="button" class="secondary-button" data-archive-refresh>刷新列表</button>
           <p data-archive-status role="status" aria-live="polite"></p>
-          <div class="archive-list" aria-label="所有执行设备和项目的已归档会话"></div>
+          <div class="archive-list" aria-label="所有 Agent 服务和项目的已归档会话"></div>
         </section>
         <section id="agent--models-settings" class="settings-panel" data-settings-panel="models" aria-labelledby="agent--models-settings-title" hidden></section>
         <section id="agent--tools-settings" class="settings-panel" data-settings-panel="tools" aria-labelledby="agent--tools-title" hidden></section>

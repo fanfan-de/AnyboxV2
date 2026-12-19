@@ -19,7 +19,7 @@ export function setupConnections(root: HTMLElement, api: HarnessClient, selected
     if (id === currentId) return true
     if (!canLeave()) return false
     if (!canLeaveConnection()) {
-      open(); status('请先保存或放弃尚未保存的连接修改，等待进行中的操作完成后再切换设备。')
+      open(); status('请先保存或放弃尚未保存的连接修改，等待进行中的操作完成后再切换 Agent 服务。')
       return false
     }
     selectConnection(connection)
@@ -27,8 +27,8 @@ export function setupConnections(root: HTMLElement, api: HarnessClient, selected
   }
   const settingsDialog = root.querySelector<HTMLDialogElement>('#agent--settings-dialog')!
   const panel = root.querySelector<HTMLElement>('#agent--connections-settings')!
-  panel.innerHTML = `<header class="settings-panel-heading"><h3 id="agent--connections-title">管理连接</h3>
-    <p>连接执行设备并管理访问凭据。项目、模型配置和会话保存在对应设备上。</p></header>
+  panel.innerHTML = `<header class="settings-panel-heading"><h3 id="agent--connections-title">Agent 服务连接</h3>
+    <p>在此添加、启动或停止 Agent 服务，管理访问凭据。前往「运行环境」切换服务。</p></header>
     <section data-local class="settings-card" hidden><p data-local-status role="status"></p><button type="button" data-local-retry>重试本机连接</button></section>
     <div data-list></div><section data-tokens class="settings-card" hidden></section><p data-status class="notice" role="status" hidden></p>
     <form data-form class="settings-card"><h3 data-heading>添加连接</h3>
@@ -62,7 +62,7 @@ export function setupConnections(root: HTMLElement, api: HarnessClient, selected
     localCard.hidden = !value?.enabled || value.state === 'ready'
     localRetry.hidden = value?.state !== 'failed' && value?.state !== 'disabled'
     localRetry.textContent = value?.state === 'disabled' ? '启动本机服务' : '重试本机连接'
-    localNotice.textContent = value?.state === 'disabled' ? '本机服务尚未启动，远端连接可正常使用。' : value?.state === 'pending' ? '正在连接本机执行设备…' : value?.state === 'failed' ? `本机连接未能完成：${messageFor(Object.assign(new Error(), { status: 503, code: value.error?.code ?? 'connection-unavailable' }))}` : ''
+    localNotice.textContent = value?.state === 'disabled' ? '本机服务尚未启动，远端连接可正常使用。' : value?.state === 'pending' ? '正在连接本机服务…' : value?.state === 'failed' ? `本机连接未能完成：${messageFor(Object.assign(new Error(), { status: 503, code: value.error?.code ?? 'connection-unavailable' }))}` : ''
     if (value?.state === 'ready' && value.connectionId && !api.connections.some(connection => connection.id === value.connectionId && connection.revision === value.connectionRevision) && !busy && canLeave() && canLeaveConnection()) changed()
     // Reading status never restarts or pairs a worker. A ready revision can change after
     // an explicit native restart; keep observing until unsaved UI work permits rebuilding.
@@ -173,8 +173,8 @@ export function setupConnections(root: HTMLElement, api: HarnessClient, selected
   }, { signal: lifetime.signal })
   const open = () => {
     suspended = false
-    root.querySelector<HTMLButtonElement>('[data-settings-section="connections"]')!.click()
     if (!settingsDialog.open) root.querySelector<HTMLButtonElement>('#agent--open-settings')!.click()
+    root.querySelector<HTMLButtonElement>('[data-settings-section="connections"]')!.click()
   }
   return { open, selectConnection: requestConnection, setActive(active: boolean) { suspended = !active; clearTimeout(localTimer); localTimer = undefined; if (active) void refreshLocal() },
     canLeave: canLeaveConnection, async dispose() {

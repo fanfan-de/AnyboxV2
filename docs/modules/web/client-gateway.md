@@ -16,7 +16,7 @@ Shell 只监听 127.0.0.1 并检查精确 Host/Origin 和同源约束；通过�
 
 单元附着增加拥有者侧白名单：`GET /units/attachments`、`POST /units/attach-codes`、`POST /units/attachments/:id/revoke`，以及本机 worker 控制的 `GET` / `POST /units/local-computer/attachments` 与 `POST /units/local-computer/attachments/:id/revoke`；这些路径上游只存在于 `/api/v1/apps/agent` 下，网关对 `/units/*` 使用应用路径而不是兼容别名。单元侧 `/units/unit/*` 不经网关，远端单元直接拨出到 harness server。工具库增加精确 `GET /tools` 和 `GET` / `POST /agents/:id/tools` 白名单，不允许目录写入或任意子路径。目录与工具设置使用所选执行设备的固定 Api。toolId、toolIds 和 toolSelection 内的声明是跨设备稳定工具身份，不做 instanceId 包装；Agent 和会话资源身份仍按原规则固定设备。不存在按来源标签分流模型或跨设备合并后保存配置的路径。
 
-目录选择只增加精确的 POST `/projects/directories/browse`、`/projects/directories/create` 与 `/projects/directories/close` 白名单，路径作为 JSON 业务参数，不成为代理目标 URL。create 只转发 `{browseId,name}`，属于写请求；目标 Projects 在认证调用方已加载的当前浏览目录下创建单个子目录，不递归创建或登记项目。选择器请求携带 `X-Anybox-Expected-Instance-Id` 和 `X-Anybox-Connection-Revision`；网关获取同一连接租约后比较，匹配才访问上游。新增头只在网关消费，旧客户端未发送时仍兼容。系统目录窗口同样检查预期连接。浏览器在“添加项目”时捕获目标，本机身份匹配且平台支持时直接调用窗口，用户确认后立即向该目标登记，不再打开应用内对话框；取消不登记。远程或原生能力未确认可用时使用应用内浏览，窗口启动或登记失败只显示通知，不回退、换连接或重试写入。确认登记和新建文件夹不会跟随另一标签页的连接修改，创建未知结果也不自动重试。完整协议见[项目目录选择](../../project-directory-picker.md)。
+目录选择只增加精确的 POST `/projects/directories/browse`、`/projects/directories/create` 与 `/projects/directories/close` 白名单，路径作为 JSON 业务参数，不成为代理目标 URL。create 只转发 `{browseId,name}`，属于写请求；目标 Projects 在认证调用方已加载的当前浏览目录下创建单个子目录，不递归创建或登记项目。选择器请求携带 `X-Anybox-Expected-Instance-Id` 和 `X-Anybox-Connection-Revision`；网关获取同一连接租约后比较，匹配才访问上游。新增头只在网关消费，旧客户端未发送时仍兼容。系统目录窗口同样检查预期连接。浏览器在“添加项目”时固定服务身份与连接版本，再按选定工作电脑决定可用的目录选择方式。确认登记和新建文件夹不会跟随另一标签页的连接修改，创建未知结果也不自动重试。完整协议见[项目目录选择](../../project-directory-picker.md)。
 
 新建入口以目标声明的 `projects.create-directory` 为准；缺少该能力时隐藏入口，原有 `projects.browse` 流程继续可用。创建代理和目标 harness server 都需要升级，能力协商不新增数据库或迁移。
 

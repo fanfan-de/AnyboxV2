@@ -18,8 +18,8 @@ const messages: Readonly<Record<string, string>> = {
   'directory-name-invalid': '请输入有效的单个文件夹名称，不能包含路径分隔符，也不能使用“.”或“..”。',
   'directory-exists': '当前位置已存在同名文件或文件夹。请换一个名称，或取消新建后重新读取。',
   'directory-create-unsupported': '该 harness server 暂不支持新建文件夹，请升级目标 harness server 后重新打开。',
-  'computer-environments-unavailable': '无法读取执行环境，请重试。未选择其他环境。',
-  'computer-environment-unavailable': '所选执行环境暂不可用，请检查连接或重新选择。',
+  'computer-environments-unavailable': '无法读取工作电脑列表，请重试。',
+  'computer-environment-unavailable': '所选工作电脑暂不可用，请检查连接或重新选择。',
   'connection-changed': '此连接的配置已改变。为避免提交到错误设备，请刷新页面后重新选择。',
   'instance-mismatch': '此地址的实例身份已改变，已阻止浏览和提交。请关闭窗口并检查连接。',
 }
@@ -45,8 +45,8 @@ export function setupProjectDirectoryPicker(messageFor: (error: unknown) => stri
     dialog.setAttribute('aria-labelledby', 'agent--project-directory-title')
     dialog.innerHTML = `<header class="settings-heading"><h2 id="agent--project-directory-title"></h2><button type="button" class="close-settings" data-cancel aria-label="取消选择项目目录">×</button></header>
       <div class="project-directory-body">
-        <label class="project-environment-label">执行环境<select data-environment aria-label="执行环境"></select></label>
-        <p class="settings-hint" data-environment-hint></p><button type="button" class="secondary-button" data-environments-retry hidden>重新读取执行环境</button>
+        <label class="project-environment-label">工作电脑<select data-environment aria-describedby="agent--project-computer-hint"></select></label>
+        <p class="settings-hint" id="agent--project-computer-hint" data-environment-hint role="status"></p><button type="button" class="secondary-button" data-environments-retry hidden>重新读取工作电脑</button>
         <button type="button" class="secondary-button" data-native hidden>使用本机系统目录窗口</button>
         <p class="project-directory-compat" data-compat hidden>此 harness server 版本不支持浏览目录。升级远端 harness server 后即可逐层选择；当前可以填写目标设备上已有文件夹的绝对路径。</p>
         <div class="project-directory-toolbar"><button type="button" class="secondary-button" data-parent>上一级</button><button type="button" class="secondary-button" data-home>主目录</button><button type="button" class="secondary-button" data-new hidden>新建文件夹</button></div>
@@ -117,23 +117,35 @@ export function setupProjectDirectoryPicker(messageFor: (error: unknown) => stri
       const busy = unavailable || nativeBusy || state.loading || state.submitting || state.creating, browsing = !unavailable && state.mode === 'browse'
       const failure = environmentState.error ?? nativeError ?? state.error
       const error = failure ? directoryMessageFor(failure, messageFor) : ''
-      environmentSelect.replaceChildren(...environmentState.environments.map(environment => {
+      const needsSelection = !environmentState.loading && environmentState.environments.length > 0 && environmentState.selectedEnvironmentId === undefined
+      const choices = environmentState.environments.map(environment => {
         const option = document.createElement('option'); option.value = environment.environmentId
-        option.textContent = `${environmentLabel(environment)} · ${environmentStateLabel(environment)}`
+        const isDefault = environment.environmentId === environmentState.defaultEnvironmentId && environment.state === 'approved'
+        option.textContent = `${environmentLabel(environment)}${isDefault ? '（默认）' : ''} · ${environmentStateLabel(environment)}`
         option.title = `${environment.environmentId}${environment.unitId ? ` · ${environment.unitId}` : ''}`
         option.disabled = environment.state !== 'approved'; return option
-      }))
+      })
+      if (needsSelection) {
+        const placeholder = document.createElement('option')
+        placeholder.value = ''; placeholder.disabled = true; placeholder.textContent = '请选择工作电脑'
+        choices.unshift(placeholder)
+      }
+      environmentSelect.replaceChildren(...choices)
       environmentSelect.value = environmentState.selectedEnvironmentId ?? ''
-      environmentSelect.disabled = environmentState.loading || switching || nativeBusy || state.submitting || state.creating
-      get('[data-environments-retry]').hidden = !environmentState.error
+      environmentSelect.disabled = environmentState.loading || !!environmentState.error || switching || nativeBusy || state.submitting || state.creating
+      get('[data-environments-retry]').hidden = !environmentState.error && !needsSelection
       get<HTMLButtonElement>('[data-environments-retry]').disabled = environmentState.loading
       const environment = currentTarget?.environment, remote = environment?.origin === 'remote'
-      get('[data-environment-hint]').textContent = environmentState.loading ? '正在读取执行环境…' : switching ? '正在关闭上一个环境的目录观察…' : environment
-        ? `${environmentLabel(environment)} · ${environmentStateLabel(environment)}${remote ? '。填写该环境上的绝对路径。离线时提交会报告不可用，并保留选择。' : '。本机指当前 harness server 所在设备。'}` : '请先读取并选择执行环境。'
+      get('[data-environment-hint]').textContent = environmentState.loading ? '正在读取工作电脑…'
+        : needsSelection ? '默认工作电脑不可用，请为这个项目选择其他电脑。'
+        : switching ? '正在切换工作电脑…'
+        : environment?.connectionState === 'offline' ? '这台工作电脑已离线。请在恢复连接后重试，或临时选择其他电脑。'
+        : environment ? '在这里改选只影响本次添加的项目，不会更改默认工作电脑。' : ''
       get('[data-native]').hidden = unavailable || remote || !environment || !nativeAvailable
       get<HTMLButtonElement>('[data-native]').disabled = busy || state.blocked
-      get<HTMLLabelElement>('label[for="agent--project-directory-path"]').textContent = remote ? '该环境上的绝对路径' : '本机环境上的路径'
-      path.placeholder = remote ? '例如 /home/me/project 或 C:\\Projects\\example' : '由本机环境提供主目录'
+      get('[data-path-form]').hidden = unavailable
+      get<HTMLLabelElement>('label[for="agent--project-directory-path"]').textContent = remote ? '工作电脑上的绝对路径' : '服务所在电脑上的路径'
+      path.placeholder = remote ? '例如 /home/me/project 或 C:\\Projects\\example' : '由服务所在电脑提供主目录'
       path.value = state.pathInput; filter.value = state.query; hidden.checked = state.showHidden
       path.disabled = unavailable || nativeBusy || state.submitting || state.creating || state.blocked; filter.disabled = state.submitting || state.creating || state.blocked
       hidden.disabled = state.submitting || state.creating || state.blocked
@@ -148,8 +160,9 @@ export function setupProjectDirectoryPicker(messageFor: (error: unknown) => stri
       get('[data-create-error]').hidden = !state.createError
       get('[data-create-error]').textContent = state.createError ? directoryMessageFor(state.createError, messageFor) + (state.createNeedsRead && !state.blocked ? ' 请先重新读取当前位置，检查文件夹后再继续。' : '') : ''
       get('[data-compat]').hidden = unavailable || remote || state.mode !== 'manual'
+      get('#agent--project-directory-help').hidden = unavailable
       get('#agent--project-directory-help').textContent = state.mode === 'manual'
-        ? '填写所选执行环境上已有文件夹的绝对路径，点击“选择当前文件夹”后校验并登记。'
+        ? '填写工作电脑上已有文件夹的绝对路径，点击“选择当前文件夹”后校验并登记。'
         : '双击或按 Enter 进入文件夹，↑↓ 移动焦点，Alt+↑ 返回上一级。选择按钮会登记当前路径。'
       get('[data-filters]').hidden = !browsing
       list.hidden = !browsing; get('[data-pagination]').hidden = !browsing

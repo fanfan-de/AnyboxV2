@@ -139,7 +139,7 @@ export function setupSessionDefaults(source: Api, messageFor: (error: unknown) =
     reload.disabled = !state.agentId || state.loading || state.saving
     reload.textContent = state.dirty ? '放弃修改并重新加载' : '重新加载'
     const modelId = state.modelId ?? state.defaults?.fallbackModelId ?? null
-    hint.textContent = !state.agentId ? '请先选择执行设备上的 Agent。' : state.loading ? '正在读取默认模型…' :
+    hint.textContent = !state.agentId ? '请先选择当前服务上的 Agent。' : state.loading ? '正在读取默认模型…' :
       !state.defaults ? '默认模型设置尚未读取。' : available.loading ? '正在读取模型列表…' : available.error ? `模型列表读取失败：${available.error}` :
       `${defaultModelDescription(modelId, available.models, available.providers)} 仅影响新会话。`
     notice.textContent = state.notice; notice.hidden = !state.notice; notice.dataset.error = String(state.failed)

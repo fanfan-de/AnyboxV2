@@ -107,7 +107,7 @@ export function projectWorkspaceDialogs(root: HTMLElement, api: Api, messageFor:
       const available = inventory.environments.filter(device => device.state === 'approved' &&
         !snapshot.workspaces.some(item => item.computerAttachmentId === device.environmentId))
       if (!available.length) {
-        const hint = document.createElement('p'); hint.textContent = '要添加其他电脑，请先在「执行环境」中接入并批准设备。'; body.append(hint); return
+        const hint = document.createElement('p'); hint.textContent = '要添加其他电脑，请先在「工作电脑与工具」中接入并批准设备。'; body.append(hint); return
       }
       const form = document.createElement('form'); form.className = 'workspace-add-form'
       form.innerHTML = `<h3>添加工作区</h3><label>电脑<select required></select></label>

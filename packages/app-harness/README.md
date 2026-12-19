@@ -1,6 +1,6 @@
 # Anybox Harness application package
 
-Version 0.1.10 puts local Computer worker management under Execution Environments. It remains available without a selected execution service. [Computer worker management](../../docs/computer-worker-management.md)
+[Runtime settings](../../docs/modules/web/web-frontend.md#anybox-harness-设置) show the current client, the selected Agent service and its [default work computer](../../docs/modules/computers/environments.md#默认工作电脑). The browser remembers the computer for each service and preselects it only when creating a project. [Local Computer worker management](../../docs/computer-worker-management.md) remains available without a selected service.
 
 Version 0.1.9 adds stdio to the [multi-connection MCP environment](../../docs/modules/tools/mcp-environment.md), alongside Streamable HTTP. Each Run pins the tool target and grant generation. The execution server manages the owned stdio process tree and waits for its exit. Execution storage requires the layout-2 restore checkpoint and the host capability `storage.sqlite` 1.1.0. [Execution environments](../../docs/modules/tools/execution-environments.md)
 

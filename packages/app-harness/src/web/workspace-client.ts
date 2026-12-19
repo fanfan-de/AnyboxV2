@@ -425,7 +425,7 @@ export function setupWorkspace(api: Api, messageFor: (error: unknown) => string,
       const empty = document.createElement('div')
       empty.className = 'workspace-empty empty-state'
       empty.innerHTML = `<svg class="empty-logo" aria-hidden="true" viewBox="0 0 128 128"><use href="#agent--anybox-mark"/></svg>
-        <h2>让想法，从这里开始</h2><p>选择一个执行设备上的项目，和 Anybox Harness 一起完成工作。</p>
+        <h2>让想法，从这里开始</h2><p>选择当前 Agent 服务中的项目，和 Anybox Harness 一起完成工作。</p>
         <div class="empty-actions"><button class="primary-button" type="button" data-create-session>新建会话</button><button type="button" data-add-project>添加项目</button></div>`
       host.append(empty)
     } else if (compact) {
@@ -566,7 +566,7 @@ export function setupWorkspace(api: Api, messageFor: (error: unknown) => string,
     if (!visible.length) {
       const hint = document.createElement('p')
       hint.className = 'navigation-empty'
-      hint.textContent = '为当前执行设备添加项目，开始工作。'
+      hint.textContent = '为当前 Agent 服务添加项目，开始工作。'
       projectList.append(hint)
     }
     refreshControls()

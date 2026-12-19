@@ -103,7 +103,7 @@ export function createToolsSettingsClient(source: Api, messageFor: (error: unkno
 
 export function setupToolsSettings(source: Api, messageFor: (error: unknown) => string, container: HTMLElement, agentSelect: HTMLSelectElement, storageKey: string) {
   const client = createToolsSettingsClient(source, messageFor), lifetime = new AbortController()
-  container.innerHTML = `<header class="settings-panel-heading"><h3 id="agent--tools-title">Agent 工具</h3></header>
+  container.innerHTML = `<header class="settings-panel-heading"><h3 id="agent--tools-title">Agent 工具</h3><p>工具偏好只影响新建会话，撤销授权会阻止新的工具调用。</p></header>
     <div data-environment-access></div>
     <h4>Computer 工具偏好</h4><p>选择希望提供给模型的工具。保存后在新会话中使用。</p>
     <div class="tools-filters"><label>搜索工具<input type="search" data-tools-search placeholder="名称或功能"></label>
@@ -142,7 +142,7 @@ export function setupToolsSettings(source: Api, messageFor: (error: unknown) => 
     }))
     const missing = state.toolIds.filter(id => !state.catalog.some(tool => tool.toolId === id))
     const dependencies = state.catalog.filter(tool => selected.has(tool.toolId)).flatMap(tool => tool.dependencies.filter(id => !selected.has(id)))
-    summary.textContent = !state.agentId ? '请先选择执行设备上的 Agent。' : state.loading ? '正在读取工具配置…' : state.catalogError ? `工具目录读取失败：${state.catalogError}` :
+    summary.textContent = !state.agentId ? '请先选择当前服务上的 Agent。' : state.loading ? '正在读取工具配置…' : state.catalogError ? `工具目录读取失败：${state.catalogError}` :
       `已选择 ${state.toolIds.length} 个工具${missing.length ? `，不可用：${missing.join('、')}` : ''}${dependencies.length ? `，请补选：${[...new Set(dependencies)].map(id => state.catalog.find(tool => tool.toolId === id)?.name ?? id).join('、')}` : ''}。已有会话保持创建时的工具。`
     save.disabled = !state.saved || state.loading || state.saving || !state.dirty || state.conflict || Boolean(state.catalogError) || Boolean(missing.length) || Boolean(dependencies.length)
     save.textContent = state.saving ? '保存中…' : '保存工具'

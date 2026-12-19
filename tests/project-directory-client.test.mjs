@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { createDirectoryPositions, createProjectDirectoryController, createProjectDirectoryLauncher, createProjectEnvironmentController } from '../packages/app-harness/dist/web/project-directory-client.js'
+import { createDirectoryPositions, createProjectDirectoryController, createProjectDirectoryLauncher, createProjectEnvironmentController,
+  environmentLabel, environmentStateLabel, isComputerInventory, readDefaultComputer, writeDefaultComputer } from '../packages/app-harness/dist/web/project-directory-client.js'
 import { directoryMessageFor } from '../packages/app-harness/dist/web/project-directory-view.js'
 import { deferred } from './helpers/controlled-models.mjs'
 
@@ -507,7 +508,7 @@ function environmentFixture(options = {}) {
     { ...remoteEnvironment, environmentId: 'pending-one', state: 'pending', connectionState: 'pending' },
     { ...remoteEnvironment, environmentId: 'revoked-one', state: 'revoked', connectionState: 'revoked' }]
   const target = {
-    connection: { id: 'fixed', instanceId: instance, revision: 3, name: 'Captured harness' },
+    connection: { id: 'fixed', instanceId: options.instance ?? instance, revision: 3, name: 'Captured harness' },
     async environments(signal) {
       calls.push({ signal })
       return options.load ? options.load(signal) : { defaultEnvironmentId: 'local:computer', environments }
@@ -517,6 +518,85 @@ function environmentFixture(options = {}) {
   const controller = createProjectEnvironmentController(target, { changed() { changes.push(controller.snapshot()) } })
   return { controller, target, calls, captured, changes }
 }
+
+function mockComputerStorage(t) {
+  const previous = Object.getOwnPropertyDescriptor(globalThis, 'localStorage'), values = new Map()
+  const storage = { getItem: key => values.get(key) ?? null, setItem: (key, value) => values.set(key, value) }
+  Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: storage })
+  t.after(() => {
+    if (previous) Object.defineProperty(globalThis, 'localStorage', previous)
+    else delete globalThis.localStorage
+  })
+  return { storage, values }
+}
+
+test('computer labels distinguish the service computer and disambiguate remotes without claiming either is the default', () => {
+  assert.equal(environmentLabel(localEnvironment), '服务所在电脑')
+  assert.equal(environmentLabel(remoteEnvironment), 'Windows 电脑 · remote-o')
+  assert.equal(environmentLabel({ ...remoteEnvironment, platform: 'linux', environmentId: '12345678-abc' }), 'Linux 电脑 · 12345678')
+  assert.equal(environmentLabel({ ...remoteEnvironment, platform: null }), '远端电脑 · remote-o')
+  assert.equal(environmentStateLabel(remoteEnvironment), '离线')
+})
+
+test('the server inventory must contain an approved local computer regardless of the client preference', () => {
+  const inventory = { defaultEnvironmentId: localEnvironment.environmentId, environments: [remoteEnvironment, localEnvironment] }
+  assert.equal(isComputerInventory(inventory), true)
+  assert.equal(isComputerInventory(undefined), false)
+  assert.equal(isComputerInventory({ ...inventory, defaultEnvironmentId: remoteEnvironment.environmentId }), false)
+  assert.equal(isComputerInventory({ ...inventory, environments: [remoteEnvironment] }), false)
+  assert.equal(isComputerInventory({ ...inventory, environments: [{ ...localEnvironment, state: 'revoked' }] }), false)
+})
+
+test('new projects use the preference of the captured service, even offline, and overrides stay in the picker', async t => {
+  const { values } = mockComputerStorage(t), service = 'preferred-service'
+  assert.equal(writeDefaultComputer(service, remoteEnvironment.environmentId), true)
+  assert.deepEqual([...values], [[`anybox.default-computer.v1.${service}`, 'remote-one']])
+  const first = environmentFixture({ instance: service }), other = environmentFixture({ instance: 'another-service' })
+  await Promise.all([first.controller.initialize(), other.controller.initialize()])
+  assert.equal(first.controller.target().environment.connectionState, 'offline')
+  assert.equal(other.controller.target().environment.environmentId, 'local:computer')
+  assert.equal(first.controller.select('local:computer'), true)
+  assert.equal(first.controller.target().environment.environmentId, 'local:computer')
+  await Promise.all([first.controller.close(), other.controller.close()])
+  const reopened = environmentFixture({ instance: service })
+  await reopened.controller.initialize()
+  assert.equal(reopened.controller.target().environment.environmentId, 'remote-one')
+  await reopened.controller.close()
+})
+
+test('a missing, pending or revoked default requires an explicit replacement, even if a similar computer exists', async t => {
+  const service = 'stale-service'
+  mockComputerStorage(t)
+  for (const id of ['remote-other', 'pending-one', 'revoked-one']) {
+    writeDefaultComputer(service, id)
+    const f = environmentFixture({ instance: service })
+    await f.controller.initialize()
+    assert.equal(f.controller.snapshot().selectedEnvironmentId, undefined)
+    assert.equal(f.controller.target(), undefined)
+    assert.equal(f.controller.select(id), false)
+    assert.equal(f.controller.select('local:computer'), true)
+    assert.equal(f.controller.target().environment.environmentId, 'local:computer')
+    assert.equal(readDefaultComputer(service), id)
+    await f.controller.close()
+  }
+})
+
+test('a failed preference write keeps the page choice ahead of stale storage and isolated by service', t => {
+  const { storage } = mockComputerStorage(t), { getItem, setItem } = storage, service = 'storage-service'
+  assert.equal(writeDefaultComputer(service, 'local:computer'), true)
+  storage.setItem = () => { throw new Error('quota exceeded') }
+  assert.equal(writeDefaultComputer(service, 'remote-one'), false)
+  assert.equal(readDefaultComputer(service), 'remote-one')
+  storage.getItem = () => { throw new Error('denied') }
+  assert.equal(readDefaultComputer(service), 'remote-one')
+  assert.equal(readDefaultComputer('another-service'), undefined)
+  storage.setItem = setItem
+  assert.equal(writeDefaultComputer(service, 'local:computer'), true)
+  assert.equal(readDefaultComputer(service), 'local:computer', 'read denial retains the latest choice')
+  storage.getItem = getItem
+  storage.setItem(`anybox.default-computer.v1.${service}`, 'another-computer')
+  assert.equal(readDefaultComputer(service), 'another-computer', 'a saved choice can change in another tab')
+})
 
 test('environment selection defaults to the local identity and preserves explicit approved offline selections', async () => {
   const f = environmentFixture()

@@ -47,7 +47,7 @@ export async function mountHarnessPage(root: HTMLElement, options: { context: Ap
     try { selectedId ??= connections.find(connection => connection.id === sessionStorage.getItem('anybox.client.selected'))?.id } catch { /* Optional selection. */ }
     selectedId ??= connections[0]?.id
     const selected = () => connections.find(connection => connection.id === selectedId)
-    const deviceName = (connection: HarnessConnection) => connection.instanceId === local.instanceId ? '这台电脑' : connection.name
+    const deviceName = (connection: HarnessConnection) => connection.instanceId === local.instanceId ? '本机服务' : connection.name
     manager = createHarnessClient(connections, selectedId)
     const target = async <T>(connection: HarnessConnection, path: string, body?: object, signal = lifetime.signal) => requestJSON<T>(`${options.context.apiBase}/connections/${encodeURIComponent(connection.id)}/v1${path}`, body, signal, connectionHeaders(connection, 'agent'))
     const running = async (connection: HarnessConnection, activate: boolean) => {
@@ -106,7 +106,7 @@ export async function mountHarnessPage(root: HTMLElement, options: { context: Ap
         })
         const { mountAgentPage } = await import('./agent-client.js')
         child = mountAgentPage(content, api, {
-          selectedId, selectedName: connection ? deviceName(connection) : undefined, selectedInstanceId: connection?.instanceId, isActive: options.isActive,
+          selectedId, selectedInstanceId: connection?.instanceId, isActive: options.isActive,
           devices: connections.map(item => ({ id: item.id, name: deviceName(item) })), settingsState,
           localApi: (path, body, signal) => requestJSON(`${options.context.apiBase}${path}`, body, signal),
           selectDevice: id => connectionUI?.selectConnection(id) ?? false, route: {
@@ -121,10 +121,10 @@ export async function mountHarnessPage(root: HTMLElement, options: { context: Ap
         child.setActive?.(options.isActive()); connectionUI.setActive(options.isActive())
         child.restoreSettings()
         if (connections.length && !active.some(item => item.id === selectedId)) {
-          content.querySelector<HTMLElement>('#agent--project-picker-status')!.textContent = '请先在“管理连接”中启动所选执行设备，再选择项目目录。'
+          content.querySelector<HTMLElement>('#agent--project-picker-status')!.textContent = '请先在「Agent 服务连接」中启动所选服务，再选择项目目录。'
         }
         mountedKey = key
-        show(activationError || (connection && !active.some(item => item.id === connection.id) ? '所选执行设备尚未启动或暂时无法连接，请在“管理连接”中检查并启动。' : ''))
+        show(activationError || (connection && !active.some(item => item.id === connection.id) ? '所选服务尚未启动或暂时无法连接，请在「Agent 服务连接」中检查并启动。' : ''))
         remember()
       } finally { busy = false }
     }
@@ -138,7 +138,7 @@ export async function mountHarnessPage(root: HTMLElement, options: { context: Ap
         if (disposed) return
         connectionUI?.setActive(active); child?.setActive?.(active)
         if (!active) for (const dialog of root.querySelectorAll<HTMLDialogElement>('dialog[open]')) dialog.close()
-        if (reason === 'open') { schedule(true); await transitions; if (active && !connections.length) connectionUI?.open() }
+        if (reason === 'open') { schedule(true); await transitions; if (active && !connections.length) child?.openSettings() }
       },
       canLeave: () => !busy && !rebuilding && (child?.canLeave() ?? true) && (connectionUI?.canLeave() ?? true),
       async dispose() {

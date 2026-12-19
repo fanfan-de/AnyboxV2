@@ -53,7 +53,7 @@ for (const appId of ['agent', 'personal-agent']) test(`${appId} connection setti
   f.setState(undefined)
   await flush()
   f.view.open()
-  assert.match(f.panel.innerHTML, /管理连接/)
+  assert.match(f.panel.innerHTML, appId === 'agent' ? /Agent 服务连接/ : /管理连接/)
   assert.doesNotMatch(f.panel.innerHTML, /管理本机 Computer worker|\bdata-computer\b|\bdata-attachments\b/)
 })
 

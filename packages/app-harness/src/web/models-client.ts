@@ -246,7 +246,7 @@ export function setupModelsSettings(source: Api, messageFor: (error: unknown) =>
                 <div class="models-grid"><label>显示名称<input data-model-name required maxlength="200" placeholder="例如：深入分析"></label><label>远端模型标识<input data-remote-id required placeholder="提供方要求的 model ID"></label></div>
                 <label class="models-check"><input data-model-enabled type="checkbox" checked>启用此模型</label>
                 <fieldset class="models-parameters"><legend>生成参数</legend><p class="settings-hint">留空使用服务端默认值。</p><div class="models-grid" data-parameters></div><label data-server-search-label class="models-check" hidden><input type="checkbox" data-server-search>启用服务端网络搜索</label><p data-server-search-hint class="settings-hint" hidden>此模型尚未声明支持服务端网络搜索。</p></fieldset>
-                <details class="models-capabilities"><summary>模型能力（只读）</summary><p class="settings-hint">以下为模型能力声明。实际推理开关、档位和预算在生成参数中设置。未知能力不会被认定为支持。</p><dl class="models-capability-list" data-capabilities></dl><p class="settings-hint">能力声明只读；如需调整，请修改执行设备上的模型配置 JSON 文件，停止并重新打开 Anybox Harness 后生效。</p></details>
+                <details class="models-capabilities"><summary>模型能力（只读）</summary><p class="settings-hint">以下为模型能力声明。实际推理开关、档位和预算在生成参数中设置。未知能力不会被认定为支持。</p><dl class="models-capability-list" data-capabilities></dl><p class="settings-hint">能力声明只读；如需调整，请修改当前 Agent 服务的模型配置 JSON 文件，停止并重新打开 Anybox Harness 后生效。</p></details>
                 <div class="settings-actions"><button type="submit" data-save-model>保存参数</button><button type="button" data-reset-model class="secondary-button">放弃修改</button><button type="button" data-close-model class="secondary-button">收起</button></div>
               </form>
             </details>

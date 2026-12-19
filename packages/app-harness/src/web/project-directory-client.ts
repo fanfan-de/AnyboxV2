@@ -3,13 +3,47 @@ import type { ProjectDirectoryTarget } from './harness-client.js'
 import type { ComputerEnvironment, ComputerEnvironments } from '../core/computer/environments.js'
 
 export interface DirectoryPositions { get(instanceId: string, environmentId?: string): string | undefined; set(instanceId: string, path: string, environmentId?: string): void }
-export const environmentLabel = (environment: ComputerEnvironment): string => environment.origin === 'local' ? '本机（默认）'
-  : `远端环境 · ${environment.platform ?? '平台待确认'}${environment.architecture ? `/${environment.architecture}` : ''} · ${environment.environmentId.slice(0, 8)}`
+const localComputerId = 'local:computer'
+const defaultComputerKey = (instanceId: string) => `anybox.default-computer.v1.${instanceId}`
+const pageDefaults = new Map<string, { environmentId: string; persisted: boolean }>()
+
+export function readDefaultComputer(instanceId: string): string | undefined {
+  // A failed write must take precedence over a stale value still readable from storage.
+  const cached = pageDefaults.get(instanceId)
+  if (cached && !cached.persisted) return cached.environmentId
+  try {
+    const environmentId = localStorage.getItem(defaultComputerKey(instanceId))
+    if (environmentId === null) pageDefaults.delete(instanceId)
+    else pageDefaults.set(instanceId, { environmentId, persisted: true })
+    return environmentId ?? undefined
+  } catch { return cached?.environmentId }
+}
+export function writeDefaultComputer(instanceId: string, environmentId: string): boolean {
+  let persisted = false
+  try {
+    localStorage.setItem(defaultComputerKey(instanceId), environmentId)
+    persisted = true
+  } catch { /* A storage policy or quota can prevent saving beyond this page. */ }
+  pageDefaults.set(instanceId, { environmentId, persisted })
+  return persisted
+}
+
+const platformNames = new Map([['darwin', 'macOS'], ['linux', 'Linux'], ['win32', 'Windows']])
+export const computerPlatformLabel = (platform: string | null): string | null => platform && (platformNames.get(platform) ?? platform)
+export const environmentLabel = (environment: ComputerEnvironment): string => environment.origin === 'local' ? '服务所在电脑'
+  : `${environment.platform ? computerPlatformLabel(environment.platform) + ' 电脑' : '远端电脑'} · ${environment.environmentId.slice(0, 8)}`
 export const environmentStateLabel = (environment: ComputerEnvironment): string => ({ 'on-demand': '按需启动', connected: '已连接', offline: '离线', pending: '等待附着', revoked: '已撤销' })[environment.connectionState]
+
+export function isComputerInventory(value: ComputerEnvironments | undefined): value is ComputerEnvironments {
+  return value?.defaultEnvironmentId === localComputerId && Array.isArray(value.environments) &&
+    value.environments.some(item => item?.environmentId === localComputerId && item.origin === 'local' && item.state === 'approved')
+}
 
 /** The environment list and selection belong to one captured harness connection. */
 export function createProjectEnvironmentController(target: ProjectDirectoryTarget, env: { changed(): void }) {
+  const defaultEnvironmentId = readDefaultComputer(target.connection.instanceId) ?? localComputerId
   let environments: readonly ComputerEnvironment[] = [], selectedEnvironmentId: string | undefined, loading = false, error: unknown, closed = false
+  const approved = (id: string | undefined) => id ? environments.find(item => item.environmentId === id && item.state === 'approved') : undefined
   let controller: AbortController | undefined, generation = 0
   const pending = new Set<Promise<void>>()
   const notify = () => { if (!closed) env.changed() }
@@ -21,24 +55,23 @@ export function createProjectEnvironmentController(target: ProjectDirectoryTarge
       loading = true; error = undefined; selectedEnvironmentId = undefined; notify()
       const task = Promise.resolve().then(() => target.environments(signal)).then((value: ComputerEnvironments) => {
         if (closed || token !== generation) return
-        if (value.defaultEnvironmentId !== 'local:computer' || !Array.isArray(value.environments) ||
-          !value.environments.some(item => item.environmentId === value.defaultEnvironmentId && item.origin === 'local' && item.state === 'approved')) throw failure()
+        if (!isComputerInventory(value)) throw failure()
         environments = Object.freeze(value.environments.map(item => Object.freeze({ ...item })))
-        selectedEnvironmentId = value.defaultEnvironmentId
+        selectedEnvironmentId = approved(defaultEnvironmentId)?.environmentId
       }).catch(failure => { if (!closed && token === generation) { environments = []; error = failure } })
         .finally(() => { pending.delete(task); if (!closed && token === generation) { loading = false; notify() } })
       pending.add(task); return task
     },
     select(id: string): boolean {
-      if (closed || loading || error || !environments.some(item => item.environmentId === id && item.state === 'approved')) return false
+      if (closed || loading || error || !approved(id)) return false
       selectedEnvironmentId = id; notify(); return true
     },
     target(): ProjectDirectoryTarget | undefined {
       if (closed || loading || error) return undefined
-      const selected = environments.find(item => item.environmentId === selectedEnvironmentId && item.state === 'approved')
+      const selected = approved(selectedEnvironmentId)
       return selected ? target.forEnvironment(selected) : undefined
     },
-    snapshot: () => ({ environments, selectedEnvironmentId, loading, error, closed }),
+    snapshot: () => ({ environments, defaultEnvironmentId, selectedEnvironmentId, loading, error, closed }),
     async close() { closed = true; generation++; controller?.abort(); await Promise.allSettled([...pending]) },
   }
 }
@@ -77,7 +110,7 @@ export function createProjectDirectoryLauncher() {
 
 export function createDirectoryPositions(storage?: { getItem(key: string): string | null; setItem(key: string, value: string): void }): DirectoryPositions {
   const memory = new Map<string, string>(), prefix = 'anybox.project-directory.v1.'
-  const key = (id: string, environmentId = 'local:computer') => environmentId === 'local:computer' ? id : `${id}:${encodeURIComponent(environmentId)}`
+  const key = (id: string, environmentId = localComputerId) => environmentId === localComputerId ? id : `${id}:${encodeURIComponent(environmentId)}`
   return {
     get(instanceId, environmentId) {
       const id = key(instanceId, environmentId)

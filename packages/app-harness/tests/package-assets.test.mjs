@@ -14,7 +14,16 @@ test('the independent Harness package keeps application identity and resolves ev
   assert.match(html, /agent-product-template/)
   assert.doesNotMatch(html, /id="agent--harness-select"/)
   assert.match(html, /id="agent--open-settings"/)
-  assert.match(html, /id="agent--settings-device"/)
+  const landing = html.match(/<section [^>]*data-settings-panel="environment"[^>]*>([\s\S]*?)<\/section>/)?.[1]
+  assert.match(landing, /客户端[\s\S]*?连接[\s\S]*?Agent 服务[\s\S]*?调用工具[\s\S]*?默认工作电脑/)
+  assert.deepEqual([...landing.matchAll(/<select id="([^"]+)"/g)].map(match => match[1]), ['agent--settings-device', 'agent--settings-computer'])
+  const categories = [...html.matchAll(/data-settings-section="([^"]+)" aria-controls="([^"]+)"/g)]
+  assert.equal(categories[0][1], 'environment')
+  assert.equal(categories.length, 9)
+  for (const [, category, panel] of categories) {
+    assert.ok(html.includes('id="' + panel + '"'))
+    assert.ok(html.includes('data-settings-panel="' + category + '"'))
+  }
 })
 
 test('source packaging preserves existing configured data and credential locations', () => {

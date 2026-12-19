@@ -1,6 +1,6 @@
 import type { ComputerEnvironment } from '../core/computer/environments.js'
 import type { UnitAttachment } from '../core/unit/domain.js'
-import { environmentStateLabel } from './project-directory-client.js'
+import { computerPlatformLabel, environmentLabel, environmentStateLabel } from './project-directory-client.js'
 import type { EnvironmentInventoryTarget } from '@anybox/execution-environments/management'
 
 function element<K extends keyof HTMLElementTagNameMap>(tag: K, text?: string, className?: string): HTMLElementTagNameMap[K] {
@@ -24,18 +24,15 @@ function identifiers(entries: readonly [string, string][]) {
   return details
 }
 
-const platformNames = new Map([['darwin', 'macOS'], ['linux', 'Linux'], ['win32', 'Windows']])
 const attachmentStates: Readonly<Record<UnitAttachment['state'], string>> = { approved: '已批准', pending: '等待对方使用附着码', revoked: '已撤销' }
 
 export function renderEnvironmentDevice(environment: ComputerEnvironment, attachment: UnitAttachment | undefined, revoke: () => void) {
   const details = element('details', undefined, 'environment-device')
   details.dataset.attachmentId = environment.environmentId
   const local = environment.origin === 'local'
-  const platform = environment.platform && (platformNames.get(environment.platform) ?? environment.platform)
-  const name = local ? '本机（默认）' : platform ? platform + ' 电脑' : '远端电脑'
   const title = element('span', undefined, 'environment-device-name')
-  title.append(element('strong', name))
-  const description = [local ? platform : '远端', environment.architecture, local ? undefined : environment.environmentId.slice(0, 8)].filter(Boolean).join(' · ')
+  title.append(element('strong', environmentLabel(environment)))
+  const description = [local ? computerPlatformLabel(environment.platform) : '远端', environment.architecture].filter(Boolean).join(' · ')
   if (description) title.append(element('small', description))
   const summary = element('summary', undefined, 'environment-summary')
   const icon = element('span', undefined, 'environment-device-icon')
@@ -102,7 +99,8 @@ export function renderEnvironmentTarget(target: EnvironmentInventoryTarget): HTM
 
   const details = element('details', undefined, 'environment-target')
   const kind = sourceTypes.get(target.environmentId)
-  const name = target.name === target.environmentId && kind ? kind : target.name
+  const name = target.environmentId === 'computer' && target.name === '执行端本机' ? '服务所在电脑'
+    : target.name === target.environmentId && kind ? kind : target.name
   const summary = element('summary', undefined, 'environment-summary')
   const label = element('span', undefined, 'environment-target-name')
   label.append(element('strong', name))
