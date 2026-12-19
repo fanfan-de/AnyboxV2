@@ -25,7 +25,7 @@ test('the independent Harness package keeps application identity and resolves ev
   assert.match(html, /id="agent--set-default-computer" hidden>设为默认/)
   assert.doesNotMatch(html, /environment-path|settings-topbar/)
   const categories = [...sidebar.matchAll(/data-settings-section="([^"]+)" aria-controls="([^"]+)"/g)]
-  assert.deepEqual(categories.map(match => match[1]), ['connections', 'computer', 'unavailable', 'general', 'models', 'tools', 'prompts', 'units', 'workstation', 'archive'])
+  assert.deepEqual(categories.map(match => match[1]), ['connections', 'computer', 'unavailable', 'general', 'models', 'tools', 'prompts', 'skills', 'units', 'workstation', 'archive'])
   for (const [, category, panel] of categories) {
     assert.ok(html.includes('id="' + panel + '"'))
     assert.ok(html.includes('data-settings-panel="' + category + '"'))

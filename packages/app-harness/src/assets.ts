@@ -11,6 +11,7 @@ export const harnessAssets: readonly ApplicationAsset[] = [
   { path: '/applications/harness/web/page-lifecycle.js', file: fileURLToPath(new URL('./web/page-lifecycle.js', import.meta.url)), type: 'text/javascript; charset=utf-8' },
   { path: '/applications/harness/web/event-stream.js', file: fileURLToPath(new URL('./web/event-stream.js', import.meta.url)), type: 'text/javascript; charset=utf-8' },
   { path: '/applications/harness/web/prompt-client.js', file: fileURLToPath(new URL('./web/prompt-client.js', import.meta.url)), type: 'text/javascript; charset=utf-8' },
+  { path: '/applications/harness/web/skills-client.js', file: fileURLToPath(new URL('./web/skills-client.js', import.meta.url)), type: 'text/javascript; charset=utf-8' },
   { path: '/applications/harness/web/session-defaults-client.js', file: fileURLToPath(new URL('./web/session-defaults-client.js', import.meta.url)), type: 'text/javascript; charset=utf-8' },
   { path: '/applications/harness/web/tools-client.js', file: fileURLToPath(new URL('./web/tools-client.js', import.meta.url)), type: 'text/javascript; charset=utf-8' },
   { path: '/applications/harness/web/environment-inventory-view.js', file: fileURLToPath(new URL('./web/environment-inventory-view.js', import.meta.url)), type: 'text/javascript; charset=utf-8' },

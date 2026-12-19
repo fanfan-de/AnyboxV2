@@ -6,6 +6,8 @@ import type { ActivityLease, ProductActivityPort } from '@anybox/application-api
 import type { ApplicationHttpPort, ApplicationHttpContext } from '@anybox/application-api/node'
 import type { SessionView, RunView, ProcessExitView } from '../core/api.js'
 import { handleModelsApi } from './models-api.js'
+import { handleSkillsApi, type SkillCommands } from './skills-api.js'
+import { isSkillError } from '../core/skill/port.js'
 import { failure, json, requestObject } from '@anybox/application-api/node'
 import { promptRevision } from './validation.js'
 import type { SessionPort } from '../core/session/port.js'
@@ -51,6 +53,7 @@ export interface HarnessServerApiCommands extends Pick<SessionPort, 'searchProje
   'openProjectFileTree' | 'readProjectFileTreePage' | 'closeProjectFileTree' | 'onProjectFileTreeRetired'> {
   listAgents(): readonly { readonly id: string }[]
   environmentManagement: EnvironmentManagement
+  skills?: SkillCommands
   mcpConnections?: Pick<McpEnvironmentPort, 'connections' | 'createConnection' | 'refreshConnection' | 'disableConnection'>
   listTools(): ReturnType<typeof listTools>
   directoryPickerSupported(): boolean
@@ -147,6 +150,11 @@ function isFailure(error: unknown): error is HttpFailure {
 }
 
 function knownFailure(error: unknown): HttpFailure {
+  if (isSkillError(error)) {
+    const { code } = error
+    return failure(code === 'skill-invalid' ? 400 : code === 'skill-missing' ? 404 : code === 'skill-conflict' ? 409
+      : code === 'skill-too-large' || code === 'skill-limit' ? 413 : 503, code)
+  }
   if (isFailure(error)) return error
   if (error instanceof URIError) return failure(400, 'invalid-input')
   if (error instanceof TypeError) return failure(400, 'invalid-input')
@@ -481,7 +489,7 @@ export function createHarnessServerHttpHandler(initialCommands: HarnessServerApi
     const requests: Promise<unknown>[] = [], cleanups: Promise<void>[] = []
     for (const [controller, owner] of resourceRequestOwners) if (owner === id) {
       controller.abort('authentication revoked')
-      const request = treeRequests.get(controller) ?? directoryRequests.get(controller)
+      const request = treeRequests.get(controller) ?? directoryRequests.get(controller) ?? imageRequests.get(controller)
       if (request) requests.push(request)
     }
     for (const [browseId, browse] of directoryBrowses) if (browse.owner === id) cleanups.push(closeDirectoryBrowse(browse.owner, browseId))
@@ -714,6 +722,13 @@ export function createHarnessServerHttpHandler(initialCommands: HarnessServerApi
       }
       if (method === 'GET' && path === '/api/v1/agents') {
         json(response, 200, commands.listAgents())
+        return
+      }
+      if (path === '/api/v1/skills' || path.startsWith('/api/v1/skills/')) {
+        const skills = commands.skills
+        if (!skills) throw failure(503, 'skill-unavailable')
+        const result = await imageRequest(request, response, signal => handleSkillsApi(request, url, skills, signal), imageRequests, context.actorId)
+        json(response, 200, result)
         return
       }
       if (path === '/api/v1/mcp-connections' && commands.mcpConnections) {
@@ -1162,6 +1177,7 @@ export function createHarnessServerHttpHandler(initialCommands: HarnessServerApi
       const current = options.currentCommands?.() ?? commands
       return [...(typeof current.listProjectWorkspaces === 'function' ? ['projects.workspaces.v1'] : []), ...(current.environmentManagement ? ['agent-environment-access.v1'] : []), ...(current.mcpConnections ? ['mcp-environment.v1'] : []), ...(current.listComputerEnvironments ? ['computer-environments'] : []), ...(current.directoryBrowsingSupported?.() ? ['projects.browse'] : []),
         ...(current.directoryCreationSupported?.() ? ['projects.create-directory'] : []),
+        ...(current.skills ? ['skills.v1'] : []),
         ...(current.localDirectorySelectionSupported?.() === true ? ['projects.local-directories'] : [])]
     },
     notifyRunChange(change) {

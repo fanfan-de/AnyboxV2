@@ -3,6 +3,7 @@ import type { HarnessClient } from './harness-client.js'
 import { setupWorkspace } from './workspace-client.js'
 import { createModelsCatalog, setupModelsSettings } from './models-client.js'
 import { setupPromptSettings } from './prompt-client.js'
+import { setupSkillsSettings } from './skills-client.js'
 import { setupSessionDefaults } from './session-defaults-client.js'
 import { setupToolsSettings } from './tools-client.js'
 import { setupLocalComputerSettings, setupUnitsSettings } from './units-client.js'
@@ -65,6 +66,7 @@ const sessionDefaults = hostApi && hostModels ? setupSessionDefaults(hostApi, me
 const toolsSettings = hostApi && selected ? setupToolsSettings(hostApi, messageFor, required('agent--tools-settings'), agentSelect, JSON.stringify(['agent', selected.instanceId])) : undefined
 const modelsSettings = hostApi && hostModels && selected ? setupModelsSettings(hostApi, messageFor, hostModels, required('agent--models-settings')) : undefined
 const promptSettings = hostApi && selected ? setupPromptSettings(hostApi, messageFor, required('agent--prompt-settings'), JSON.stringify(['agent', selected.instanceId, 'prompts'])) : undefined
+const skillsSettings = hostApi && setupSkillsSettings(hostApi, messageFor, required('agent--skills-settings'))
 function revealSettings(section: SettingsSection): void {
   closeSidebar(); settings.open(section)
 }
@@ -73,6 +75,7 @@ function canLeave(): boolean {
   if (toolsSettings && !toolsSettings.canLeave()) { revealSettings('tools'); return false }
   if (modelsSettings && !modelsSettings.canLeave()) { revealSettings('models'); return false }
   if (promptSettings && !promptSettings.canLeave()) { revealSettings('prompts'); return false }
+  if (skillsSettings && !skillsSettings.canLeave()) { revealSettings('skills'); return false }
   if (!localComputer.canLeave()) { revealSettings('computer'); return false }
   if (!unitsSettings.canLeave()) { revealSettings('units'); return false }
   return true
@@ -91,6 +94,7 @@ const settings = setupSettingsNavigation(root, {
   showComputer: id => unitsSettings.showComputer(required('agent--workstation-details'), id),
   resetModelsView: () => modelsSettings?.resetView(),
   refreshTools: () => toolsSettings?.refresh(),
+  refreshSkills: () => { void skillsSettings?.refresh() },
 })
 const unitsSettings = setupUnitsSettings(hostApi, messageFor, required('agent--units-settings'), settings.setComputers)
 const localComputer = setupLocalComputerSettings(options.localApi, messageFor, required('agent--local-computer'))
@@ -129,7 +133,7 @@ return {
   canLeave,
   async dispose() {
     closed = true; lifetime.abort(); settings.dispose(); settingsDialog.close(); unsubscribeAgents(); const workspaceExit = workspace.dispose(); models.dispose(); hostModels?.dispose()
-    await Promise.all([workspaceExit, modelsSettings?.dispose(), promptSettings?.dispose(), sessionDefaults?.dispose(), toolsSettings?.dispose(), unitsSettings.dispose(), localComputer.dispose()])
+    await Promise.all([workspaceExit, modelsSettings?.dispose(), promptSettings?.dispose(), skillsSettings?.dispose(), sessionDefaults?.dispose(), toolsSettings?.dispose(), unitsSettings.dispose(), localComputer.dispose()])
     await api.dispose()
   },
 }

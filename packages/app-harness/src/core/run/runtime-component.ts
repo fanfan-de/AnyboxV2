@@ -15,6 +15,8 @@ import { sessionRunServiceKey } from '../session/port.js'
 import type { SessionRunPort, RunOperationStart, RunOperationObservation } from '../session/port.js'
 import type { NativeInitialization, PreparedRunProgram, RunHost, ProgramExitReport, OperationDescriptor, RunResumeRecord } from './program.js'
 import { runViewEvent } from './notifications.js'
+import { executeSkillTool, skillTools, withSkillTools } from '../skill/runtime.js'
+import { skillsServiceKey, type SkillDocument, type SkillsPort } from '../skill/port.js'
 import { createWaiters } from './waiters.js'
 import { createToolEnvironmentCatalog } from '../tool-environments/registry.js'
 import { environmentCleanupObservationResult, legacyToolEnvironmentSnapshot, newEnvironmentCleanup, resolveEnvironmentCleanup } from '../tool-environments/history.js'
@@ -28,6 +30,7 @@ export interface RunRuntimePort {
     readonly access?: RunEnvironmentAccess
     readonly runId: string
     readonly program: PreparedRunProgram
+    readonly skillDocuments?: readonly SkillDocument[]
     readonly resume?: RunResumeRecord
     /** Called once after a successful settlement; its failure never changes the settled Run. */
     readonly onCompleted?: (run: Run, report: ProgramExitReport) => Promise<void>
@@ -93,9 +96,10 @@ export function createRunRuntimeComponent(inputs: RuntimeInputs, binding?: ToolE
   bindingSource?: FunctionBindings | ((deps: Readonly<Record<string, unknown>>) => FunctionBindings),
   resolveTargets: RunToolTargets = () => new Map()): Component.Object<void, {
   [sessionRunServiceKey]: SessionRunPort
+  [skillsServiceKey]: SkillsPort
 } & Readonly<Record<string, unknown>>> {
   return {
-    name: 'harness-run-runtime', inject: [...new Set([sessionRunServiceKey, ...(bindingSource ? [environmentManagerKey] : []), ...(binding?.inject ?? [])])],
+    name: 'harness-run-runtime', inject: [...new Set([sessionRunServiceKey, ...(bindingSource ? [environmentManagerKey, skillsServiceKey] : []), ...(binding?.inject ?? [])])],
     apply(ctx, _config, deps) {
       const bindings = typeof bindingSource === 'function' ? bindingSource(deps) : bindingSource
       const manager = bindings ? deps[environmentManagerKey] as ExecutionEnvironmentManager : undefined
@@ -183,7 +187,7 @@ export function createRunRuntimeComponent(inputs: RuntimeInputs, binding?: ToolE
           })
           return { runIds, done }
         },
-        start({ runId, program, resume, access, onCompleted }) {
+        start({ runId, program, resume, access, onCompleted, skillDocuments = [] }) {
           const existing = active.get(runId) ?? rejected.get(runId)
           if (existing) {
             if (existing.program !== program) throw modelFailure('model-unavailable')
@@ -235,7 +239,11 @@ export function createRunRuntimeComponent(inputs: RuntimeInputs, binding?: ToolE
             verifyRoutes(program.initialization, run?.units, [route])
             return route
           }
+          const skillNames = new Set(skillTools(program.input).map(tool => tool.name))
           const executeTool = (request: ValidatedToolRequest, operationId: string, resuming = false): OwnedCall<ToolObservation> => {
+            if (skillNames.has(request.name)) {
+              return executeSkillTool(program.input, skillDocuments, deps[skillsServiceKey], request, resuming, controller.signal)
+            }
             if (!manager) return scope().execute(request, operationId, resuming)
             const route = routeFor(request.name)
             return authorizeFunction(manager, originalAccess!, route.grant, runId, operationId, resuming, controller.signal,
@@ -276,7 +284,7 @@ export function createRunRuntimeComponent(inputs: RuntimeInputs, binding?: ToolE
               if (category && ['invalid-tool-request','limit-exceeded','tool-unavailable','computer-worker-upgrade-required','tool-timeout','tool-cancelled','tool-cleanup-failure','state-write-failure'].includes(category)) throw new RunFailure(category as ConstructorParameters<typeof RunFailure>[0])
               throw modelFailure(category as Parameters<typeof modelFailure>[0] ?? 'dependency-unavailable')
             }
-            if (operation.tool && !prior) {
+            if (operation.tool && !prior && !skillNames.has(operation.tool.name)) {
               if (authority && !legacyAuthority) {
                 const target = routeFor(operation.tool.name).grant.tool
                 const key = targetKey(target.environmentId, target.targetId)
@@ -343,7 +351,7 @@ export function createRunRuntimeComponent(inputs: RuntimeInputs, binding?: ToolE
             },
             async executeTools(requests, scheduling = 'serial', batchId) {
               if (scheduling !== 'serial') throw new RunFailure('invalid-tool-request')
-              const batch = validateToolBatch(requests, program.initialization.tools, originalComputerNames(program.initialization)), output: ToolObservation[] = []
+              const batch = validateToolBatch(requests, withSkillTools(program.initialization.tools, program.input), originalComputerNames(program.initialization)), output: ToolObservation[] = []
               if (manager) {
                 checkTargets()
                 if (!originalAccess) throw new RunFailure('tool-unavailable')

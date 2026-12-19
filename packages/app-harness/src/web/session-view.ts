@@ -1,9 +1,10 @@
 import { splitScopedId } from './harness-client.js'
 import { createFileView } from './file-view.js'
+import { createSkillPicker } from './skills-client.js'
 import type { FilePreviewRequest } from './file-sidebar.js'
 import type { FileRef } from '../core/project-files/domain.js'
 import { canUseModel, modelAvailability, type ModelsCatalog } from './models-client.js'
-import type { ImageRef, SessionViewMode } from './client-types.js'
+import type { Api, ImageRef, SessionViewMode } from './client-types.js'
 import { imageURL } from './image-client.js'
 import type { SessionController } from './session-client.js'
 import { isActive, isUnsuccessful } from './session-client.js'
@@ -36,7 +37,7 @@ export interface SessionPanel {
 
 export function createSessionPanel(pane: Pane, projectName: string, controller: SessionController,
   focus: () => void, close: () => void, initialScroll: SessionScrollPosition = { dialogue: 0 }, models?: ModelsCatalog, restore?: () => Promise<void>,
-  openFile?: (request: FilePreviewRequest) => void): SessionPanel {
+  openFile?: (request: FilePreviewRequest) => void, skillsApi?: Api): SessionPanel {
   const element = document.createElement('section')
   element.className = 'conversation session-pane'
   element.tabIndex = -1
@@ -75,7 +76,7 @@ export function createSessionPanel(pane: Pane, projectName: string, controller: 
     <form class="composer">
       <small class="composer-workspaces" hidden></small>
       <div class="composer-images" aria-label="待发送图片" aria-live="polite" hidden></div>
-      <textarea rows="2" placeholder="随心输入" aria-label="消息"></textarea>
+      <textarea rows="2" placeholder="随心输入，或输入 / 选择 Skill" aria-label="消息"></textarea>
       <input class="image-picker" type="file" accept="image/png,image/jpeg,image/webp" multiple hidden>
       <p class="composer-model-hint" role="status" hidden></p>
       <div class="composer-footer">
@@ -197,6 +198,8 @@ export function createSessionPanel(pane: Pane, projectName: string, controller: 
   const imagePicker = get<HTMLInputElement>('.image-picker'), imageList = get<HTMLElement>('.composer-images')
   const attachImages = get<HTMLButtonElement>('.attach-images')
   const fileView = createFileView(compose, messageInput, controller, pane, openFile)
+  const skillPicker = skillsApi && createSkillPicker(skillsApi, messageInput)
+  let skillParent = controller.snapshot().position.viewNodeId
   let imageListKey = ''
   attachImages.addEventListener('click', () => imagePicker.click(), options)
   imagePicker.addEventListener('change', () => { controller.addImages(Array.from(imagePicker.files ?? [])); imagePicker.value = '' }, options)
@@ -241,7 +244,7 @@ export function createSessionPanel(pane: Pane, projectName: string, controller: 
   }
   messageInput.addEventListener('input', () => { controller.setDraft(messageInput.value); resizeInput(); updateSend() }, options)
   messageInput.addEventListener('keydown', event => {
-    if (fileView.keydown(event)) return
+    if (fileView.keydown(event) || skillPicker?.keydown(event)) return
     if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) { event.preventDefault(); compose.requestSubmit() }
   }, options)
   compose.addEventListener('submit', event => { event.preventDefault(); if (!send.disabled) void controller.submit() }, options)
@@ -406,6 +409,8 @@ function addMessage(role: 'user' | 'assistant', content: string, isPending = fal
         }
       }
       messageInput.disabled = !state.session || Boolean(state.session.archivedAt) || state.session.historyMode === 'dialogue-v1' || state.busy || state.loading
+      if (messageInput.disabled || records || skillParent !== state.position.viewNodeId || messageInput.value !== state.draft) skillPicker?.close()
+      skillParent = state.position.viewNodeId
       attachImages.disabled = messageInput.disabled || Boolean(state.pending)
       const nextImagesKey = JSON.stringify([state.images, attachImages.disabled])
       if (nextImagesKey !== imageListKey) {
@@ -594,7 +599,7 @@ function addMessage(role: 'user' | 'assistant', content: string, isPending = fal
       else if (focusedData) [...content.querySelectorAll('button')].find(button => JSON.stringify(button.dataset) === focusedData)?.focus({ preventScroll: true })
     },
     setProjectName(name) { get('small').textContent = name; element.setAttribute('aria-label', `${name} · 会话 ${(splitScopedId(pane.sessionId)?.id ?? pane.sessionId).slice(0, 8)}`) },
-    dispose() { const scroll = panel.captureScroll(); fileView.dispose(); trajectory.dispose(); treeView.dispose(); listeners.abort(); for (const turn of turns.values()) turn.dispose(); turns.clear(); markers.clear(); return scroll },
+    dispose() { const scroll = panel.captureScroll(); fileView.dispose(); skillPicker?.dispose(); trajectory.dispose(); treeView.dispose(); listeners.abort(); for (const turn of turns.values()) turn.dispose(); turns.clear(); markers.clear(); return scroll },
   }
   panel.render()
   return panel

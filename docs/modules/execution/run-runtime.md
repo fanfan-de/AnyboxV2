@@ -4,14 +4,14 @@
 
 RunRuntime 独占每个已接管 Run 的 program、在途操作、取消控制、临时展示和清理等待。它通过应用自有的 `RunHost` 操作契约执行协议程序，不解释原生响应或协议停止原因。
 
-正式装配同时注入本应用的[执行环境授权组件](../tools/execution-environments.md)。RunRuntime 读取已接纳 Run 的固定工具绑定，对照原目标核验函数分派，并让撤权可以取消仍持有进程等资源的 scope。首次派发只为实际使用的目标建立 scope。Models 在每次请求真正发送前校验最终声明和准确的多目标绑定。Session 观察、业务结果及资源退出分别记实。
+正式装配同时注入本应用的[执行环境授权组件](../tools/execution-environments.md)和 [Skills 服务](../skills/skills.md)。RunRuntime 读取已接纳 Run 的固定工具绑定，对照原目标核验函数分派，并让撤权可以取消仍持有进程等资源的 scope。首次派发只为实际使用的目标建立 scope。Models 在每次请求真正发送前校验最终声明和准确的多目标绑定。Session 观察、业务结果及资源退出分别记实。
 
 ## 实现与装配
 
 - 源码：[组件](../../../packages/app-harness/src/core/run/runtime-component.ts)、[RunHost / PreparedRunProgram](../../../packages/app-harness/src/core/run/program.ts)、[OwnedCall](../../../packages/app-harness/src/core/contracts.ts)、[工具校验和限制](../../../packages/app-harness/src/core/run/domain.ts)。
 - 工厂 `createRunRuntimeComponent(inputs, binding?, bindingSource?, resolveTargets?)`。组件名 `harness-run-runtime`，配置类型 `void`。`inputs` 提供 `now()` 和 `newId()`。组合根的同一份[工具注册](../../tool-environments.md#插入与选择)为 Session 和 Run 提供纯目录，为 Runtime 生成执行依赖与 `bind(deps)`。适配器为项目绑定的环境解析确切目标。
 - 提供 `harness.run-runtime: RunRuntimePort`。
-- 始终注入 [Session](../sessions/session.md) 的 `harness.session-runs`；其他依赖由 `binding.inject` 声明。正式 Computer 绑定加入 [Computer Operations](../computers/computer-operations.md) 的 `harness.computer-operations`，并从附着、传输与本机 worker 观察服务读取[目标目录](../computers/environments.md#工具支持清单)。纯自定义环境可以在未安装 Computer Operations 时执行和结算。四种 Computer 工具服务只由独立 worker 执行器持有，Runtime 不持有 OS 进程。
+- 始终注入 [Session](../sessions/session.md) 的 `harness.session-runs`；环境适配器依赖由 `binding.inject` 声明。正式 Computer 绑定加入 [Computer Operations](../computers/computer-operations.md) 的 `harness.computer-operations`，并从附着、传输与本机 worker 观察服务读取[目标目录](../computers/environments.md#工具支持清单)。纯自定义环境可以在未安装 Computer Operations 时执行和结算。四种 Computer 工具服务只由独立 worker 执行器持有，Runtime 不持有 OS 进程。
 
 ## 服务与程序契约
 
@@ -48,6 +48,16 @@ Computer 适配在本轮依赖快照内创建，惰性打开原观察 scope；Op
 协议 program 发布展示 v2 的有界完整快照，Runtime 不解释其原生内容类型、停止状态或诊断。模型工具请求保留其来源 exchange；本地工具事实仍只写入 `tool-started`、`tool-observed`、`tool-failed` 事件。前端按 Run、来源模型 exchange、请求 ID、名称和事件位置关联事实，不发布额外 `tools-N` 临时 exchange，也不以请求快照推断工具完成。取消和清理失败时，已经保存的真实工具结果及部分补丁事实继续可查询。
 
 多工作区会话按模型实际发出的别名查回原工具、工作区绑定和确切目标，并把这几项随操作意图持久保存。Runtime 只为实际使用的目标取得作用域。恢复先定位各自曾经打开的作用域，仍使用原操作 ID。各台 Computer 分别提供取消、关闭和实际退出回执，任一目标退出仍未证实时保留失败事实。模型回填和对话历史使用当时的别名。相关用例覆盖[目标分派与恢复](../../../packages/execution-environments/tests/targets.test.mjs)和[四种原生协议往返](../../../tests/native-protocol-agents.test.mjs)。
+
+## 用户级 Skill
+
+[本轮准入](run.md#用户级-skill)的内置 Skill 工具与环境工具共用整批预检、操作意图、观察、事件和恢复游标。它们不接受文件路径，也不打开 Computer 或其他环境的作用域。同批其他操作和受管模型发送仍按原授权核验。
+
+- `read_skill({name})` 查询本轮快照。开放编辑时返回完整 `source`、名称和摘要，否则返回指令正文、名称和摘要。
+- `create_skill({source})` 提交完整的 `SKILL.md`，只允许新建。
+- `update_skill({source, expectedDigest})` 使用读取获得的摘要定位本轮启用项。服务端按原名称更新，停用、改名或文件版本变化时返回 `skill-conflict`。两种写入都复用 [Skills 服务](../skills/skills.md#服务与归属)，发布后不修改当前快照。取消会等待实际清理完成。
+
+进程重启后，有观察的操作复用原结果。未观察的读取只允许当前仍启用且摘要相符的版本，缺失或变动返回 `skill-version-unavailable`，目录外名称返回 `skill-missing`。已记录写入意图却没有观察时，以 `tool-unavailable` 结束，不重发写入。
 
 ## 结算、取消与关闭
 

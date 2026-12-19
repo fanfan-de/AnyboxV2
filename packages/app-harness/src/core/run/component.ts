@@ -3,6 +3,8 @@ import { assertRunGrants } from '@anybox/execution-environments/bindings'
 import { environmentError, type ExecutionEnvironmentManager } from '@anybox/execution-environments'
 import { modelsSettingsServiceKey, nativeSearchTool, type ModelsSettingsService } from '@anybox/models'
 import type { FileContent } from '../project-files/domain.js'
+import { skillsServiceKey, type SkillsPort } from '../skill/port.js'
+import { skillTools, prepareRunSkills, runSkills, skillSelection } from '../skill/runtime.js'
 import type { Component } from '@nya/core'
 import { isDeepStrictEqual } from 'node:util'
 import type { JsonValue, ModelsService, NativeContinuation } from '@anybox/models'
@@ -82,6 +84,7 @@ export function createRunComponent(inputs: RuntimeInputs, agents: readonly Agent
   [sessionServiceKey]: SessionPort
   [sessionRunServiceKey]: SessionRunPort
   [agentPromptServiceKey]: AgentPromptPort
+  [skillsServiceKey]: SkillsPort
   [modelsServiceKey]: ModelsService
   [protocolAgentServiceKey]: ProtocolAgentPort
   [runRuntimeServiceKey]: RunRuntimePort
@@ -92,7 +95,7 @@ export function createRunComponent(inputs: RuntimeInputs, agents: readonly Agent
 } & Readonly<Record<string, unknown>>> {
   return {
     name: 'harness-runs',
-    inject: [sessionServiceKey, sessionRunServiceKey, agentPromptServiceKey, modelsServiceKey, protocolAgentServiceKey, runRuntimeServiceKey, projectServiceKey, computerOperationsServiceKey, unitAttachmentsServiceKey, contextCompactionServiceKey, ...(assembly ? [environmentManagerKey, modelsSettingsServiceKey, ...assembly.inject] : [])],
+    inject: [sessionServiceKey, sessionRunServiceKey, agentPromptServiceKey, modelsServiceKey, protocolAgentServiceKey, runRuntimeServiceKey, projectServiceKey, computerOperationsServiceKey, unitAttachmentsServiceKey, contextCompactionServiceKey, ...(assembly ? [environmentManagerKey, modelsSettingsServiceKey, skillsServiceKey, ...assembly.inject] : [])],
     apply(ctx, _config, deps) {
       const { catalog: environments, bindings } = assembly?.describe(deps) ?? {}
       const prepareRun = createComputerRunPreparation(assembly ? deps : undefined)
@@ -159,7 +162,12 @@ export function createRunComponent(inputs: RuntimeInputs, agents: readonly Agent
               }) : undefined})
           }
           if (!program) throw modelFailure('model-unavailable')
-          const started = runtime.start({runId:id, program, resume:resumed, access:resumed.access}); transferred = true
+          // An already observed lookup reuses its original observation. Unobserved reads
+          // can only resolve the exact name and digest accepted before the restart.
+          const catalog = runSkills(program.input)?.catalog
+          const skillDocuments = assembly && catalog?.length && !resumed.state.conclusion && resumed.run.status === 'running'
+            ? await deps[skillsServiceKey].restore(catalog, controller.signal) : undefined
+          const started = runtime.start({runId:id, program, resume:resumed, access:resumed.access, skillDocuments}); transferred = true
           void runtime.wait(id).finally(() => owned.delete(id)).catch(() => {})
           return await started
         } catch (error) {
@@ -310,7 +318,12 @@ export function createRunComponent(inputs: RuntimeInputs, agents: readonly Agent
               try { fileContents = await call.result } finally { await call.done }
             }
             const files = fileContents.map(({ file: { expiresAt: _expiry, ...file } }) => Object.freeze(file))
+            const selected = skillSelection(input.input)
+            const skillDocuments = assembly && (modelSupportsTools || selected) ? await deps[skillsServiceKey].snapshot(controller.signal, !!selected) : []
+            const skills = prepareRunSkills(selected, skillDocuments, initialization.tools, modelSupportsTools,
+              !!assembly && deps[skillsServiceKey].configured)
             const nativeInput: NativeRunInput = Object.freeze({ schemaVersion: 3, raw: input.input,
+              ...(skills ? { skills } : {}),
               text: template ? template.content.replace('{{input}}', () => input.input) : input.input, images: Object.freeze(images), files: Object.freeze(files), template })
             const id = inputs.newId()
             const parentNodeId = input.parentNodeId
@@ -333,7 +346,10 @@ export function createRunComponent(inputs: RuntimeInputs, agents: readonly Agent
               if (parentNodeId === null) return prepareProgram(preparation)
               history = await records.loadNativeHistory(session.id, parentNodeId)
               if (!history) throw treeError('invalid-history')
-              if (history.modelSnapshot.modelId === modelId && history.binding.protocolId === protocolId) {
+              // A pre-managed checkpoint cannot prove that its native declarations
+              // include the current Skill tools. Re-encode its application history.
+              const legacySkillMismatch = skillTools(nativeInput).length > 0 && history.modelSnapshot.managedToolFingerprint === undefined
+              if (!legacySkillMismatch && history.modelSnapshot.modelId === modelId && history.binding.protocolId === protocolId) {
                 try { return await prepareProgram({ ...preparation, history }) }
                 catch (error) { if (!incompatibleHistory(error)) throw error }
               }
@@ -411,7 +427,7 @@ export function createRunComponent(inputs: RuntimeInputs, agents: readonly Agent
                   }
                   let started: Promise<Run>
                   try {
-                    started = runtime.start({ runId: id, program, access,
+                    started = runtime.start({ runId: id, program, access, skillDocuments,
                       async onCompleted(settled, report) {
                         const { continuation, estimatedContinuationTokens } = report
                         if (!accepting || !settled.resultNodeId || estimatedContinuationTokens === undefined) return

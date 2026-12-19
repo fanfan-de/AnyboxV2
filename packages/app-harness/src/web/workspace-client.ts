@@ -330,6 +330,10 @@ export function setupWorkspace(api: Api, messageFor: (error: unknown) => string,
       bundles.set(pane.sessionId, bundle)
     }
     if (!bundle.view) {
+      // A restored split pane can belong to a different service than the settings sidebar.
+      const instance = splitScopedId(pane.sessionId)?.instanceId
+      const connection = multi.connections?.find(item => item.instanceId === instance)
+      const skillsApi = connection ? multi.forConnection?.(connection.id) : instance ? undefined : api
       bundle.view = createSessionPanel(pane, projectLabel(projects.find(item => item.id === pane.projectId)) ?? pane.projectId,
         bundle.controller, () => focusPane(pane.id), () => close(pane.id), bundle.scroll, models && splitScopedId(pane.sessionId) ? {
           ...models,
@@ -341,7 +345,7 @@ export function setupWorkspace(api: Api, messageFor: (error: unknown) => string,
             if (applicationActive) (element?.querySelector<HTMLElement>('.composer:not([hidden]) textarea:not(:disabled)') ?? element)?.focus({ preventScroll: true })
           }
           catch (error) { if (!disposed) showNotice(messageFor(error)) }
-        }, openFile)
+        }, openFile, skillsApi)
     }
     bundle.view.setProjectName(projectLabel(projects.find(item => item.id === pane.projectId)) ?? pane.projectId)
     return bundle.view

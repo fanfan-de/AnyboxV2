@@ -17,12 +17,14 @@ export interface HarnessGateway { handle(request: IncomingMessage, response: Ser
 const id = '[^/]+'
 const paths: Record<string, readonly RegExp[]> = {
   GET: [ /^\/(instance|agents|projects|models|prompts|tools|tool-environments|computer-environments|mcp-connections|access\/tokens|changes)$/, /^\/products(?:\/[^/]+)?$/, new RegExp(`^/projects/${id}/(sessions|workspaces)$`),
+    new RegExp(`^/skills(/${id})?$`),
     new RegExp(`^/agents/${id}/(prompts|session-defaults|tools)$`), new RegExp(`^/agents/${id}/environment-access(/changes/${id})?$`), new RegExp(`^/prompts/${id}(/versions)?$`),
     new RegExp(`^/sessions/${id}(/runs(/by-key/${id})?|/nodes(/${id}(/path|/compaction)?)?|/compactions/${id}|/images/${id}/content|/project-files/(search|preview|snapshots/${id}))?$`),
     new RegExp(`^/runs/${id}(/(view|events|wait))?$`),
     new RegExp(`^/models/(templates|protocols|catalog|providers|definitions|provider-settings|settings)(/${id}(/(history|models))?)?$`),
     /^\/units\/(attachments|local-computer\/attachments)$/ ],
   POST: [ /^\/mcp-connections$/, new RegExp(`^/mcp-connections/${id}/(refresh|disable)$`), /^\/(projects|sessions|prompts|access\/tokens)$/, /^\/products\/[^/]+\/(open|stop|retry)$/, new RegExp(`^/access/tokens/${id}/revoke$`),
+    new RegExp(`^/skills(/${id}/(enabled|remove))?$`),
     /^\/projects\/directories\/(browse|close|create)$/, new RegExp(`^/projects/${id}/workspaces(/${id}/(rename|remove))?$`),
     new RegExp(`^/agents/${id}/(prompts|session-defaults|tools)$`), new RegExp(`^/agents/${id}/environment-access/(grants|preferences)$`), new RegExp(`^/prompts/${id}(/publish)?$`),
     new RegExp(`^/sessions/${id}/(model|archive|restore|runs|nodes/${id}/compaction(/cancel)?|images(/renew)?|project-files/(preview|prepare|renew|tree/(open|page|close)))$`), new RegExp(`^/runs/${id}/cancel$`),
@@ -124,10 +126,10 @@ export function createHarnessGateway(connections: ConnectionsPort, options: { lo
     const proxy = /^\/api\/connections\/([^/]+)\/v1(\/.*)$/.exec(url.pathname)
     if (proxy && allowedProxyPath(method, proxy[2])) {
       try {
-        // Units and tool environments use canonical application routes.
+        // New endpoints use the canonical application route.
         const path = proxy[2]
         const applicationRoute = path.startsWith('/units/') || path === '/computer-environments' || path === '/tool-environments' ||
-          path === '/mcp-connections' || path.startsWith('/mcp-connections/')
+          path === '/mcp-connections' || path.startsWith('/mcp-connections/') || path === '/skills' || path.startsWith('/skills/')
         const upstreamPath = applicationRoute ? `/apps/agent${path}` : path
         await forwardConnectionRequest(connections, decodeURIComponent(proxy[1]), upstreamPath, url.search, request, response, controller.signal,
           { allowQueryBinding: method === 'GET' && imageContentPath.test(proxy[2]) })

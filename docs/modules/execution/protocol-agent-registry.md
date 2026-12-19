@@ -71,6 +71,12 @@ program 的 `close()` 缓存关闭 Promise，等待 execution 退出，返回原
 
 四种协议均接受 Loop 1.0.0/1.1.0/1.2.0/1.3.0/1.4.0 与记录 v1/v2，checkpoint 与历史 binding/snapshot 必须自洽；驱动版本兼容由 Models 明确检查。旧链可包含 v1/v2 的不同 Run，本 Run 内仍固定一种记录格式。
 
+## 用户级 Skill
+
+四协议在本轮用户文本之后、文件资料之前附加 [Skill 上下文](run.md#用户级-skill)，目录只向模型发送名称和描述，显式选中的指令直接附加。它们参与首包估算，随原生请求留存。恢复旧轮次只沿已有记录，切换协议重组历史也不重新读取旧文件。
+
+从本轮输入还原 [Skill 工具](run-runtime.md#用户级-skill)，附加到环境工具声明之后。协议声明、受管出站的模型指纹、整批校验和 Session 意图校验使用同一份定义。工具增减造成指纹变化时，沿用已有的应用历史重组与提供方兼容检查。旧父记录缺少受管工具指纹时，新增 Skill 工具直接使用应用历史重组。执行边界见 [RunRuntime](run-runtime.md#用户级-skill)。
+
 ## 项目文件资料
 
 PrepareRunInput.fileContents 是 Run 从 Session 读取的本轮文件内容。注册表将相对路径、实际行范围和正文按 project-file-context v1 JSON 附加在本轮用户文本之后、图片之前。文件正文不参与 task-template，不成为系统提示词；NativeRunInput v3 只保存引用，原生请求记录保存实际资料文本。父链恢复直接复用原生记录，不读取源文件、不重复附加祖先文件。四种协议复用现有文本编码和 Models 图片 resourceRefs；新初始化为 v2，活跃游标绑定当前 Loop 1.4.0，驱动和原生记录格式不因本次工具反馈改动升级。

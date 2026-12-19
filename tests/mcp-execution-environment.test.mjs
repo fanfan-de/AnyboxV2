@@ -86,6 +86,8 @@ async function seed(config, openEntry) {
   } finally { await root.fiber.dispose() }
 }
 
+const expectedTools = (appId, ...searches) => appId === 'agent' ? [...searches, 'create_skill'] : searches
+
 function modelFixture() {
   const declared = []
   let forced
@@ -97,7 +99,8 @@ function modelFixture() {
       message: { role: 'assistant', content: observed.map(message => message.content).join('\n') } }] })
     const names = (request.tools ?? []).map(tool => tool.function.name)
     declared.push(names)
-    const requested = forced ? [forced] : names.map(name => ({ name, query: 'proof' }))
+    // The fixture issues searches only. Keep all declarations for the grant assertions.
+    const requested = forced ? [forced] : names.filter(name => name !== 'create_skill').map(name => ({ name, query: 'proof' }))
     forced = undefined
     if (!requested.length) return Response.json({ choices: [{ index: 0, finish_reason: 'stop', message: { role: 'assistant', content: 'no tools' } }] })
     return Response.json({ choices: [{ index: 0, finish_reason: 'tool_calls', message: { role: 'assistant', content: null,
@@ -229,7 +232,7 @@ test('both applications route same-named MCP tools by granted connection through
       const [workBefore, personalBefore] = counts()
       const onlyWork = await run(one, 'allowed-search')
       assert.equal(onlyWork.status, 'completed', JSON.stringify({ run: onlyWork, declared: fixture.declared, counts: counts() }))
-      assert.deepEqual(fixture.declared.at(-1), [workName])
+      assert.deepEqual(fixture.declared.at(-1), expectedTools(appId, workName))
       assert.deepEqual(counts(), [workBefore + 1, personalBefore])
 
       fixture.force(personalName)
@@ -241,7 +244,7 @@ test('both applications route same-named MCP tools by granted connection through
       const both = await openSession()
       const result = await run(both, 'both-searches')
       assert.equal(result.status, 'completed', JSON.stringify(result))
-      assert.deepEqual(new Set(fixture.declared.at(-1)), new Set([workName, personalName]))
+      assert.deepEqual(new Set(fixture.declared.at(-1)), new Set(expectedTools(appId, workName, personalName)))
       assert.match(result.output, /work:proof/)
       assert.match(result.output, /personal:proof/)
       assert.deepEqual(counts(), [workBefore + 2, personalBefore + 1])
@@ -272,7 +275,7 @@ test('both applications route same-named MCP tools by granted connection through
         fixture.force(personalName)
         const stale = await run(await openSession(), 'stale')
         assert.equal(stale.status, 'completed', JSON.stringify(stale))
-        assert.deepEqual(fixture.declared.at(-1), [workName])
+        assert.deepEqual(fixture.declared.at(-1), expectedTools(appId, workName))
         assert.match(stale.output, /unknown-tool/)
       } else {
         const previous = await startRun(api, both, 'stale', modelId, 409)
@@ -358,7 +361,7 @@ test('both applications authorize stdio targets independently and join their rea
       const allowed = await wait((await start(firstSession, 'stdio-allowed')).id)
       assert.equal(allowed.status, 'completed', JSON.stringify(allowed))
       assert.match(allowed.output, /work:proof/)
-      assert.deepEqual(fixture.declared.at(-1), [workName])
+      assert.deepEqual(fixture.declared.at(-1), expectedTools(appId, workName))
       const workBeforeDenied = await work.events(), personalBeforeDenied = await personal.events()
       assert.equal(workBeforeDenied.filter(item => item.event === 'start').length, 2)
       assert.equal(workBeforeDenied.filter(item => item.event === 'call').length, 1)
@@ -376,7 +379,7 @@ test('both applications authorize stdio targets independently and join their rea
       assert.equal(both.status, 'completed', JSON.stringify(both))
       assert.match(both.output, /work:proof/)
       assert.match(both.output, /personal:proof/)
-      assert.deepEqual(new Set(fixture.declared.at(-1)), new Set([workName, personalName]))
+      assert.deepEqual(new Set(fixture.declared.at(-1)), new Set(expectedTools(appId, workName, personalName)))
       for (const target of targets) {
         const called = (await target.events()).filter(item => item.event === 'call').at(-1)
         assert.equal(called.name, 'search')

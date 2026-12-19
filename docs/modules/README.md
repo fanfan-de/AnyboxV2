@@ -21,6 +21,7 @@ Anybox Harness 的[原生 Computer 支持](../native-platform-support.md)由既�
 | [sessions/](./sessions/README.md) | 项目身份与目录浏览、文件快照、会话树、归档、Run 持久事实及恢复 | 3 |
 | [units/](./units/README.md) | 可部署单元的附着账本、本机自动附着、Run 固定的附着引用与单元拨出传输 | 2 |
 | [images/](./images/README.md) | 图片导入、不可变字节、草稿续期与事务保留 | 1 |
+| [skills/](./skills/README.md) | 当前服务的用户级 Skill 文件与启用状态 | 1 |
 | [prompts/](./prompts/README.md) | 可复用 Prompt 内容与 Agent 的版本选择 | 2 |
 | [tools/](./tools/README.md) | 独立工具包、环境契约、执行环境授权、MCP 连接、进程会话、文件变更、搜索与图片能力适配 | 7 |
 | [infrastructure/](./infrastructure/README.md) | 业务数据库与可替换存储端口 | 1 |
@@ -72,6 +73,7 @@ Anybox Harness 的[原生 Computer 支持](../native-platform-support.md)由既�
 | 可组合单元 | [单元附着](./units/unit-attachments.md) | `harness-unit-attachments` | `harness.unit-attachments` |
 | 可组合单元 | [单元传输](./units/unit-transport.md) | `harness-unit-transport` | `harness.unit-transport` |
 | 图片资源 | [Image Assets](./images/image-assets.md) | `harness-image-assets` | `harness.image-assets` |
+| Skill | [Skills](./skills/skills.md) | `harness-skills` | `harness.skills` |
 | Prompt | [Prompt](./prompts/prompts.md) | `harness-prompts` | `harness.prompts` |
 | Prompt | [Agent Prompt](./prompts/agent-prompts.md) | `harness-agent-prompts` | `harness.agent-prompts` |
 | 工具 | [执行环境授权](./tools/execution-environments.md) | 各应用的执行环境组件 | `harness.execution-environments` 或 `personal-agent.execution-environments` |
@@ -117,6 +119,7 @@ Models 配置库、目录缓存库和业务 SQLite 是三套独立连接，不�
 | 单元附着迁移域 | `unit-attachments` v1 | 附着记录与审计事件；附着码和单元凭证只存 SHA-256 摘要；本机附着 ID 固定为 `local:<kind>` |
 | worker 附着迁移域 | `computer-worker-attachments` v1 | 独立 worker 服务的 harness server 记录、作用域上限与凭据意图；单元凭证只在系统凭据命名空间 |
 | Run 根初始化 | `NativeInitialization` v2 / `tool-library-v1` | 复制 Session 工具快照；旧 v1 / `known-tools-v1` 定义与 JSON 保持原样 |
+| 用户级 Skill | [skills](./skills/skills.md) v1，记录停用项 | Run 输入可选 skills v1，旧记录保持原样 |
 | Run 原始输入 | `NativeRunInput` v3，保存 raw/text/template/images/files | v1 无附件，v2 只有图片；文件正文另存快照并进入本轮原生请求 |
 | 四协议驱动 / 应用绑定 | 驱动 2.1.0、Loop 1.3.0、原生记录 v2 | 读取 Loop 1.0/1.1/1.2/1.3；双读旧文本 v1，仍检查账户、模型和执行语义兼容 |
 | 资源迁移域 | `image-assets` v1、`project-files` v1 | 使用既有业务连接，与接受 Run 同事务保留；失败和取消不释放已接受引用 |

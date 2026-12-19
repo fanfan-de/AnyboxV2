@@ -577,6 +577,16 @@ details[open] > .environment-summary > .environment-chevron { transform: rotate(
 .session-defaults-settings { margin-top: 16px; }
 .session-defaults-notice { margin: 12px 0 0; font-size: 12px; overflow-wrap: anywhere; }
 .session-defaults-notice[data-error=true] { color: var(--danger); }
+.skill-controls { min-width: 0; margin: 0; border: 0; padding: 0; }
+.skill-controls [hidden], .skill-picker[hidden] { display: none; }
+.skill-list { display: grid; gap: 10px; margin-top: 16px; }
+.skill-row, .skill-editor { overflow-wrap: anywhere; }
+.skill-row h4 { display: flex; align-items: baseline; gap: 10px; }
+.skill-row h4 span { flex: none; font-weight: 400; color: var(--secondary); font-size: 12px; }
+.skill-row h4 span[data-enabled=true] { color: var(--status-ready); }
+.skill-row .settings-actions { align-items: center; font-size: 12px; }
+#agent--skills-settings .skill-delete { color: var(--danger); background: transparent; border-color: var(--line-strong); }
+.skill-editor textarea { display: block; width: 100%; min-height: 160px; resize: vertical; margin-top: 12px; padding: 10px; border: 1px solid var(--line-strong); border-radius: 6px; font: 12px/1.7 SFMono-Regular, Consolas, monospace; }
 .tools-filters { display: flex; gap: 16px; flex-wrap: wrap; }
 .tools-filters label { display: grid; gap: 6px; flex: 1; min-width: 140px; }
 .tools-filters input, .tools-filters select { width: 100%; }
@@ -892,6 +902,13 @@ details[open] > .environment-summary > .environment-chevron { transform: rotate(
 .file-picker > input { width: 100%; margin-bottom: 8px; }
 .file-picker [role="option"] { display: block; width: 100%; padding: 7px 9px; text-align: left; overflow-wrap: anywhere; border-radius: 6px; }
 .file-picker [aria-selected="true"] { background: #e8e5ff; color: #33266f; }
+.composer:has(.skill-picker:not([hidden])) { position: relative; }
+.skill-picker { position: absolute; z-index: 3; inset: auto 0 calc(100% + 6px); padding: 5px; border: 1px solid var(--line-strong); border-radius: 8px; background: var(--panel); box-shadow: 0 8px 30px #0002; }
+.skill-picker [role=listbox] { max-height: min(246px, 32cqh); overflow: auto; overscroll-behavior: contain; }
+.skill-picker [role=option] { display: block; width: 100%; padding: 8px; border: 0; border-radius: 5px; background: transparent; text-align: left; color: var(--text); font-size: 13px; overflow-wrap: anywhere; }
+.skill-picker [role=option]:hover, .skill-picker [aria-selected=true] { background: var(--selected); }
+.skill-picker small { display: block; margin-top: 3px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: var(--secondary); }
+.skill-picker .file-hint { padding: 6px 8px; font-size: 11px; }
 /* The file reader sits beside the directory tree in the independent right sidebar. */
 .file-sidebar-view { width: 100%; height: 100%; min-width: 0; min-height: 0; flex: 1; display: flex; flex-direction: column; }
 .file-sidebar-view [hidden] { display: none; }

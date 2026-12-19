@@ -4,7 +4,7 @@ import { environmentLabel, isComputerInventory, readDefaultComputer, writeDefaul
 const scope = {
   archive: undefined,
   connections: 'client', computer: 'client',
-  general: 'service', models: 'service', prompts: 'service', tools: 'service', units: 'service', unavailable: 'service',
+  general: 'service', models: 'service', prompts: 'service', skills: 'service', tools: 'service', units: 'service', unavailable: 'service',
   workstation: 'workstation',
 } as const
 export type SettingsSection = keyof typeof scope
@@ -28,6 +28,7 @@ export function setupSettingsNavigation(root: HTMLElement, options: {
   refreshComputers(): void
   showComputer(id?: string): void
   refreshTools?(): void
+  refreshSkills?(): void
   resetModelsView?(): void
 }) {
   const required = <T extends HTMLElement>(id: string): T => {
@@ -157,6 +158,7 @@ export function setupSettingsNavigation(root: HTMLElement, options: {
     }
     if (leavingComputer || section === 'workstation') renderComputers()
     if (section === 'tools') options.refreshTools?.()
+    if (section === 'skills') options.refreshSkills?.()
     if (section === 'archive') options.refreshArchive()
   }
   for (const button of modules) {

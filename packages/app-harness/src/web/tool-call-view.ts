@@ -1,7 +1,7 @@
 import type { RunEventView, RunView, ToolTrace } from './client-types.js'
 import { isBashTrace, isApplyPatchTrace, isLibraryToolTrace } from './client-types.js'
 import { runTrace, traceElapsed } from './run-trace.js'
-import { isBuiltinLibraryTool } from './tool-trace.js'
+import { isBuiltinLibraryTool, isSkillTool } from './tool-trace.js'
 import { imageURL } from './image-client.js'
 import { runFailureHint } from './client-errors.js'
 
@@ -199,7 +199,12 @@ export function summarizeToolRequest(request: ToolRequestView, fact?: ToolTrace,
     if (attention && diagnostic) shortReason = `${diagnostic.code}：${diagnostic.message}`
   }
   if (isLibraryToolTrace(fact)) {
-    const value = record(fact.result), changes = fileFacts(value?.changes), pending = fileFacts(value?.pending, true), note = record(value?.diagnostic)
+    const value = record(fact.result), changes = fileFacts(value?.changes), pending = fileFacts(value?.pending, true)
+    const skill = isSkillTool(fact), note = record(skill ? value?.error : value?.diagnostic)
+    if (skill) {
+      const skillName = fact.name === 'read_skill' ? fact.arguments.name : value?.name
+      if (typeof skillName === 'string') preview = '/' + oneLine(skillName)
+    }
     if (Array.isArray(value?.changes)) preview = `已变更 ${changes.length} 个文件${pending.length ? `，${pending.length} 项未完成` : ''}`
     if (attention && typeof note?.code === 'string' && typeof note.message === 'string') shortReason = `${note.code}：${note.message}`
     else if (attention && typeof value?.message === 'string') shortReason = `${typeof value.code === 'string' ? value.code + '：' : ''}${value.message}`

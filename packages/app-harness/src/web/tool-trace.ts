@@ -14,10 +14,18 @@ export function isBuiltinLibraryTool(name: string, call?: ToolTrace): boolean {
     binding.environmentId === 'computer' && binding.toolId === tool.toolId && binding.version === tool.version))
 }
 
+export function isSkillTool(call: ToolTrace): boolean {
+  return !call.environmentTool && ['read_skill', 'create_skill', 'update_skill'].includes(call.name)
+}
+
 function libraryState(call: ToolTrace, result: JsonValue): ToolTrace['state'] {
   // Arbitrary environment JSON is business data. Its successful observation is authoritative.
   const originalName = call.workspace?.originalName
   const value = resultObject(result)
+  if (isSkillTool(call)) {
+    const code = resultObject(value.error).code
+    if (typeof code === 'string' && code.startsWith('skill-')) return 'failed'
+  }
   if (originalName === 'bash' && typeof value.exitCode === 'number') return value.exitCode === 0 ? 'completed' : 'failed'
   if (originalName === 'apply_patch' && isPatchResult(result)) return result.status
   if (!isBuiltinLibraryTool(originalName ?? call.name, call)) return 'completed'

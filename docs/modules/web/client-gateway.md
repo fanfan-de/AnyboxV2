@@ -32,6 +32,10 @@ Effect 停止接收请求，取消网络、上传和流读取并等待实际关�
 
 网关通过 Anybox Harness 注册提供 /api/client/v1/apps/agent 下的应用相对路由，旧连接与代理路径是目录别名。handle 等待转发管道真实退出，并响应监听器的关闭信号。上游仍使用相同白名单及兼容执行入口；应用 open/stop/retry 的响应等待上限为 120 秒，普通连接握手 15 秒、活动空闲 35 秒。断连或超时不自动重试已接受控制。
 
+## 用户级 Skill 代理
+
+`/api/connections/:id/v1/skills` 按连接路由到 [Skill 管理接口](harness-http.md#用户级-skill-接口)。白名单只允许列表、详情、导入或更新、启停和删除对应的方法与路径。
+
 ## 项目目录树代理
 
 白名单显式接纳上下文压缩的四条拥有者侧路径：`GET` / `POST /sessions/:id/nodes/:nodeId/compaction`、`POST /sessions/:id/nodes/:nodeId/compaction/cancel` 和 `GET /sessions/:id/compactions/:compactionId`。它们与其他会话路由一样固定连接版本与 instanceId，使用同样的上游别名；启动和取消是写请求，不重试。

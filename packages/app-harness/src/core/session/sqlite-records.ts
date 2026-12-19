@@ -22,6 +22,7 @@ import type { RuntimeInputs } from '../contracts.js'
 import { isDeepStrictEqual } from 'node:util'
 import type { ImageAssetsPort, ImageRef } from '../image/port.js'
 import { inputImages, inputFiles } from '../run/program.js'
+import { withSkillTools } from '../skill/runtime.js'
 import type { NativeModelSnapshot, JsonValue } from '@anybox/models'
 import type { LegacyExecutionSnapshot } from '../run/legacy-snapshot.js'
 import type { ApplicationHistory, NativeHistory, NativeInitialization, NativeRunInput, ProtocolBindingSnapshot, ProtocolRecord, StoredProtocolRecord, RunResumeState, RunResumeRecord } from '../run/program.js'
@@ -1243,7 +1244,7 @@ export async function openSqliteSessionRecords(
           const initializationRow = tx.get('SELECT payload_json FROM harness_native_initializations WHERE id = (SELECT initialization_id FROM harness_runs WHERE id = ?)', [runId])
           if (!initializationRow) throw treeError('invalid-history')
           const initialization = JSON.parse(required(initializationRow, 'payload_json')) as NativeInitialization
-          validateToolBatch([operation.tool], initialization.tools, originalComputerNames(initialization))
+          validateToolBatch([operation.tool], withSkillTools(initialization.tools, run.nativeInput), originalComputerNames(initialization))
           const bound = computerOperationBinding(initialization, operation.tool.name, run.units)
           if (bound && needsComputer({ name: bound.tool.definition.name }, bound.tool)) {
             const session = tx.get('SELECT project_id FROM harness_sessions WHERE id = ?', [run.sessionId])!

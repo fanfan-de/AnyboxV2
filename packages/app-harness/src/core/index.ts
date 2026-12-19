@@ -6,6 +6,8 @@ import { mcpEnvironmentServiceKey } from './tool-environments/mcp.js'
 import type { ToolEnvironmentAssembly } from './tool-environments/port.js'
 import { environmentManagerKey } from './tool-environments/access.js'
 import { createProjectFilesComponent } from './project-files/component.js'
+import { createSkillsComponent } from './skill/component.js'
+import { skillsServiceKey, type SkillsPort } from './skill/port.js'
 import { randomUUID } from 'node:crypto'
 import { resolve } from 'node:path'
 import { Context, FiberState } from '@nya/core'
@@ -72,6 +74,8 @@ export interface HarnessServerCoreOptions extends Partial<RuntimeInputs> {
   readonly toolEnvironments?: readonly ToolEnvironment[]
   /** Stable private directory shared with the independent worker, never a Session path. */
   readonly localWorkerDirectory?: string
+  /** Private to the owner of this Harness database, shared across projects and Agents. */
+  readonly skillsDirectory?: string
   /** Optional package role adapter; standalone assembly retains its direct worker entry. */
   readonly localWorkerLaunch?: ComputerWorkerOptions['launch']
   /** Request windows for attached Computer environments; the local environment always remains available by default. */
@@ -89,6 +93,11 @@ export interface HarnessServerApi extends RunPort, Omit<SessionPort, 'targetedTo
   Omit<PromptPort, 'getPublishedVersion'>,
   Omit<AgentPromptPort, 'resolveRunPrompts' | 'resolveInitialPrompts' | 'resolveTaskTemplate'> {
   listAgents(): readonly Readonly<{ id: string }>[]
+  listSkills: SkillsPort['list']
+  getSkill: SkillsPort['get']
+  installSkill: SkillsPort['install']
+  setSkillEnabled: SkillsPort['setEnabled']
+  removeSkill: SkillsPort['remove']
   listTools(): ReturnType<typeof listTools>
   /** Manual compaction of one successful node; automatic compaction belongs to Run admission. */
   startContextCompaction: ContextCompactionPort['start']
@@ -171,6 +180,7 @@ export function createHarnessServerAgentComponents(context: Context, options: Ha
   return [createExecutionEnvironmentComponent({ serviceKey: environmentManagerKey, storage: harnessWriter }), createMcpEnvironmentComponent({ serviceKey: mcpEnvironmentServiceKey }), ...protocolComponents, ...attachmentComponents, ...workerComponents,
     createProjectComponent(inputs, { directoryHome: options.projectDirectoryHome, initialProjects: options.initialProjects, computerQuery, enableWorkspaceAttachments: true }),
     createProjectFilesComponent(inputs),
+    createSkillsComponent({ directory: options.skillsDirectory }),
     createComputersComponent(inputs), createWorkspacesComponent(inputs), createComputerOperationsComponent(inputs),
     createSessionComponent(inputs, agents, toolEnvironments,
       () => lookup<ModelsSettingsService>(modelsSettingsServiceKey)?.configuredProviders?.() ?? []),
@@ -210,6 +220,12 @@ export function createHarnessServerApi(context: Context, options: HarnessServerC
     if (!service) throw new Error('project service is unavailable')
     return service
   }
+  const currentSkills = (): SkillsPort => {
+    if (lifetime.isClosing()) throw new Error('harness server is closing')
+    const service = lookup<SkillsPort>(skillsServiceKey)
+    if (!service) throw new Error('skill service is unavailable')
+    return service
+  }
   const currentPrompts = (): PromptPort => {
     if (lifetime.isClosing()) throw new Error('harness server is closing')
     const service = lookup<PromptPort>(promptServiceKey)
@@ -235,6 +251,11 @@ export function createHarnessServerApi(context: Context, options: HarnessServerC
     return service
   }
   return {
+    listSkills: (...args) => currentSkills().list(...args),
+    getSkill: (...args) => currentSkills().get(...args),
+    installSkill: (...args) => currentSkills().install(...args),
+    setSkillEnabled: (...args) => currentSkills().setEnabled(...args),
+    removeSkill: (...args) => currentSkills().remove(...args),
     listAgents: () => {
       if (lifetime.isClosing()) throw new Error('harness server is closing')
       return Object.freeze(agents.map(agent => Object.freeze({ id: agent.id })))

@@ -140,6 +140,20 @@ selection 为 `{ kind: 'project-file', path, range? }` 或 `{ kind: 'snapshot', 
 
 每个提供方在该执行端只有一套设置，重复创建返回冲突。Key 写入直接交给 Models Settings，查询仅返回配置状态；没有返回 Key 内容的 GET 接口。目录建议来自定义与显式 sourceMappings，不按 hostname 猜协议。保存提供方设置和 Key 后适用模型的基础配置补齐、失败重试和来源删除保留既有配置均由 Models 负责。
 
+## 用户级 Skill 接口
+
+配置 [Skills](../skills/skills.md) 的服务声明 `skills.v1`。使用现有设备认证和应用归属校验，以下路径相对 `/api/v1/apps/agent/skills`。请求不得带服务端路径或查询参数。摘要含 `name`、`description`、`digest` 和 `enabled`。
+
+| 方法与路径 | 请求与结果 |
+| --- | --- |
+| GET 根路径 | 返回 `{skills: 摘要[]}` |
+| POST 根路径 | `{source,expectedDigest?}` 导入或按旧摘要更新，返回 `{skill: 摘要}` |
+| GET `/:name` | 返回 `{skill}`，在摘要上增加 `source`、`instructions` |
+| POST `/:name/enabled` | `{enabled,expectedDigest}` 返回 `{skill: 摘要}` |
+| POST `/:name/remove` | `{expectedDigest}` 返回 `{removed:true}` |
+
+[路由](../../../packages/app-harness/src/http/skills-api.ts)将无效输入、缺失、并发版本冲突和超限分别映射到 400、404、409 和 413。服务不可用或取消为 503。认证撤销和关闭取消并等待管理调用退出。[HTTP 与网关测试](../../../tests/harness-skills-http.test.mjs)覆盖路由、权限、版本和退出。
+
 ## API：Prompt 与 Agent 绑定
 
 | 方法 / 路径 | 输入或行为 |

@@ -37,6 +37,7 @@ export function createHarnessServerRuntime(root: Context, config: HarnessServerC
     await installHarnessServerModels(root, config, options.models, installation.track, installation.serviceBindings)
     const hasDefault = root.get<ModelsSettingsService>(integration.serviceBindings?.[modelsSettingsServiceKey] ?? modelsSettingsServiceKey)?.modelSettings().some(model => model.runtimeModelId === 'default') ?? false
     const serverCoreOptions: HarnessServerCoreOptions = { ...options, serviceBindings: integration.serviceBindings, localWorkerDirectory: options.localWorkerDirectory ?? `${config.harnessDatabasePath}.computer-worker`, initialProjects: options.projects ?? options.initialProjects,
+      skillsDirectory: options.skillsDirectory ?? `${config.harnessDatabasePath}.skills`,
       agents: options.agents ?? definitions.map(agent => ({ ...agent, ...(hasDefault ? { modelId: 'default' } : {}) })) }
     for (const component of [...createHarnessServerPromptComponents(serverCoreOptions), createImageAssetsComponent({ directory: config.imageAssetsDirectory }),
       ...createHarnessServerAgentComponents(root, serverCoreOptions, installation), createHarnessServerHttpComponent(root, definitions, integration.http)]) installation.install(component)

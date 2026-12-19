@@ -18,6 +18,9 @@ data/
 *.sqlite-shm
 *.sqlite.lock/
 *.sqlite.images/
+*.sqlite.skills/
+*.sqlite3.skills/
+*.db.skills/
 
 .DS_Store
 

@@ -44,7 +44,7 @@ function toolResponse(protocolId, name = 'bash', id = 'call-1', args = { command
   return { choices: [{ index: 0, finish_reason: 'tool_calls', message: { role: 'assistant', content: 'Thinking',
     tool_calls: [{ id, type: 'function', function: { name, arguments: JSON.stringify(args) } }] } }] }
 }
-async function host(directory, protocolId, state, { search = false, images = false, legacy = false, streaming = false, timeoutMs = 5000, http = false, additionalProtocols = [] } = {}) {
+async function host(directory, protocolId, state, { search = false, images = false, legacy = false, streaming = false, tools = true, timeoutMs = 5000, http = false, additionalProtocols = [] } = {}) {
   const root = new Context()
   await root.installComponent(createModelsStoreComponent({ path: join(directory, 'models.sqlite') }))
   await root.installComponent(createModelsVaultComponent({ namespace: 'native-app-test', openEntry(_namespace, id) {
@@ -66,7 +66,7 @@ async function host(directory, protocolId, state, { search = false, images = fal
   for (const id of additionalProtocols) root.get('models.protocols').register(factories[id]({ fetch: transport(id) }))
   const settings = root.get('models.settings')
   if (!settings.configuredProviders().length) {
-    const capabilities = { ...unknownCapabilities(), tools: { support: 'supported' }, streaming: { support: streaming ? 'supported' : 'unsupported' },
+    const capabilities = { ...unknownCapabilities(), tools: { support: tools ? 'supported' : 'unsupported' }, streaming: { support: streaming ? 'supported' : 'unsupported' },
       imageInput: { support: images ? 'supported' : 'unsupported' }, webSearch: { support: search ? 'supported' : 'unknown' } }
     const provider = await settings.createProvider({ name: 'Native provider', connectionHints: { protocolIds: [protocolId] } })
     await settings.createProviderSettings({ providerId: provider.id, name: 'Native connection', enabled: true,
@@ -83,7 +83,8 @@ async function host(directory, protocolId, state, { search = false, images = fal
   }
   await root.installComponent(createLocalSqliteComponent(join(directory, 'sessions.sqlite')))
   await root.installComponent(createImageAssetsComponent({ directory: (join(directory, 'sessions.sqlite')) + ".images" }))
-  const harness = await createTestHarnessServerCore(root, { agents: [{ id: 'assistant', instructions: 'Root instructions', modelId: 'default' }] })
+  const harness = await createTestHarnessServerCore(root, { skillsDirectory: join(directory, 'user-skills'),
+    agents: [{ id: 'assistant', instructions: 'Root instructions', modelId: 'default' }] })
   if (search) {
     const authority = root.get('harness.execution-environments')
     const current = await authority.get('assistant')
@@ -797,4 +798,201 @@ test('four native protocols retain the selected workspace alias through calls, r
       }
     } finally { try { await program.close() } finally { program.release() } }
   }
+})
+
+const userSkill = body => `---
+name: review
+description: REVIEW-CATALOG-SUMMARY
+allowed-tools: Bash
+---
+${body}`
+
+const declaredName = tool => tool.function?.name ?? tool.name
+
+for (const protocolId of Object.keys(factories)) test(`${protocolId}: an agent creates the first user skill, reads its source and edits it for the next Run`, async () => {
+  const directory = mkdtempSync(join(tmpdir(), 'anybox-agent-writes-skill-'))
+  const source = userSkill('Check the changes.'), replacement = userSkill('Check the changes and verify tests.')
+  const state = { secrets: new Map(), requests: [], responses: [
+    toolResponse(protocolId, 'create_skill', 'create', { source }), answer(protocolId, 'created'),
+  ] }
+  const f = await host(directory, protocolId, state)
+  try {
+    const session = await f.harness.createSession(f.project.id, 'assistant', 'default')
+    const first = await run(f, session.id, null, 'Create the review skill')
+    assert.ok(state.requests[0].tools.map(declaredName).includes('create_skill'))
+    const initial = await f.harness.getSkill('review')
+    assert.equal(initial.source, source)
+    assert.equal(initial.enabled, true)
+    assert.ok((await f.harness.getRunEvents(first.id)).some(event => event.kind === 'tool-observed' && event.name === 'create_skill' && !event.result.error))
+
+    state.responses.push(toolResponse(protocolId, 'read_skill', 'read', { name: 'review' }),
+      toolResponse(protocolId, 'update_skill', 'edit', { source: replacement, expectedDigest: initial.digest }),
+      answer(protocolId, 'edited'), answer(protocolId, 'applied'))
+    const edit = await run(f, session.id, first.resultNodeId, 'Update the review skill to verify tests too')
+    assert.ok(state.requests[2].tools.map(declaredName).includes('update_skill'))
+    const observations = (await f.harness.getRunEvents(edit.id)).filter(event => event.kind === 'tool-observed')
+    assert.deepEqual(observations.map(event => event.name), ['read_skill', 'update_skill'])
+    assert.equal(observations[0].result.source, source)
+    assert.equal(observations[0].result.digest, initial.digest)
+    const updated = await f.harness.getSkill('review')
+    assert.equal(updated.source, replacement)
+    assert.equal(edit.nativeInput.skills.catalog[0].digest, initial.digest)
+    const next = await run(f, session.id, edit.resultNodeId, '/review inspect this')
+    assert.equal(next.nativeInput.skills.selected.digest, updated.digest)
+    assert.equal(next.nativeInput.skills.selected.instructions, updated.instructions)
+    assert.equal(await f.root.get('local-storage').read(reader => reader.get('SELECT COUNT(*) AS count FROM harness_computer_operations').count), 0)
+  } finally { await f.close(); rmSync(directory, { recursive: true, force: true }) }
+})
+
+test('agent writes cannot overwrite duplicate, concurrently changed or disabled skills', async () => {
+  const protocol = 'chat-completions', directory = mkdtempSync(join(tmpdir(), 'anybox-agent-skill-conflicts-'))
+  const state = { secrets: new Map(), requests: [], responses: [] }
+  const f = await host(directory, protocol, state)
+  try {
+    const session = await f.harness.createSession(f.project.id, 'assistant', 'default')
+    const initial = await f.harness.installSkill(userSkill('Original'))
+    const disabledSource = userSkill('Disabled original').replace('name: review', 'name: other')
+    const disabled = await f.harness.installSkill(disabledSource)
+    await f.harness.setSkillEnabled('other', false, disabled.digest)
+    const source = userSkill('Agent version'), concurrent = userSkill('Concurrent version')
+    state.responses.push(toolResponse(protocol, 'create_skill', 'duplicate', { source }),
+      toolResponse(protocol, 'read_skill', 'read', { name: 'review' }),
+      toolResponse(protocol, 'update_skill', 'stale', { source, expectedDigest: initial.digest }),
+      toolResponse(protocol, 'update_skill', 'disabled', { source: source.replace('name: review', 'name: other'), expectedDigest: disabled.digest }),
+      answer(protocol, 'conflict'))
+    state.beforeResponse = async () => {
+      if (state.requests.length === 3) await f.harness.installSkill(concurrent, initial.digest)
+    }
+    const result = await run(f, session.id, null, 'Try creating and editing the review skill')
+    const observations = (await f.harness.getRunEvents(result.id)).filter(event => event.kind === 'tool-observed')
+    assert.equal(observations[0].result.error.code, 'skill-conflict')
+    assert.equal(observations[1].result.digest, initial.digest)
+    assert.equal(observations[2].result.error.code, 'skill-conflict')
+    assert.ok(observations[3].result.error)
+    assert.equal((await f.harness.getSkill('review')).source, concurrent)
+    assert.equal((await f.harness.getSkill('other')).source, disabledSource)
+  } finally { await f.close(); rmSync(directory, { recursive: true, force: true }) }
+})
+
+for (const protocolId of Object.keys(factories)) test(`${protocolId}: user skills load on demand, pin content, and follow the next Run without rewriting history`, async () => {
+  const directory = mkdtempSync(join(tmpdir(), 'anybox-run-skills-'))
+  const state = { secrets: new Map(), requests: [], responses: [
+    answer(protocolId, 'initial'), toolResponse(protocolId, 'read_skill', 'skill-call', { name: 'review' }),
+    answer(protocolId, 'automatic'), answer(protocolId, 'manual'), answer(protocolId, 'after-disable'),
+  ] }
+  let f = await host(directory, protocolId, state)
+  try {
+    const session = await f.harness.createSession(f.project.id, 'assistant', 'default')
+    const base = await run(f, session.id, null, '/tmp is a path')
+    const before = state.requests[0].tools
+    const installed = await f.harness.installSkill(userSkill('FIRST-SKILL-BODY'))
+    let update
+    state.beforeResponse = async () => {
+      delete state.beforeResponse
+      update = await f.harness.installSkill(userSkill('SECOND-SKILL-BODY'), installed.digest)
+    }
+    const automatic = await run(f, session.id, base.resultNodeId, 'inspect this')
+    assert.ok(update)
+    const [initial, catalog, lookup] = state.requests
+    assert.ok(!initial.tools.map(declaredName).includes('read_skill'))
+    assert.doesNotMatch(JSON.stringify(initial), /REVIEW-CATALOG/)
+    assert.match(JSON.stringify(catalog), /REVIEW-CATALOG-SUMMARY/)
+    assert.doesNotMatch(JSON.stringify(catalog), /FIRST-SKILL-BODY|SECOND-SKILL-BODY|allowed-tools/)
+    assert.deepEqual(catalog.tools.filter(tool => !['read_skill', 'update_skill'].includes(declaredName(tool))), before)
+    assert.ok(catalog.tools.map(declaredName).includes('read_skill'))
+    assert.match(JSON.stringify(lookup), /FIRST-SKILL-BODY/)
+    assert.doesNotMatch(JSON.stringify(lookup), /SECOND-SKILL-BODY/)
+    const events = await f.harness.getRunEvents(automatic.id)
+    assert.deepEqual(events.filter(event => event.kind === 'tool-started').map(event => event.call.name), ['read_skill'])
+    assert.equal(await f.root.get('local-storage').read(reader => reader.get('SELECT COUNT(*) AS count FROM harness_computer_operations').count), 0)
+    const manual = await run(f, session.id, automatic.resultNodeId, '/review follow-up')
+    assert.equal(manual.nativeInput.skills.selected.digest, update.digest)
+    assert.match(JSON.stringify(state.requests[3]), /SECOND-SKILL-BODY/)
+    assert.equal(manual.input, '/review follow-up')
+    await f.harness.setSkillEnabled('review', false, update.digest)
+    await assert.rejects(f.harness.startRun({ sessionId: session.id, parentNodeId: null,
+      input: '/review new', idempotencyKey: 'disabled' }), { code: 'skill-missing' })
+    assert.equal((await f.harness.startRun({ sessionId: session.id, parentNodeId: automatic.resultNodeId,
+      input: '/review follow-up', idempotencyKey: '/review follow-up' })).id, manual.id)
+    await f.close()
+    f = await host(directory, protocolId, state)
+    await f.harness.removeSkill('review', update.digest)
+    const last = await run(f, session.id, manual.resultNodeId, 'history only')
+    assert.deepEqual(last.nativeInput.skills?.catalog ?? [], [])
+    assert.equal(last.nativeInput.skills?.selected, undefined)
+    assert.deepEqual(state.requests[4].tools, before)
+    for (const marker of ['FIRST-SKILL-BODY', 'SECOND-SKILL-BODY']) {
+      assert.equal(JSON.stringify(state.requests[4]).split(marker).length, 2)
+    }
+  } finally { await f.close(); rmSync(directory, { recursive: true, force: true }) }
+})
+
+test('a text-only model can use an explicit user skill without changing the raw message or exposing sibling documents', async () => {
+  const protocol = 'chat-completions'
+  const directory = mkdtempSync(join(tmpdir(), 'anybox-text-skill-'))
+  const state = { secrets: new Map(), requests: [], responses: [answer(protocol, 'ordinary'), answer(protocol, 'selected')] }
+  const f = await host(directory, protocol, state, { tools: false })
+  try {
+    await f.harness.installSkill(userSkill('SELECTED-TEXT-ONLY'))
+    await f.harness.installSkill(userSkill('UNRELATED-SKILL').replace('name: review', 'name: other'))
+    const session = await f.harness.createSession(f.project.id, 'assistant', 'default')
+    const base = await run(f, session.id, null, '/review/sample is a path')
+    const selected = await run(f, session.id, base.resultNodeId, '/review\nFollow these steps')
+    assert.equal(selected.nativeInput.raw, '/review\nFollow these steps')
+    assert.equal(selected.nativeInput.skills.selected.name, 'review')
+    assert.doesNotMatch(JSON.stringify(state.requests[0]), /(?:read|create|update)_skill|SELECTED-TEXT-ONLY|REVIEW-CATALOG/)
+    assert.match(JSON.stringify(state.requests[1]), /SELECTED-TEXT-ONLY/)
+    assert.doesNotMatch(JSON.stringify(state.requests[1]), /(?:read|create|update)_skill|UNRELATED-SKILL|REVIEW-CATALOG/)
+  } finally { await f.close(); rmSync(directory, { recursive: true, force: true }) }
+})
+
+test('read_skill is limited to enabled names and cannot access files, disabled siblings or an unpinned revision', async () => {
+  const protocol = 'chat-completions'
+  const directory = mkdtempSync(join(tmpdir(), 'anybox-only-user-skills-'))
+  const state = { secrets: new Map(), requests: [], responses: [
+    toolResponse(protocol, 'read_skill', 'no-path', { name: '../other' }),
+    toolResponse(protocol, 'read_skill', 'disabled', { name: 'other' }), answer(protocol, 'done'),
+  ] }
+  const f = await host(directory, protocol, state)
+  try {
+    const installed = await f.harness.installSkill(userSkill('ENABLED-UNUSED'))
+    const disabled = await f.harness.installSkill(userSkill('DISABLED-BODY').replace('name: review', 'name: other').replace('REVIEW-CATALOG-SUMMARY', 'PRIVATE-DESCRIPTION'))
+    await f.harness.setSkillEnabled('other', false, disabled.digest)
+    const session = await f.harness.createSession(f.project.id, 'assistant', 'default')
+    const result = await run(f, session.id, null, 'read test')
+    assert.match(JSON.stringify(state.requests[2]), /skill-missing/)
+    assert.doesNotMatch(JSON.stringify([state.requests, result.nativeInput]), /PRIVATE-DESCRIPTION|DISABLED-BODY|ENABLED-UNUSED/)
+    const { readRunSkill, prepareRunSkills } = await import('../packages/app-harness/dist/core/skill/runtime.js')
+    await f.harness.installSkill(userSkill('AFTER-RESTART'), installed.digest)
+    const docs = await f.root.get('harness.skills').snapshot(new AbortController().signal)
+    const request = { id: 'lookup', name: 'read_skill', arguments: { name: 'review' } }
+    assert.equal(readRunSkill(result.nativeInput, docs, request).result.error.code, 'skill-version-unavailable')
+    const collision = prepareRunSkills(undefined, docs, [{ name: 'read_skill', parameters: {} }], true)
+    assert.deepEqual(collision?.catalog ?? [], [])
+  } finally { await f.close(); rmSync(directory, { recursive: true, force: true }) }
+})
+
+test('adding a skill to legacy history without a managed tool fingerprint rebuilds the declarations', async () => {
+  const protocol = 'chat-completions'
+  const directory = mkdtempSync(join(tmpdir(), 'anybox-skills-legacy-'))
+  const state = { secrets: new Map(), requests: [], responses: [answer(protocol, 'original'), answer(protocol, 'fresh')] }
+  let f = await host(directory, protocol, state)
+  try {
+    const session = await f.harness.createSession(f.project.id, 'assistant', 'default')
+    const first = await run(f, session.id, null, 'legacy input')
+    await f.close()
+    f = await host(directory, protocol, state)
+    // Supply the pre-managed snapshot shape at the read boundary. No persisted records are changed.
+    const records = f.root.get('harness.session-runs')
+    const load = records.loadNativeHistory.bind(records)
+    records.loadNativeHistory = async (...args) => {
+      const history = await load(...args)
+      const { managedToolFingerprint, ...modelSnapshot } = history.modelSnapshot
+      return { ...history, modelSnapshot, checkpoint: { ...history.checkpoint, modelSnapshot } }
+    }
+    await f.harness.installSkill(userSkill('on demand'))
+    await run(f, session.id, first.resultNodeId, 'current input')
+    assert.match(JSON.stringify(state.requests[1]), /legacy input/)
+    assert.match(JSON.stringify(state.requests[1].tools), /read_skill/)
+  } finally { await f.close(); rmSync(directory, { recursive: true, force: true }) }
 })

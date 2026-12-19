@@ -3,6 +3,7 @@ import type { NativeManagedTools } from '@anybox/models'
 import type { JsonValue, NativeContinuation, NativeModelSnapshot, NativeImageResourceRef } from '@anybox/models'
 import type { FileRef, FileContent } from '../project-files/domain.js'
 import type { ImageRef } from '../image/port.js'
+import type { RunSkills } from '../skill/runtime.js'
 import type { ToolDefinition } from '@anybox/tool-api'
 import type { ToolSelectionSnapshot } from '../tool/catalog.js'
 import type { ToolEnvironmentSnapshot } from '../tool-environments/domain.js'
@@ -60,6 +61,8 @@ export type NativeRunInput = {
   readonly text: string
   readonly images: readonly ImageRef[]
   readonly files: readonly FileRef[]
+  /** Optional user-level context, independent of the Session's environment grants. */
+  readonly skills?: RunSkills
   readonly template: PromptSnapshot | null
 }
 

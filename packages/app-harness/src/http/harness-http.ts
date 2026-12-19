@@ -22,6 +22,7 @@ import { directoryPickerServiceKey } from '@anybox/directory-picker'
 import type { DirectoryPickerPort } from '@anybox/directory-picker'
 import { promptServiceKey } from '../core/prompt/component.js'
 import type { PromptPort } from '../core/prompt/component.js'
+import { skillsServiceKey, type SkillsPort } from '../core/skill/port.js'
 import { agentPromptServiceKey } from '../core/agent/prompt-binding-component.js'
 import type { AgentPromptPort } from '../core/agent/prompt-binding-component.js'
 import { runChangedEvent, runViewEvent } from '../core/run/notifications.js'
@@ -54,6 +55,7 @@ type CommandDependencies = {
   [projectServiceKey]: ProjectPort
   [directoryPickerServiceKey]?: DirectoryPickerPort
   [promptServiceKey]: PromptPort
+  [skillsServiceKey]?: SkillsPort
   [agentPromptServiceKey]: AgentPromptPort
   [unitAttachmentsServiceKey]: UnitAttachmentsPort
   [unitTransportServiceKey]: UnitTransportPort
@@ -63,8 +65,10 @@ type CommandDependencies = {
 
 function createCommands(agentIds: readonly Readonly<{ id: string }>[], deps: CommandDependencies, instanceId: () => string | null): HarnessServerApiCommands {
   const mcp = deps[mcpEnvironmentServiceKey]
+  const skills = deps[skillsServiceKey]
   return {
     mcpConnections: mcp,
+    skills: skills?.configured ? skills : undefined,
     listAgents: () => agentIds,
     environmentManagement: createEnvironmentManagement({
       mcpManagement: mcp !== undefined,
@@ -238,11 +242,11 @@ export function createHarnessServerHttpComponent(root: Context, agents: readonly
     const snapshots = new Map<string, unknown>()
     const services = {} as CommandDependencies
     for (const key of [environmentManagerKey, mcpEnvironmentServiceKey, sessionServiceKey, runServiceKey, contextCompactionServiceKey, modelsServiceKey, modelsSettingsServiceKey, modelsCatalogServiceKey,
-      projectServiceKey, directoryPickerServiceKey, promptServiceKey, agentPromptServiceKey, unitAttachmentsServiceKey, unitTransportServiceKey, localComputerWorkerControlServiceKey, localComputerWorkerServiceKey] as const) {
+      projectServiceKey, directoryPickerServiceKey, promptServiceKey, skillsServiceKey, agentPromptServiceKey, unitAttachmentsServiceKey, unitTransportServiceKey, localComputerWorkerControlServiceKey, localComputerWorkerServiceKey] as const) {
       snapshots.set(key, key === directoryPickerServiceKey && hooks.directoryPicker !== undefined ? hooks.directoryPicker : root.get(serviceName(key)))
       Object.defineProperty(services, key, { get() {
         const service = snapshots.get(key)
-        if (!service && key !== directoryPickerServiceKey && key !== localComputerWorkerServiceKey && key !== mcpEnvironmentServiceKey) throw failure(503, 'service-unavailable')
+        if (!service && key !== directoryPickerServiceKey && key !== localComputerWorkerServiceKey && key !== mcpEnvironmentServiceKey && key !== skillsServiceKey) throw failure(503, 'service-unavailable')
         return service
       } })
     }

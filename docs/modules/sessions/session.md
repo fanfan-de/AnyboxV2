@@ -139,6 +139,10 @@ Effect 先停止新调用，取消并等待图片及文件搜索/预览/准备/�
 
 [Session 生命周期](../../../tests/session.test.mjs) 验证关闭等待与替换后事实保留；[新会话默认模型](../../../tests/session-defaults.test.mjs) 验证创建复制、显式优先、Agent 隔离、CAS、无效引用保留、重启与关闭等待；[原生 Session](../../../tests/native-session.test.mjs) 验证列表标题、首次失败、分支与同时间接受顺序、Unicode 截断、重启、协议固定、父引用复核、原生记录不可变和事务回滚；[HTTP](../../../tests/harness-server-http.test.mjs) 验证未加载历史的标题投影与文件摘要；[原生协议](../../../tests/native-protocol-agents.test.mjs) 验证纯图片标题；[会话树](../../../tests/conversation-tree.test.mjs) 验证并发兄弟、路径隔离、结算与取消竞争；[迁移](../../../tests/conversation-migration.test.mjs) 验证旧标题来源与历史不改写，[多项目](../../../tests/multi-project.test.mjs) 与[Apply Patch 循环](../../../tests/apply-patch-loop.test.mjs) 验证旧数据、重启和不重放副作用。统一执行 `npm run check`。
 
+## 用户级 Skill
+
+[Run 输入](../execution/run.md#用户级-skill)中的可选 Skill 数据与任务原文同事务保存，既有记录无需迁移。开始工具操作时，按已接受 Run 的目录、写入能力和固定的环境声明校验 [Skill 工具](../execution/run-runtime.md#用户级-skill)。提交的原文随工具意图保存，实际返回值沿用原观察记录，外部环境的授权快照不随 Skill 变化。
+
 ## 图片输入与引用
 
 `importImage(sessionId, bytes, signal?)` 和 `getImage(sessionId, assetId, signal?)` 返回 OwnedCall；`renewImages(sessionId, assetIds)` 续期草稿，所有入口先验证 Session。受信 `describeImages` 在准备时取得服务端元数据；Run 接受事务调用图片组件 `retainIn`，核对不可变元数据并写入不透明 Run 保留凭证。已接受失败/取消 Run 同样保留输入。图片字节、读取与 GC 归[图片组件](../images/image-assets.md)。

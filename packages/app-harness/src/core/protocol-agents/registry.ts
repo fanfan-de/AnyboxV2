@@ -1,5 +1,6 @@
 import { originalComputerNames } from '../run/domain.js'
 import { encodeFileContents } from '../project-files/domain.js'
+import { skillContext, withSkillTools } from '../skill/runtime.js'
 import { randomUUID } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
 import type { Component } from '@nya/core'
@@ -75,9 +76,9 @@ function encodeInitial(protocolId: string, input: PrepareRunInput, includeInitia
   const withoutExpiry = ({ expiresAt: _expiry, ...file }: import('../project-files/domain.js').FileRef) => file
   if (!prefix && !isDeepStrictEqual(contents.map(value => withoutExpiry(value.file)), inputFiles(input.input).map(withoutExpiry))) throw modelFailure('unsupported-request')
   const fileText = encodeFileContents(contents)
-  const text = [input.input.text, fileText].filter(Boolean).join('\n\n')
+  const text = [input.input.text, prefix ? '' : skillContext(input.input), fileText].filter(Boolean).join('\n\n')
   const prompts = includeInitialization ? initialMessages(input.initialization) : []
-  const tools = input.initialization.tools
+  const tools = withSkillTools(input.initialization.tools, input.input)
   const withTools = (encoded: readonly NativeObject[]): NativeObject => includeInitialization ? { tools: encoded } : {}
   const declaration = (tool: typeof tools[number]) => ({ name: tool.name,
     ...(tool.description === undefined ? {} : { description: tool.description }), parameters: tool.parameters })
@@ -169,6 +170,10 @@ export function createProtocolAgentsComponent(): Component.Object<void, {
         const protocolId = service.protocolForModel(input.modelId), entry = entries.get(protocolId)
         if (!accepting || !entry?.accepting) throw modelFailure('dependency-unavailable')
         validateInitialization(input.initialization)
+        const declarations = withSkillTools(input.initialization.tools, input.input)
+        // Keep the managed send and its grants. Skill declarations come from the accepted Run.
+        const managedTools = input.managedTools && { ...input.managedTools,
+          functions: withSkillTools(input.managedTools.functions, input.input) }
         const history = input.history
         const newRun = !input.resume
         const restoringParent = newRun && (history !== undefined || input.continuation !== undefined)
@@ -227,7 +232,7 @@ export function createProtocolAgentsComponent(): Component.Object<void, {
             return { result, done, cancel: () => call.cancel('model-resource-cancelled') }
           } }
           try {
-            execution = await deps[modelsServiceKey].openNative({ managedTools: input.managedTools, modelId: input.modelId, lease: driver, signal,
+            execution = await deps[modelsServiceKey].openNative({ managedTools, modelId: input.modelId, lease: driver, signal,
               resources, continuation: input.continuation, captureContinuation: newRun, requirements: {
                 ...(permitted.size ? { imageInput: true } : {}),
                 ...(applicationPrefix?.some(event => event.role === 'tool') ? { tools: true } : {}),
@@ -241,7 +246,7 @@ export function createProtocolAgentsComponent(): Component.Object<void, {
           if (newRun && input.applicationHistory) {
             validateApplicationHistoryScope(deps[modelsSettingsServiceKey], input.applicationHistory.modelSnapshots, execution.snapshot)
           }
-          if (input.initialization.tools.length && !execution.capabilities.tools) throw modelFailure('unsupported-request')
+          if (declarations.length && !execution.capabilities.tools) throw modelFailure('unsupported-request')
           const initial = newRun ? encodeInitial(protocolId, input, !history && !historyPrefix && !input.continuation) : {}, owned = execution
           const prefixTokens = !newRun ? undefined : input.continuation ? input.continuationInputTokens :
             estimateNativePrefix(protocolId, history?.records ?? [],
@@ -283,7 +288,7 @@ export function createProtocolAgentsComponent(): Component.Object<void, {
                     if (prior && !isDeepStrictEqual(prior, ref)) throw modelFailure('invalid-resource')
                     permitted.set(ref.id, ref)
                   }
-                }, input.initialization.tools, replay, toolRequestCorrections, originalComputerNames(input.initialization)), initial) }
+                }, declarations, replay, toolRequestCorrections, originalComputerNames(input.initialization)), initial) }
               catch (error) {
                 if (host.signal.aborted || program.signal.aborted) throw error
                 const failure = error instanceof RunFailure ? error : normalizeModelFailure(error)
