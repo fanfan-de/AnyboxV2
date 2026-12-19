@@ -69,7 +69,7 @@ test('one Bash result is persisted, returned to the model, and followed by a fin
   const f = await fixture()
   try {
     const run = await f.harness.startRun({ sessionId: f.session.id, parentNodeId: null, input: 'Inspect this project', idempotencyKey: 'one' })
-    assert.equal(f.llm.calls[0].input.tools[0].name, 'bash')
+    assert.ok(f.llm.calls[0].input.tools.some(tool => tool.name === 'bash'))
     f.llm.calls[0].result.resolve({ status: 'completed', text: '', toolCalls: [request('tool-1', 'printf hello')] })
     f.llm.calls[0].done.resolve()
     await until(() => f.llm.calls.length === 2)
@@ -469,7 +469,7 @@ test('revoking the worker waits for its Bash done and prevents another model ste
     await installTestProtocolAgents(root)
     await root.installComponent(createRunComponent(inputs, agents))
     const project = await root.get(projectServiceKey).openProject(directory)
-    await root.get(sessionServiceKey).setAgentTools('assistant', { toolIds: ['anybox.bash', 'anybox.apply_patch'], expectedRevision: 0 })
+    await root.get(sessionServiceKey).setAgentTools('assistant', { toolIds: ['anybox.bash', 'codex.apply_patch'], expectedRevision: 0 })
     const session = await root.get(sessionServiceKey).createSession(project.id, 'assistant')
     const runs = root.get(runServiceKey)
     const run = await runs.startRun({ sessionId: session.id, parentNodeId: null, input: 'Use Bash', idempotencyKey: 'one' })

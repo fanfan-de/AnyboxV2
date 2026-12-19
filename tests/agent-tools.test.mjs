@@ -103,11 +103,11 @@ test('legacy Sessions retain their existing tools when an environment registry i
   } finally { await restarted.close() }
 })
 
-test('Agent choices copy exact mixed-source tool definitions into new Sessions and preserve empty selection', async t => {
+test('Agent choices copy exact built-in tool definitions into new Sessions and preserve empty selection', async t => {
   const f = await fixture(t)
   assert.deepEqual(await f.sessions.getAgentTools('assistant'), { agentId: 'assistant', toolIds: defaultToolIds, revision: 0 })
   const original = await f.sessions.createSession(f.project.id, 'assistant')
-  const toolIds = ['claude-code.Read', 'deepseek-harness.edit', 'codex.view_image']
+  const toolIds = ['claude-code.Read', 'claude-code.Edit', 'codex.view_image']
   const saved = await f.sessions.setAgentTools('assistant', { toolIds, expectedRevision: 0 })
   assert.equal(saved.revision, 1)
   const mixed = await f.sessions.createSession(f.project.id, 'assistant')
@@ -124,7 +124,7 @@ test('Agent tool CAS rejects stale edits, invalid tools and incomplete process p
   const f = await fixture(t)
   const results = await Promise.allSettled([
     f.sessions.setAgentTools('assistant', { toolIds: ['claude-code.Read'], expectedRevision: 0 }),
-    f.sessions.setAgentTools('assistant', { toolIds: ['deepseek-harness.read'], expectedRevision: 0 }),
+    f.sessions.setAgentTools('assistant', { toolIds: ['claude-code.Grep'], expectedRevision: 0 }),
   ])
   assert.equal(results.filter(result => result.status === 'fulfilled').length, 1)
   assert.equal(results.find(result => result.status === 'rejected').reason.code, 'agent-tools-conflict')
@@ -138,11 +138,14 @@ test('Agent tool CAS rejects stale edits, invalid tools and incomplete process p
 
 test('stored retired Agent choices are omitted from new Sessions without resetting their CAS revision', async t => {
   const f = await fixture(t)
+  const stored = JSON.stringify(['codex.update_plan', 'claude-code.Read', 'claude-code.TodoWrite', 'deepseek-harness.todo_write',
+    'deepseek-harness.write', 'anybox.apply_patch', 'claude-code.Bash'])
   await f.db.transaction(tx => tx.execute('INSERT INTO harness_agent_tool_settings (agent_id, tool_ids_json, revision) VALUES (?, ?, ?)',
-    ['assistant', JSON.stringify(['codex.update_plan', 'claude-code.Read', 'claude-code.TodoWrite', 'deepseek-harness.todo_write']), 4]))
+    ['assistant', stored, 4]))
   assert.deepEqual(await f.sessions.getAgentTools('assistant'), { agentId: 'assistant', toolIds: ['claude-code.Read'], revision: 4 })
   const session = await f.sessions.createSession(f.project.id, 'assistant')
   assert.deepEqual(session.toolSelection, createToolSelection(['claude-code.Read']))
+  assert.equal(await f.db.read(reader => reader.get('SELECT tool_ids_json FROM harness_agent_tool_settings WHERE agent_id = ?', ['assistant']).tool_ids_json), stored)
   await assert.rejects(f.sessions.setAgentTools('assistant', { toolIds: [], expectedRevision: 0 }), { code: 'agent-tools-conflict' })
   assert.equal((await f.sessions.setAgentTools('assistant', { toolIds: ['claude-code.Read'], expectedRevision: 4 })).revision, 5)
 })
@@ -153,7 +156,7 @@ test('Session creation reads the latest Agent selection inside its creation tran
   projects.requireAvailable = async id => { entered.resolve(); await release.promise; return requireAvailable(id) }
   const creating = f.sessions.createSession(f.project.id, 'assistant')
   await entered.promise
-  const saved = await f.sessions.setAgentTools('assistant', { toolIds: ['deepseek-harness.read'], expectedRevision: 0 })
+  const saved = await f.sessions.setAgentTools('assistant', { toolIds: ['claude-code.Read'], expectedRevision: 0 })
   release.resolve()
   const session = await creating
   projects.requireAvailable = requireAvailable
@@ -189,7 +192,7 @@ test('tool-read images are retained atomically with their observation and can ap
   await registerNativeRun(records, 'run', { sessionId: session.id, input: 'image', parentNodeId: null, idempotencyKey: 'image' }, 'now', [], undefined,
     { schemaVersion: 2, prompts: [], toolContractVersion: 'tool-library-v1', toolSelection: session.toolSelection,
       tools: session.toolSelection.tools.map(tool => tool.definition) })
-  await records.startOperation('run', { id: 'tool', kind: 'tool', intent: {}, tool: { id: 'tool-call', name: 'codex_view_image', arguments: { path: 'image.png' } } }, 'now')
+  await records.startOperation('run', { id: 'tool', kind: 'tool', intent: {}, tool: { id: 'tool-call', name: 'view_image', arguments: { path: 'image.png' } } }, 'now')
   f.worker.setExecution('run', {
     execute(request, binding) {
       assert.equal(binding.projectId, f.project.id)
@@ -201,9 +204,9 @@ test('tool-read images are retained atomically with their observation and can ap
   })
   const scope = f.root.get('harness.computer-operations').openRun({ runId: 'run' })
   const reading = scope.execute('tool'); await reading.result; await reading.done
-  await assert.rejects(records.observeOperation('run', 'tool', { kind: 'value', tool: { name: 'codex_view_image', result: {}, images: [{ ...image, sha256: 'invalid' }] } }, 'now'))
+  await assert.rejects(records.observeOperation('run', 'tool', { kind: 'value', tool: { name: 'view_image', result: {}, images: [{ ...image, sha256: 'invalid' }] } }, 'now'))
   assert.deepEqual(await f.db.read(reader => reader.all('SELECT * FROM harness_image_retentions').map(row => ({ ...row }))), [{ asset_id: image.assetId, owner_key: 'computer-operation:tool' }])
-  await records.observeOperation('run', 'tool', { kind: 'value', tool: { name: 'codex_view_image', result: { path: 'image.png' }, images: [image] } }, 'now')
+  await records.observeOperation('run', 'tool', { kind: 'value', tool: { name: 'view_image', result: { path: 'image.png' }, images: [image] } }, 'now')
   assert.deepEqual(await f.db.read(reader => reader.all('SELECT * FROM harness_image_retentions ORDER BY owner_key').map(row => ({ ...row }))), [
     { asset_id: image.assetId, owner_key: 'computer-operation:tool' }, { asset_id: image.assetId, owner_key: 'run-tool:run:tool' },
   ])

@@ -33,7 +33,7 @@ RunRuntime 独占每个已接管 Run 的 program、在途操作、取消控制�
 
 状态写入失败立即关闭新操作准入并中止内部 signal。取消后仍提交已经发生的真实 observation，包括 Apply Patch 部分变更。若 `done` 提前失败，即使 `result` 永不返回也能识别清理失败；如果已有工具结果，还会尽量保留它。
 
-工具按 program 固定声明分派，来源包括各 Computer、自定义环境和 MCP 连接。计划及待办契约仅用于已有 Session 的冻结声明。先整批验证名称、ID 与来源参数 schema，再按模型给出的顺序串行执行。调用 ID 必须非空、唯一且不超过 256 字符，工具名称必须精确命中当轮声明。旧 Bash/Apply Patch 参数仍必须恰有对应的一个字段。
+工具按 program 固定声明分派，来源包括各 Computer、自定义环境和 MCP 连接。计划及待办契约仅用于已有 Session 的冻结声明。先整批验证名称、ID 与声明中的参数 schema，再按模型给出的顺序串行执行。调用 ID 必须非空、唯一且不超过 256 字符，工具名称必须精确命中当轮声明。旧 Bash/Apply Patch 参数仍必须恰有对应的一个字段。
 
 协议共享管道在调用 Runtime 之前对整批做纯预检：合法 ID 关联的未知工具名或 schema 错误返回结构化 `invalid-tool-request` 反馈供模型修正，合法同伴返回 `batch-rejected`，整批均未执行。每个 Run 累计最多三批拒绝反馈，第四批终止；额度通过已有 protocolCursor 随模型响应保存并在恢复时继承。Runtime 仍在接受工具前重新验证完整批次，不能把执行、存储或清理异常当作可修正预检结果。损坏或无法唯一关联的 ID、损坏原生 JSON 仍终止运行。补丁文本语法错误属于已经执行的工具结果，沿既有往返路径允许模型修正，不计入纯预检拒绝额度。完整边界见[协议 Agent 注册表](protocol-agent-registry.md#准备与执行)。
 

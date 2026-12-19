@@ -361,9 +361,9 @@ test('Computer and another environment supply independent tools to the same Run'
     writeFileSync(join(f.directory, 'environment.txt'), 'Computer bytes')
     const run = await f.harness.startRun({ sessionId: f.session.id, parentNodeId: null, input: 'Use both environments', idempotencyKey: 'mixed' })
     assert.ok(f.llm.calls[0].input.tools.some(tool => tool.name === 'sample_echo'))
-    assert.ok(f.llm.calls[0].input.tools.some(tool => tool.name === 'claude_code_Read'))
+    assert.ok(f.llm.calls[0].input.tools.some(tool => tool.name === 'read_file'))
     f.llm.calls[0].result.resolve({ toolCalls: [
-      { id: 'read', name: 'claude_code_Read', arguments: { file_path: 'environment.txt' } },
+      { id: 'read', name: 'read_file', arguments: { file_path: 'environment.txt' } },
       { id: 'echo', name: 'sample_echo', arguments: { value: 'Other environment' } },
     ] })
     f.llm.calls[0].done.resolve()

@@ -21,11 +21,11 @@ export async function createSmokeProvider() {
       }
       const observations = body.messages.filter(message => message.role === 'tool').length
       const declared = new Set(body.tools?.map(entry => entry.function.name))
-      if (!declared.has('codex_apply_patch') || !declared.has('codex_exec_command')) {
+      if (!declared.has('apply_patch') || !declared.has('exec_command')) {
         response.writeHead(400); response.end('Missing required desktop smoke tools'); return
       }
-      if (observations === 0) answer(response, tool('codex_apply_patch', { patch: '*** Begin Patch\n*** Add File: smoke-result.txt\n+desktop-patch-proof\n*** End Patch' }))
-      else if (observations === 1) answer(response, tool('codex_exec_command', { cmd: 'cat smoke-result.txt && printf desktop-bash-proof' }))
+      if (observations === 0) answer(response, tool('apply_patch', { patch: '*** Begin Patch\n*** Add File: smoke-result.txt\n+desktop-patch-proof\n*** End Patch' }))
+      else if (observations === 1) answer(response, tool('exec_command', { cmd: 'cat smoke-result.txt && printf desktop-bash-proof' }))
       else answer(response, final())
     })().catch(() => { if (!response.headersSent) response.writeHead(500); response.end() })
   })

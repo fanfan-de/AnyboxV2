@@ -75,14 +75,17 @@ function nativeToolResults(protocol, request) {
   return request.messages.filter(message => message.role === 'tool').map(message => ({ id: message.tool_call_id, value: JSON.parse(message.content) }))
 }
 
+const defaultToolNames = ['exec_command', 'write_stdin', 'apply_patch', 'view_image', 'read_file', 'write_file', 'edit_file', 'glob', 'grep']
+const sourcePrefix = /codex_|claude_code_|deepseek_harness_/
+
 function assertRejectedResults(protocol, request, ids) {
   const results = nativeToolResults(protocol, request).slice(-ids.length)
   assert.deepEqual(results.map(item => item.id), ids, 'each rejected native call keeps its original result linkage')
   for (const result of results) {
     assert.equal(result.value.error.code, 'invalid-tool-request')
     assert.equal(result.value.error.executed, false)
-    assert.ok(result.value.error.availableTools.includes('claude_code_Read'))
-    assert.equal(result.value.error.availableTools.includes('codex_update_plan'), false)
+    assert.deepEqual(new Set(result.value.error.availableTools), new Set(defaultToolNames))
+    assert.doesNotMatch(JSON.stringify(result.value.error), sourcePrefix)
   }
   return results
 }
@@ -91,16 +94,15 @@ for (const protocol of Object.keys(factories)) for (const invalid of ['unknown n
   test(`${protocol}: ${invalid} receives native feedback and a corrected declared tool executes without aliases`, { timeout: 15_000 }, async () => {
     const directory = realpathSync(mkdtempSync(join(tmpdir(), 'anybox-tool-correction-')))
     writeFileSync(join(directory, 'inspect.txt'), 'Inspect the project\n')
-    const bad = invalid === 'unknown name' ? call('rejected-call', 'read_file', { file_path: 'inspect.txt' })
-      : call('rejected-call', 'claude_code_Write', { path: 'corrected.txt', content: 'corrected content' })
-    const good = invalid === 'unknown name' ? call('corrected-call', 'claude_code_Read', bad.arguments)
-      : call('corrected-call', 'claude_code_Write', { file_path: 'corrected.txt', content: 'corrected content' })
+    const bad = invalid === 'unknown name' ? call('rejected-call', 'claude_code_Read', { file_path: 'inspect.txt' })
+      : call('rejected-call', 'write_file', { path: 'corrected.txt', content: 'corrected content' })
+    const good = invalid === 'unknown name' ? call('corrected-call', 'read_file', bad.arguments)
+      : call('corrected-call', 'write_file', { file_path: 'corrected.txt', content: 'corrected content' })
     const state = { secrets: new Map(), requests: [], responses: [response(protocol, [bad]), request => {
       const [rejected] = assertRejectedResults(protocol, request, ['rejected-call'])
       assert.equal(rejected.value.error.reason, invalid === 'unknown name' ? 'unknown-tool' : 'invalid-arguments')
       if (invalid === 'invalid arguments') assert.equal(rejected.value.error.schema.properties.file_path.type, 'string')
       assert.equal(existsSync(join(directory, 'corrected.txt')), false)
-      assert.match(JSON.stringify(request), /claude_code_Read/)
       return response(protocol, [good])
     }, request => {
       assert.equal(nativeToolResults(protocol, request).at(-1).id, 'corrected-call')
@@ -115,6 +117,9 @@ for (const protocol of Object.keys(factories)) for (const invalid of ['unknown n
       const events = await f.harness.getRunEvents(finished.id)
       assert.deepEqual(events.filter(event => event.kind === 'tool-started').map(event => event.call.id), ['corrected-call'])
       assert.equal(state.requests.length, 3)
+      const declarations = state.requests[0].tools
+      assert.deepEqual(declarations.map(tool => tool.function?.name ?? tool.name).sort(), [...defaultToolNames].sort())
+      assert.doesNotMatch(JSON.stringify(declarations), sourcePrefix)
       if (invalid === 'invalid arguments') assert.equal(readFileSync(join(directory, 'corrected.txt'), 'utf8'), 'corrected content')
       const records = await f.harness.getRunRecords(finished.id)
       assert.match(JSON.stringify(records), /invalid-tool-request/)
@@ -140,7 +145,7 @@ for (const protocol of Object.keys(factories)) test(`${protocol}: the fourth rej
   const directory = realpathSync(mkdtempSync(join(tmpdir(), 'anybox-tool-correction-bound-')))
   const state = { secrets: new Map(), requests: [], responses: Array.from({ length: 4 }, (_, index) => request => {
     if (index) assertRejectedResults(protocol, request, [`rejected-${index - 1}`])
-    return response(protocol, [call(`rejected-${index}`, 'read_file', { file_path: 'inspect.txt' })])
+    return response(protocol, [call(`rejected-${index}`, 'claude_code_Read', { file_path: 'inspect.txt' })])
   }) }
   const f = await open(directory, protocol, state)
   try {
@@ -240,10 +245,10 @@ for (const protocol of Object.keys(factories)) test(`${protocol}: successful too
   writeFileSync(join(directory, 'inspect.txt'), 'Inspect the project\n')
   const responses = []
   for (let index = 0; index < 4; index++) {
-    responses.push(response(protocol, [call(`rejected-${index}`, 'read_file', { file_path: 'inspect.txt' })]))
+    responses.push(response(protocol, [call(`rejected-${index}`, 'claude_code_Read', { file_path: 'inspect.txt' })]))
     if (index < 3) responses.push(request => {
       assertRejectedResults(protocol, request, [`rejected-${index}`])
-      return response(protocol, [call(`corrected-${index}`, 'claude_code_Read', { file_path: 'inspect.txt' })])
+      return response(protocol, [call(`corrected-${index}`, 'read_file', { file_path: 'inspect.txt' })])
     })
   }
   const state = { secrets: new Map(), requests: [], responses }, f = await open(directory, protocol, state)
@@ -260,8 +265,8 @@ for (const protocol of Object.keys(factories)) test(`${protocol}: successful too
 for (const protocol of Object.keys(factories)) for (const identity of ['duplicate', 'overlong'])
   test(`${protocol}: ${identity} tool identities remain fatal before correction or side effects`, { timeout: 15_000 }, async () => {
     const directory = realpathSync(mkdtempSync(join(tmpdir(), 'anybox-tool-identity-')))
-    const calls = identity === 'duplicate' ? [call('same', 'claude_code_Write', { file_path: 'never.txt', content: 'never' }), call('same', 'claude_code_Read', { file_path: 'never.txt' })]
-      : [call('x'.repeat(257), 'claude_code_Write', { file_path: 'never.txt', content: 'never' })]
+    const calls = identity === 'duplicate' ? [call('same', 'write_file', { file_path: 'never.txt', content: 'never' }), call('same', 'read_file', { file_path: 'never.txt' })]
+      : [call('x'.repeat(257), 'write_file', { file_path: 'never.txt', content: 'never' })]
     const state = { secrets: new Map(), requests: [], responses: [response(protocol, calls), response(protocol, [])] }
     const f = await open(directory, protocol, state)
     try {
@@ -277,7 +282,7 @@ for (const protocol of Object.keys(factories)) for (const identity of ['duplicat
 for (const protocol of Object.keys(factories)) for (const executionFailure of ['unavailable', 'invalid-request'])
   test(`${protocol}: an admitted ${executionFailure} execution failure is terminal and never becomes tool-request correction`, { timeout: 15_000 }, async () => {
   const directory = realpathSync(mkdtempSync(join(tmpdir(), 'anybox-tool-execution-failure-')))
-  const state = { secrets: new Map(), requests: [], responses: [response(protocol, [call('accepted', 'claude_code_Write', { file_path: 'never.txt', content: 'never' })]), response(protocol, [])] }
+  const state = { secrets: new Map(), requests: [], responses: [response(protocol, [call('accepted', 'write_file', { file_path: 'never.txt', content: 'never' })]), response(protocol, [])] }
   const f = await open(directory, protocol, state)
   try {
     let executions = 0
@@ -326,36 +331,36 @@ test('Chat initial requests send the built-in Computer environment as system and
   } finally { await f.close(); rmSync(directory, { recursive: true, force: true }) }
 })
 
-for (const protocol of Object.keys(factories)) for (const imageInput of [true, false]) test(`${protocol}: mixed contracts, stdin and tool images continue from committed observations (images=${imageInput})`, { timeout: 15000 }, async () => {
+for (const protocol of Object.keys(factories)) for (const imageInput of [true, false]) test(`${protocol}: file tools, stdin and tool images continue from committed observations (images=${imageInput})`, { timeout: 15000 }, async () => {
   const directory = realpathSync(mkdtempSync(join(tmpdir(), 'anybox-tool-library-'))), state = { secrets: new Map(), requests: [], responses: [] }
   let f = await open(directory, protocol, state, imageInput)
   try {
     const png = await sharp({ create: { width: 2, height: 2, channels: 3, background: '#336699' } }).png().toBuffer()
     writeFileSync(join(directory, 'image.png'), png)
-    const toolIds = ['codex.exec_command', 'codex.write_stdin', 'claude-code.Write', 'deepseek-harness.read', 'codex.view_image']
+    const toolIds = ['codex.exec_command', 'codex.write_stdin', 'claude-code.Write', 'claude-code.Read', 'codex.view_image']
     await grantComputerTools(f.root, f.harness, ['local:computer'], toolIds)
     await f.harness.setAgentTools('assistant', { toolIds, expectedRevision: 0 })
     const session = await f.harness.createSession(f.project.id, 'assistant')
     state.responses.push(response(protocol, [
-      call('exec', 'codex_exec_command', { cmd: nodeCommand("process.stdout.write('ready'); process.stdin.once('data', bytes => { process.stdout.write(bytes.toString().trim()); process.exit(0) });"), yield_time_ms: 0 }),
-      call('write', 'claude_code_Write', { file_path: 'new.txt', content: 'cross-source text\n' }),
-      call('read', 'deepseek_harness_read', { file_path: 'new.txt' }),
-      call('image', 'codex_view_image', { path: 'image.png' }),
+      call('exec', 'exec_command', { cmd: nodeCommand("process.stdout.write('ready'); process.stdin.once('data', bytes => { process.stdout.write(bytes.toString().trim()); process.exit(0) });"), yield_time_ms: 0 }),
+      call('write', 'write_file', { file_path: 'new.txt', content: 'saved text\n' }),
+      call('read', 'read_file', { file_path: 'new.txt' }),
+      call('image', 'view_image', { path: 'image.png' }),
     ]), request => {
       const wire = JSON.stringify(request)
       const match = wire.replaceAll('\\"', '"').match(/"session_id"\s*:\s*(\d+)/)
       assert.ok(match, wire)
-      assert.match(wire, /cross-source text/)
+      assert.match(wire, /saved text/)
       if (imageInput) assert.match(wire, new RegExp(png.toString('base64')))
       else assert.match(wire, /image-input-unavailable/)
-      return response(protocol, [call('stdin', 'codex_write_stdin', { session_id: Number(match[1]), chars: 'done\n', yield_time_ms: 1000 })])
+      return response(protocol, [call('stdin', 'write_stdin', { session_id: Number(match[1]), chars: 'done\n', yield_time_ms: 1000 })])
     }, response(protocol, []))
     const first = await start(f, session)
     assert.equal(first.status, 'completed', JSON.stringify(first))
-    assert.equal(readFileSync(join(directory, 'new.txt'), 'utf8'), 'cross-source text\n')
+    assert.equal(readFileSync(join(directory, 'new.txt'), 'utf8'), 'saved text\n')
     const events = await f.harness.getRunEvents(first.id)
     assert.deepEqual(events.filter(event => event.kind === 'tool-observed').map(event => event.name),
-      ['codex_exec_command', 'claude_code_Write', 'deepseek_harness_read', 'codex_view_image', 'codex_write_stdin'])
+      ['exec_command', 'write_file', 'read_file', 'view_image', 'write_stdin'])
     const records = await f.harness.getRunRecords(first.id)
     const encoded = JSON.stringify(records)
     assert.doesNotMatch(encoded, new RegExp(png.toString('base64')))
@@ -378,21 +383,21 @@ for (const protocol of Object.keys(factories)) for (const imageInput of [true, f
     state.responses.push(response(protocol, []))
     const child = await start(f, session, first.resultNodeId, 'after-restart')
     assert.equal(child.status, 'completed', JSON.stringify(child))
-    assert.match(JSON.stringify(state.requests.at(-1)), /codex_exec_command/)
+    assert.deepEqual(state.requests.at(-1).tools, state.requests[0].tools)
     if (imageInput) assert.match(JSON.stringify(state.requests.at(-1)), new RegExp(png.toString('base64')))
     assert.deepEqual(await f.harness.getRunRecords(first.id), records)
     const empty = await f.harness.createSession(f.project.id, 'assistant')
     assert.deepEqual(empty.toolSelection.tools, [])
     state.responses.push(response(protocol, []))
     assert.equal((await start(f, empty, null, 'empty')).status, 'completed')
-    assert.doesNotMatch(JSON.stringify(state.requests.at(-1)), /codex_exec_command|claude_code_Write|deepseek_harness_read/)
+    assert.deepEqual(state.requests.at(-1).tools ?? [], [])
   } finally { await f.close(); rmSync(directory, { recursive: true, force: true }) }
 })
 
 for (const protocol of Object.keys(factories)) test(`${protocol}: unselected tool feedback rejects the complete batch before the first file mutation`, async () => {
   const directory = realpathSync(mkdtempSync(join(tmpdir(), 'anybox-tool-admission-')))
   const state = { secrets: new Map(), requests: [], responses: [response(protocol, [
-    call('first', 'claude_code_Write', { file_path: 'forbidden.txt', content: 'must not exist' }),
+    call('first', 'write_file', { file_path: 'forbidden.txt', content: 'must not exist' }),
     call('second', 'deepseek_harness_write', { file_path: 'also-forbidden.txt', content: 'must not exist' }),
   ]), request => {
     const rejected = assertRejectedResults(protocol, request, ['first', 'second'])
@@ -405,7 +410,7 @@ for (const protocol of Object.keys(factories)) test(`${protocol}: unselected too
   const f = await open(directory, protocol, state)
   try {
     const session = await f.harness.createSession(f.project.id, 'assistant')
-    assert.equal(session.toolSelection.tools.length, 9)
+    assert.deepEqual(session.toolSelection.tools.map(tool => tool.definition.name).sort(), [...defaultToolNames].sort())
     const finished = await start(f, session)
     assert.equal(finished.status, 'completed', JSON.stringify(finished))
     assert.equal(state.requests.length, 2)
@@ -445,7 +450,7 @@ test('a Computer defines its native command, exact grants, environment facts and
     assert.deepEqual(seen, [[directory, 'inspect']])
     const system = state.requests[0].messages.filter(message => message.role === 'system').map(message => message.content).join('\n')
     assert.match(system, /explain defaults to PowerShell 7/)
-    assert.doesNotMatch(system, /native version A|codex_exec_command/)
+    assert.doesNotMatch(system, /native version A|exec_command/)
     assert.deepEqual(state.requests[0].tools.map(item => item.function.name), ['explain'])
     assert.deepEqual(nativeToolResults(protocol, state.requests[1]), [{ id: 'run-native', value: { message: 'native version A' } }])
     await f.close()

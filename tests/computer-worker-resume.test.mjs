@@ -262,9 +262,9 @@ test('a worker crash preserves unknown execution facts and refuses replay, new s
   }
 })
 
-test('Codex process identity survives observer replacement; repeated stdin and output receipt do not write or drain twice', { timeout: 90_000 }, async t => {
+test('Process identity survives observer replacement; repeated stdin and output receipt do not write or drain twice', { timeout: 90_000 }, async t => {
   const f = await workerFixture(t)
-  const exec = f.submit('exec', 'codex_exec_command', {
+  const exec = f.submit('exec', 'exec_command', {
     cmd: nodeCommand("const fs=require('node:fs');require('node:readline').createInterface({input:process.stdin}).on('line',line=>{fs.appendFileSync('stdin.log',line+'\\n');process.stdout.write('echo='+line+'\\n')})"),
     yield_time_ms: 0,
   }, 'codex.exec_command')
@@ -280,7 +280,7 @@ test('Codex process identity survives observer replacement; repeated stdin and o
   t.after(() => fresh.closeObserver())
   f.owner.runOwnerEpoch = 2
   await fresh.claimRun(f.owner)
-  const write = f.submit('stdin', 'codex_write_stdin', { session_id: sessionId, chars: 'hello\n', yield_time_ms: 3000 }, 'codex.write_stdin')
+  const write = f.submit('stdin', 'write_stdin', { session_id: sessionId, chars: 'hello\n', yield_time_ms: 3000 }, 'codex.write_stdin')
   const receipt = await fresh.submit(write)
   const observation = await until(async () => {
     const value = await fresh.get({ ...f.owner, operationId: write.operationId })
@@ -294,7 +294,7 @@ test('Codex process identity survives observer replacement; repeated stdin and o
   assert.equal(again.executeCount, 1)
   assert.equal(await f.read('stdin.log'), 'hello\n')
   await assert.rejects(fresh.submit({ ...write, runOwnerEpoch: 1 }), { code: 'worker-owner-rejected' })
-  const poll = f.submit('output-poll', 'codex_write_stdin', { session_id: sessionId, chars: '', yield_time_ms: 0 }, 'codex.write_stdin')
+  const poll = f.submit('output-poll', 'write_stdin', { session_id: sessionId, chars: '', yield_time_ms: 0 }, 'codex.write_stdin')
   await fresh.submit(poll)
   const polled = await until(async () => {
     const value = await fresh.get({ ...f.owner, operationId: poll.operationId })
@@ -472,7 +472,7 @@ test('an account epoch change rejects resume and fails only after the original w
 
 test('SIGKILL while the next model response is pending interrupts the Run but drains its previously yielded process', { timeout: 90_000 }, async t => {
   const f = await fixture(t)
-  const first = f.start({ mode: 'process-model-pending', toolName: 'codex_exec_command', toolArgs: {
+  const first = f.start({ mode: 'process-model-pending', toolName: 'exec_command', toolArgs: {
     cmd: nodeCommand("const fs=require('node:fs');fs.appendFileSync('effect.log','once\\n');fs.writeFileSync('started.flag','started');setInterval(()=>{},1000)"),
     yield_time_ms: 100,
   } })

@@ -65,7 +65,7 @@ test('worker attachment rules are pure: harness URLs, ceilings and records', () 
   assert.equal(ceilingPermits(ceiling, { path: '/work/app', toolId: 'anybox.bash' }), true)
   assert.equal(ceilingPermits(ceiling, { path: '/work/app/sub', toolId: 'anybox.bash' }), true)
   assert.equal(ceilingPermits(ceiling, { path: '/work/application', toolId: 'anybox.bash' }), false)
-  assert.equal(ceilingPermits(ceiling, { path: '/work/app', toolId: 'anybox.apply_patch' }), false)
+  assert.equal(ceilingPermits(ceiling, { path: '/work/app', toolId: 'codex.apply_patch' }), false)
   assert.equal(ceilingPermits(fullScope('computer'), { path: '/anywhere', toolId: 'codex.exec_command' }), true)
   const local = localWorkerAttachment('t0')
   assert.equal(local.attachmentId, 'local:computer'); assert.equal(local.state, 'approved'); assert.deepEqual(local.ceiling, fullScope('computer'))
@@ -139,7 +139,7 @@ test('a worker serves a remote harness server through dial-out under the device 
     return { ...owner, operationId, kind: 'tool', declaration, declarationDigest: computerDeclarationDigest(declaration), binding: binding(path), workerBootId: worker.endpoint.bootId }
   }
   await assert.rejects(request('submit', tool('outside', 'anybox.bash', { command: 'touch escaped' }, other)), { code: 'worker-scope-rejected' })
-  await assert.rejects(request('submit', tool('patch', 'anybox.apply_patch', { patch: '*** Begin Patch\n*** End Patch\n' }, allowed)), { code: 'worker-scope-rejected' })
+  await assert.rejects(request('submit', tool('patch', 'codex.apply_patch', { patch: '*** Begin Patch\n*** End Patch\n' }, allowed)), { code: 'worker-scope-rejected' })
   if (process.platform === 'win32') {
     assert.deepEqual(await request('query', { query: { kind: 'stat', path: allowed.toUpperCase() } }), { kind: 'stat', directory: true, canonical: allowed }, 'case aliases use actual filesystem identity')
     const escape = join(allowed, 'outside-junction')

@@ -1,12 +1,14 @@
 import type { RunEventView, RunView, ToolTrace } from './client-types.js'
 import { isBashTrace, isApplyPatchTrace, isLibraryToolTrace } from './client-types.js'
 import { runTrace, traceElapsed } from './run-trace.js'
+import { isBuiltinLibraryTool } from './tool-trace.js'
 import { imageURL } from './image-client.js'
 
 const record = (value: unknown): Readonly<Record<string, unknown>> | undefined =>
   value && typeof value === 'object' && !Array.isArray(value) ? value as Readonly<Record<string, unknown>> : undefined
 const string = (value: unknown): string | undefined => typeof value === 'string' ? value : undefined
-const isCommand = (name: string): boolean => ['codex_exec_command', 'codex_write_stdin', 'claude_code_Bash', 'deepseek_harness_bash'].includes(name)
+const isCommand = (name: string, call: ToolTrace): boolean => isBuiltinLibraryTool(name, call) &&
+  ['exec_command', 'write_stdin', 'codex_exec_command', 'codex_write_stdin', 'claude_code_Bash', 'deepseek_harness_bash'].includes(name)
 const planNames = new Set(['codex_update_plan', 'claude_code_TodoWrite', 'deepseek_harness_todo_write'])
 export interface CommittedToolPlan {
   readonly name: string
@@ -108,7 +110,7 @@ export function findProtocolToolFact(context: ProtocolToolContext | undefined, e
 }
 
 export function toolTraceStatus(call: ToolTrace): string {
-  if (isLibraryToolTrace(call) && isCommand(call.name)) {
+  if (isLibraryToolTrace(call) && isCommand(call.name, call)) {
     const value = record(call.result)
     if (value?.timed_out === true) return '执行超时'
     if (value?.terminated === true) return '进程已终止'
@@ -176,7 +178,7 @@ export function summarizeToolRequest(request: ToolRequestView, fact?: ToolTrace,
   const args = parseToolArguments(request.arguments)
   let preview = isBashTrace(fact) ? oneLine(fact.command) : isApplyPatchTrace(fact) ? '补丁请求' :
     !args ? '参数生成中' : request.name === 'bash' && typeof args.command === 'string' ? oneLine(args.command) :
-      request.name === 'apply_patch' ? '补丁请求' : /^(codex_|claude_code_|deepseek_harness_)/.test(request.name) ? argumentPreview(args) : '工具请求'
+      request.name === 'apply_patch' ? '补丁请求' : isBuiltinLibraryTool(request.name, fact) ? argumentPreview(args) : '工具请求'
   if (!fact) {
     const awaitingFacts = readiness !== 'failed' && (readiness === 'loading' || runStatus === 'running' || runStatus === 'cancelling')
     const statusLabel = readiness === 'failed' ? '执行记录读取失败' : awaitingFacts ? '执行事实待同步' : '执行结果未记录'
@@ -289,7 +291,7 @@ export function mountToolCallDetails(initial: ToolTrace, sessionId?: string,
     const value = library ? record(call.result) : undefined
     if (options.showArguments !== false) set('arguments', library ? JSON.stringify(call.arguments, null, 2) : undefined)
     set('result', library && call.result !== undefined ? typeof call.result === 'string' && call.result.length ? call.result : JSON.stringify(call.result, null, 2) : undefined)
-    set('command', isBashTrace(call) ? call.command : library && isCommand(call.name) ? string(call.arguments.cmd ?? call.arguments.command) : undefined)
+    set('command', isBashTrace(call) ? call.command : library && isCommand(call.name, call) ? string(call.arguments.cmd ?? call.arguments.command) : undefined)
     set('patch', isApplyPatchTrace(call) ? call.patch : library && call.name === 'codex_apply_patch' ? string(call.arguments.patch) : undefined)
     set('stdout', isBashTrace(call) ? call.stdout : undefined); set('stderr', isBashTrace(call) ? call.stderr : undefined)
     set('output', library ? string(value?.output) : undefined); set('text', library ? string(value?.text) : undefined)
@@ -316,7 +318,7 @@ export function mountToolCallDetails(initial: ToolTrace, sessionId?: string,
     } else {
       const notes = [call.category ? `失败类别：${call.category}` : '', typeof value?.path === 'string' ? `文件：${value.path}` : '',
         library && call.images?.length ? `已读取 ${call.images.length} 张图片` : '']
-      if (isCommand(call.name)) notes.push(typeof value?.session_id === 'number' ? `进程：${value.session_id}` : '',
+      if (isCommand(call.name, call)) notes.push(typeof value?.session_id === 'number' ? `进程：${value.session_id}` : '',
         value?.exit_code === undefined ? '' : `退出码：${value.exit_code === null ? '无' : value.exit_code}`, typeof value?.signal === 'string' ? `信号：${value.signal}` : '',
         typeof value?.wall_time_seconds === 'number' ? `耗时：${value.wall_time_seconds.toFixed(2)} 秒` : '', value?.timed_out === true ? '已超时' : '', value?.terminated === true ? '已终止' : '', value?.closed === true ? '已退出' : '')
       result.textContent = notes.filter(Boolean).join(' · ')

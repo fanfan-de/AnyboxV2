@@ -2,23 +2,25 @@ import type { RunView, RunEventView, ToolTrace, LibraryToolTrace } from './clien
 import { isBashTrace, isApplyPatchTrace, isLibraryToolTrace } from './client-types.js'
 import type { JsonValue } from '@anybox/models'
 import type { ApplyPatchResult } from '@anybox/computer-tools/apply-patch-types'
+import { computerToolIdentities } from './vendor/computer-tool-identities.js'
 
 const resultObject = (value: JsonValue | undefined): Readonly<Record<string, JsonValue>> =>
   value && typeof value === 'object' && !Array.isArray(value) ? value as Readonly<Record<string, JsonValue>> : {}
 
-/** Frozen presentation adapters for the existing source contracts, including historical plans. */
-const builtinPresentations = new Set([
-  'codex_exec_command', 'codex_write_stdin', 'codex_apply_patch', 'codex_view_image', 'codex_update_plan',
-  'claude_code_Bash', 'claude_code_Read', 'claude_code_Write', 'claude_code_Edit', 'claude_code_Glob', 'claude_code_Grep', 'claude_code_TodoWrite',
-  'deepseek_harness_bash', 'deepseek_harness_read', 'deepseek_harness_read_image', 'deepseek_harness_write', 'deepseek_harness_edit', 'deepseek_harness_glob', 'deepseek_harness_grep', 'deepseek_harness_todo_write',
-])
+/** Only events predating environment bindings need name-only recognition. */
+export function isBuiltinLibraryTool(name: string, call?: ToolTrace): boolean {
+  const binding = call?.environmentTool
+  return computerToolIdentities.some(tool => tool.name === name && (!binding ||
+    binding.environmentId === 'computer' && binding.toolId === tool.toolId && binding.version === tool.version))
+}
 
-function libraryState(name: string, result: JsonValue, originalName?: string): ToolTrace['state'] {
+function libraryState(call: ToolTrace, result: JsonValue): ToolTrace['state'] {
   // Arbitrary environment JSON is business data. Its successful observation is authoritative.
+  const originalName = call.workspace?.originalName
   const value = resultObject(result)
   if (originalName === 'bash' && typeof value.exitCode === 'number') return value.exitCode === 0 ? 'completed' : 'failed'
   if (originalName === 'apply_patch' && isPatchResult(result)) return result.status
-  if (!builtinPresentations.has(originalName ?? name)) return 'completed'
+  if (!isBuiltinLibraryTool(originalName ?? call.name, call)) return 'completed'
   if (value.status === 'applied' || value.status === 'partial' || value.status === 'rejected' || value.status === 'cancelled') return value.status
   if (value.status === 'error' || value.error || value.timed_out === true || typeof value.exit_code === 'number' && value.exit_code !== 0 || value.signal) return 'failed'
   return 'completed'
@@ -34,7 +36,7 @@ export function isPatchResult(value: unknown): value is ApplyPatchResult {
 }
 
 function genericTrace(call: ToolTrace, result: JsonValue): LibraryToolTrace {
-  return { id: call.id, name: call.name, state: libraryState(call.name, result, call.workspace?.originalName), result,
+  return { id: call.id, name: call.name, state: libraryState(call, result), result,
     arguments: isBashTrace(call) ? { command: call.command } : isApplyPatchTrace(call) ? { patch: call.patch } : call.arguments,
     ...(call.workspace ? { workspace: call.workspace } : {}),
     ...(call.environmentTool ? { environmentTool: call.environmentTool } : {}),
@@ -66,7 +68,7 @@ export function toolTrace(run: Pick<RunView, 'status'>, events: readonly RunEven
           ...(event.workspace ? { workspace: event.workspace } : {}), ...(event.environmentTool ? { environmentTool: event.environmentTool } : {}) }
         calls.push('command' in event ? { ...started, name: 'bash', command: event.command } : 'patch' in event
           ? { ...started, name: 'apply_patch', patch: event.patch, patchTruncated: event.patchTruncated }
-          : { ...started, name: event.name, arguments: event.arguments })
+          : { ...started, name: event.name, arguments: event.arguments, ...(event.patchTruncated ? { patchTruncated: true } : {}) })
       }
     } else if (event.kind === 'tool-observed') {
       const call = latest(event.requestId, event.name)
@@ -84,7 +86,7 @@ export function toolTrace(run: Pick<RunView, 'status'>, events: readonly RunEven
         call.result = event.result
       } else if (isLibraryToolTrace(call) && 'result' in event) {
         const result = event.result as unknown as JsonValue
-        call.state = libraryState(call.name, result, call.workspace?.originalName); call.result = result; call.images = 'images' in event ? event.images : undefined
+        call.state = libraryState(call, result); call.result = result; call.images = 'images' in event ? event.images : undefined
       } else if ('result' in event) {
         const generic = genericTrace(call, event.result as unknown as JsonValue)
         if ('images' in event) generic.images = event.images
@@ -111,9 +113,10 @@ export function toolTrace(run: Pick<RunView, 'status'>, events: readonly RunEven
         for (const call of calls) {
           if (!isLibraryToolTrace(call) || closed.targetId && closed.targetId !== call.environmentTool?.targetId) continue
           const name = call.workspace?.originalName ?? call.name
-          if (name !== 'codex_exec_command' && name !== 'codex_write_stdin') continue
+          const stdin = name === 'write_stdin' || name === 'codex_write_stdin'
+          if (!isBuiltinLibraryTool(name, call) || !stdin && name !== 'exec_command' && name !== 'codex_exec_command') continue
           const value = resultObject(call.result)
-          const sessionId = name === 'codex_write_stdin' ? call.arguments.session_id : value.session_id
+          const sessionId = stdin ? call.arguments.session_id : value.session_id
           if (sessionId !== closed.sessionId) continue
           call.result = { ...value, output: [typeof value.output === 'string' ? value.output : '', closed.output].filter(Boolean).join(''),
             exit_code: closed.exitCode, signal: closed.signal, truncated: value.truncated === true || closed.truncated,

@@ -2,7 +2,6 @@ import type { StorageReader } from '@anybox/storage-sqlite/port'
 import type { ToolEnvironmentCatalog } from './catalog-port.js'
 import type { AgentGrants, EnvironmentTool, GrantChange } from './contracts.js'
 import { checkedTools, environmentError, environmentToolKey, targetKey } from './contracts.js'
-import { functionKey } from './bindings.js'
 
 import type { EnvironmentSelection, SelectionInput } from './bindings.js'
 export type { EnvironmentSelection } from './bindings.js'
@@ -50,7 +49,7 @@ export function createTargetedToolManagement(catalog?: ToolEnvironmentCatalog) {
       const choices = new Map<string, TargetChoice>()
       if (catalog) for (const [environmentId, environment] of targeted) {
         for (const { targetId, selectionId, name, tools } of catalog.targets(environmentId)) {
-          const offered = new Set(tools.map(tool => environmentToolKey(functionKey(environment, targetId, tool))))
+          const offered = new Set(tools.map(tool => environmentToolKey(catalog.grantKey(environment, targetId, tool))))
           choices.set(targetKey(environmentId, targetId), { environmentId, targetId, selectionId, name, offered })
         }
       }
@@ -65,7 +64,7 @@ export function createTargetedToolManagement(catalog?: ToolEnvironmentCatalog) {
         let keys = offered.get(tool.environmentId)
         if (!keys) {
           keys = new Set(catalog.targets(tool.environmentId, reader).flatMap(target =>
-            target.tools.map(descriptor => environmentToolKey(functionKey(environment, target.targetId, descriptor)))))
+            target.tools.map(descriptor => environmentToolKey(catalog.grantKey(environment, target.targetId, descriptor)))))
           offered.set(tool.environmentId, keys)
         }
         if (!keys.has(environmentToolKey(tool))) throw environmentError('environment-tool-unavailable', 403)

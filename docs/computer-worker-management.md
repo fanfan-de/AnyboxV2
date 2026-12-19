@@ -50,10 +50,10 @@ node packages/distribution/dist/entrypoints/anybox-main.js computer-worker stop 
 {"harnessUrl":"https://harness.example.com","code":"<一次性附着码>","ceiling":{"kind":"computer","projects":["/work/project"],"tools":["anybox.bash"]}}
 ```
 
-`permissions` 输入是 ceiling 本身：
+`permissions` 接收权限上限。`tools` 使用[稳定工具 ID](modules/tools/README.md#工具选择和历史)。下例允许在指定项目内执行命令、发送输入和应用补丁。
 
 ```json
-{"kind":"computer","projects":["/work/project"],"tools":["anybox.bash","anybox.apply_patch"]}
+{"kind":"computer","projects":["/work/project"],"tools":["codex.exec_command","codex.write_stdin","codex.apply_patch"]}
 ```
 
 目录必须是执行设备上的绝对路径。`"all"` 表示不限，`[]` 表示不允许。使用交互输入或受信管道提供附着码，不需要把凭据写入文件；正式单元凭据仍仅存在 worker 的系统 Vault（`ANYBOX_COMPUTER_WORKER_NAMESPACE`，默认 `anybox.computer-worker`）。

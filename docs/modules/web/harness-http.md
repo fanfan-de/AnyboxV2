@@ -29,7 +29,7 @@ Effect 停止新业务，取消并等待受管资源请求和 SSE、释放目录
 | `GET /agents` | 可选 Agent ID 列表 |
 | `GET /agents/:id/session-defaults` | 该设备与 Agent 的新会话默认模型，返回 modelId、fallbackModelId、effectiveModelId 和 revision |
 | `POST /agents/:id/session-defaults` | `{ modelId: string \| null, expectedRevision }`；保存可用模型配置覆盖，null 恢复启动后备值，expectedRevision 为非负安全整数 |
-| `GET /tools` | 统一工具目录，包含稳定 toolId、版本、名称、功能类别、声明、依赖及可选来源元数据；来源不限制组合 |
+| `GET /tools` | [Computer 通用工具目录](../tools/README.md#工具选择和历史)，包含稳定 `toolId`、版本、调用名 `name`、功能类别、声明、依赖与可选状态 |
 | `GET /agents/:id/tools` | 该设备 Agent 的 `{ agentId, toolIds, revision }`；尚无保存记录时使用默认工具选择 |
 | `POST /agents/:id/tools` | `{ toolIds: string[], expectedRevision }`；已知工具和依赖校验，CAS 保存，空数组明确关闭工具；冲突返回 agent-tools-conflict |
 | `GET /projects` | 项目列表 |

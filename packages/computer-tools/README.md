@@ -2,7 +2,7 @@
 
 发行版默认的受信计算机工具能力包，不依赖 Anybox Harness、Models、Session 或 Projects。调用方先固定工作目录，并用自己的不透明 scope 身份关联调用。
 
-`/contracts` 仅包含现有工具 ID、版本、来源定义、schema 和纯预检；`/adapters` 将来源命名与参数转换为执行请求。这两个入口不加载 Nya、文件系统、进程或原生二进制。
+`/contracts` 提供[通用工具目录与历史契约](../../docs/modules/tools/README.md#工具选择和历史)、schema 和纯预检。`/adapters` 将模型调用转换为中立执行请求。这两个入口不加载 Nya、文件系统、进程或原生二进制。
 
 `/environment` 提供默认目录、历史兼容和既有消费入口。通用目标身份、执行作用域与原调用恢复适配位于 [`@anybox/computer-protocol`](../computer-protocol/README.md)。[自定义 worker 工具](../../docs/computer-worker-management.md#装载本机工具模块)可独立定义自己的接口。
 

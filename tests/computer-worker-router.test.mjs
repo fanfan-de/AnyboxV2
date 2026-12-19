@@ -253,8 +253,8 @@ test('remote project bindings survive reassembly while the local environment rem
   await until(() => root.get(unitTransportServiceKey).connection(attached.attachmentId)?.connected, 'unit reconnects to the reassembled transport')
   const api = core.api
   const selection = await api.getAgentTools('assistant')
-  await api.setAgentTools('assistant', { toolIds: ['anybox.bash', 'anybox.apply_patch'], expectedRevision: selection.revision })
-  await grantComputerTools(root, api, [attached.attachmentId], ['anybox.bash', 'anybox.apply_patch'])
+  await api.setAgentTools('assistant', { toolIds: ['anybox.bash', 'codex.apply_patch'], expectedRevision: selection.revision })
+  await grantComputerTools(root, api, [attached.attachmentId], ['anybox.bash', 'codex.apply_patch'])
   assert.deepEqual(await root.get(computerWorkerServiceKey).query({ attachmentId: attached.attachmentId, query: { kind: 'stat', path: projectDirectory } }), { kind: 'stat', directory: true, canonical: projectDirectory })
   const localProject = await api.openProject(projectDirectory)
   assert.equal(localProject.computerAttachmentId, 'local:computer', 'new projects default to this harness server environment')
@@ -648,9 +648,9 @@ test('the default local environment coexists with multiple remote environments a
     const session = await api.createSession(main.id, 'assistant', undefined, {
       workspaceIds: configured.workspaces.map(workspace => workspace.id), projectWorkspaceRevision: configured.revision })
     const handles = {}
-    const readLine = (id, workspace) => ({ id, name: workspace + '__codex_exec_command',
+    const readLine = (id, workspace) => ({ id, name: workspace + '__exec_command',
       arguments: { cmd: 'IFS= read -r value && printf "%s" "$value" > workspace-stdin.txt', yield_time_ms: 0 } })
-    const sendLine = (workspace, value) => ({ id: 'write-' + workspace, name: workspace + '__codex_write_stdin',
+    const sendLine = (workspace, value) => ({ id: 'write-' + workspace, name: workspace + '__write_stdin',
       arguments: { session_id: handles[workspace], chars: value + '\n', yield_time_ms: 3_000 } })
     script = [
       readLine('start-main', 'main'),

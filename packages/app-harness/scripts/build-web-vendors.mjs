@@ -4,6 +4,7 @@ import { mkdir, readFile, readdir, writeFile } from 'node:fs/promises'
 import { fileURLToPath } from 'node:url'
 import { dirname, join, resolve } from 'node:path'
 import { buildProviderLogos } from '../../../scripts/build-provider-logos.mjs'
+import { buildComputerToolIdentities } from '../../../scripts/build-computer-tool-identities.mjs'
 
 const root = fileURLToPath(new URL('..', import.meta.url))
 const output = join(root, 'dist/web/vendor/markdown-parser.js')
@@ -57,6 +58,7 @@ for (const file of bundled.outputFiles) await writeFile(file.path, file.contents
 await writeFile(join(dirname(output), 'markdown-parser.LICENSE.txt'), `Third-party licenses for markdown-parser.js\n\n${licenses.map(license => license.text).join('\n\n========================================\n\n')}\n`)
 
 await buildProviderLogos(dirname(output), 'agent')
+await buildComputerToolIdentities(dirname(output))
 
 await build({
   absWorkingDir: root,

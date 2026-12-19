@@ -15,6 +15,7 @@ import { ceilingPermitsRoot, queryRoot, validateComputerQuery } from './query-do
 import type { ComputerQueryResult } from './query-domain.js'
 import type { UnitScope } from '../unit/domain.js'
 import type { Component } from '@nya/core'
+import { computerToolExecutor } from './tool-support.js'
 import type { JsonValue } from '@anybox/models'
 import type { OwnedCall } from '../contracts.js'
 import { computerDeclarationDigest } from './operations-domain.js'
@@ -92,13 +93,15 @@ export function createComputerWorkerExecutorComponent(identity: { readonly worke
   [processToolsServiceKey]: ProcessToolsPort; [fileToolsServiceKey]: FileToolsPort; [imageAssetsServiceKey]: ImageAssetsPort
   [workerAttachmentsServiceKey]: WorkerAttachmentsPort
 }> {
-  const { bundled, native, toolManifest } = createWorkerToolset(tools,
+  const { bundled, native, toolManifest, historicalTools } = createWorkerToolset(tools,
     tools === undefined ? { runtimeDirectory: resolveRuntimeDirectory() } : undefined)
-  const catalog = new Map(toolManifest.tools.map(tool => [tool.toolId, tool]))
+  // An ID can have several frozen definitions. Custom workers never inherit bundled history.
+  const catalog = [...toolManifest.tools, ...historicalTools]
   const checkTool = (declaration: ComputerDeclaration) => {
-    const { request } = declaration, tool = catalog.get(declaration.tool?.toolId)
-    if (!tool || declaration.tool.version !== tool.version || !isDeepStrictEqual(declaration.tool.definition, tool.definition) ||
-      request?.name !== tool.definition.name) throw workerError('worker-scope-rejected')
+    const { request } = declaration
+    const tool = catalog.find(candidate => candidate.toolId === declaration.tool?.toolId && candidate.version === declaration.tool.version &&
+      candidate.definition.name === request?.name && isDeepStrictEqual(candidate.definition, declaration.tool.definition))
+    if (!tool) throw workerError('worker-scope-rejected')
     if (typeof request.id !== 'string' || !request.id.trim() || request.id.length > 256 || request.id.includes('\0')) throw workerError('worker-invalid')
     try {
       if (native.has(request.name)) validateToolArguments(tool.definition, request.arguments)
@@ -224,7 +227,7 @@ export function createComputerWorkerExecutorComponent(identity: { readonly worke
           const current = await scope(submission)
           const request = submission.declaration!.request
           // Long processes are conservatively fenced before the operation can create one.
-          if (bundled && ['codex_exec_command', 'codex_write_stdin', 'claude_code_Bash', 'deepseek_harness_bash'].includes(request.name)) {
+          if (bundled && computerToolExecutor(request.name) === 'processes') {
             await db.transaction(tx => tx.execute('UPDATE computer_worker_runs SET has_processes = 1 WHERE run_id = ?', [submission.runId]))
           }
           const cancelled = await db.read(reader => reader.get('SELECT cancel_requested FROM computer_worker_operations WHERE operation_id = ?', [submission.operationId])?.cancel_requested || reader.get('SELECT cancelled FROM computer_worker_runs WHERE run_id = ?', [submission.runId])?.cancelled)
@@ -237,7 +240,7 @@ export function createComputerWorkerExecutorComponent(identity: { readonly worke
           const observation = json(await joined(call))
           const value = observation as unknown as { result?: { session_id?: unknown }; images?: readonly WorkerImage['ref'][] }
           let processRef: ProcessRef | undefined
-          if (bundled && request.name === 'codex_exec_command' && Number.isSafeInteger(value.result?.session_id)) {
+          if (bundled && submission.declaration!.tool.toolId === 'codex.exec_command' && Number.isSafeInteger(value.result?.session_id)) {
             processRef = { processId: `${identity.bootId}:${submission.runId}:${String(value.result!.session_id)}`, runId: submission.runId,
               sessionId: Number(value.result!.session_id), computerInstanceId: submission.binding!.computerInstanceId, instanceGeneration: submission.binding!.instanceGeneration }
           }

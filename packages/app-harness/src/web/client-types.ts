@@ -37,6 +37,7 @@ export interface ApplyPatchTrace extends ToolTraceBase {
 export interface LibraryToolTrace extends ToolTraceBase {
   readonly name: string
   readonly arguments: Readonly<Record<string, JsonValue>>
+  readonly patchTruncated?: boolean
   result?: JsonValue
   images?: readonly ImageRef[]
 }

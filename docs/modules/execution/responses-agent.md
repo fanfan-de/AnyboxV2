@@ -49,6 +49,6 @@ Responses 原生恢复接受 Loop 1.0.0/1.1.0/1.2.0/1.3.0/1.4.0、记录格式 1
 
 ## 工具库初始化与图片
 
-当前绑定使用 Loop 1.4.0。活跃 Run 恢复游标由本协议 Loop 解释；恢复首轮回放最后耐久响应，工具结果从原 operation 领取，不重新调用原模型请求；toolRequestCorrections 保留本 Run 已用预检反馈额度，旧游标缺省为零。NativeInitialization v2 / tool-library-v1 从 Session 不可变工具快照生成声明，来源前缀不限制模型协议；旧 v1 / known-tools-v1 与旧 Loop 初始化原样兼容。调用批次仅允许实际声明的工具，并在启动任何工具前完成来源参数校验。
+当前绑定使用 Loop 1.4.0。活跃 Run 恢复游标由本协议 Loop 解释；恢复首轮回放最后耐久响应，工具结果从原 operation 领取，不重新调用原模型请求；toolRequestCorrections 保留本 Run 已用预检反馈额度，旧游标缺省为零。模型调用名与参数严格遵循[会话固定的工具声明](../sessions/session.md#agent-工具与会话固定)，整批通过[预检](protocol-agent-registry.md#准备与执行)后才可执行。
 
 图片工具的不可变字节引用先与实际观察同事务保留，program 私有 resolver 在提交后接纳；下一次增量 exchange 为对应用户图片块传入匹配 resourceRefs。驱动、原生记录 v2 和既有图片 codec 不因本次工具反馈改动升级，历史没有 base64。文本模型收到结构化不支持结果。正常模型结束也由 Runtime 关闭 Run 进程 scope、保存最终退出的通用清理观察后再结算；本 Loop 不管理进程句柄或决定清理顺序。验证见 [native-tool-library.test.mjs](../../../tests/native-tool-library.test.mjs)。

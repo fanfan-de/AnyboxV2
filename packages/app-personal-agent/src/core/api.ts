@@ -70,7 +70,7 @@ export type ToolCallView = { readonly environmentTool?: EnvironmentTool } & (
   | { readonly id: string; readonly name: 'apply_patch'; readonly patch: string; readonly patchTruncated: boolean }
   | { readonly id: string; readonly name: string; readonly arguments: Readonly<Record<string, import('@anybox/models').JsonValue>> }
 )
-export type LibraryToolName = `codex_${string}` | `claude_code_${string}` | `deepseek_harness_${string}`
+export type { LibraryToolName } from './tool/catalog.js'
 export interface ProcessExitView {
   readonly sessionId: number
   readonly exitCode: number | null

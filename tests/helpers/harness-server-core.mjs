@@ -29,12 +29,12 @@ export async function createTestHarnessServerCore(root, options, { legacyTools =
     try { await root.fiber.dispose() } catch (cleanup) { throw new AggregateError([error, cleanup], 'Test application startup and cleanup failed') }
     throw error
   }
-  // Existing loop fixtures exercise the original contracts explicitly. Production
-  // and library integration fixtures use the recommended mixed-source defaults.
+  // Loop fixtures select Bash and Apply Patch explicitly. Production
+  // and library integration fixtures use the default nine tools.
   if (legacyTools) for (const agent of options.agents) {
     const selection = await installation.api.getAgentTools(agent.id)
     if (selection.revision === 0) {
-      const ids = ['anybox.bash', 'anybox.apply_patch']
+      const ids = ['anybox.bash', 'codex.apply_patch']
       const authority = root.get('harness.execution-environments')
       const grants = await authority.get(agent.id)
       const tools = grants.grants.map(item => item.tool)

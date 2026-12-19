@@ -2,7 +2,7 @@ import { originalToolDescriptor, selectTargetTools, pruneDependencies } from '@a
 import { nativeSearchTool } from '@anybox/models'
 import { checkedAgentToolPreferences, planToolAccess } from '../tool-environments/access.js'
 import type { FunctionBindings } from '@anybox/execution-environments/bindings'
-import { functionKey, assertRunGrants, checkedTargetToolPreferences, checkedEnvironmentIds, parseRunAccess } from '@anybox/execution-environments/bindings'
+import { assertRunGrants, checkedTargetToolPreferences, checkedEnvironmentIds, parseRunAccess } from '@anybox/execution-environments/bindings'
 import type { EnvironmentSelection } from '@anybox/execution-environments/bindings'
 import type { ExecutionEnvironmentManager } from '@anybox/execution-environments'
 import { environmentError } from '@anybox/execution-environments/contracts'
@@ -892,7 +892,7 @@ export async function openSqliteSessionRecords(
             const target = targets.find(entry => entry.selectionId === workspace.computerAttachmentId)!
             const allowed = new Set(declared.filter(tool => {
               if (tool.workspaceBindingId !== workspace.id || tool.targetId !== target.targetId) return false
-              const key = functionKey(computerToolEnvironmentDescriptor, target.targetId, originalToolDescriptor(tool))
+              const key = environments!.grantKey(computerToolEnvironmentDescriptor, target.targetId, originalToolDescriptor(tool))
               return grants.some(({ tool }) => tool.environmentId === key.environmentId && tool.targetId === key.targetId &&
                 tool.toolId === key.toolId && tool.version === key.version)
             }).map(tool => tool.toolId))

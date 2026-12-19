@@ -1,16 +1,19 @@
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { test } from 'node:test'
+import { historicalComputerTools } from '@anybox/computer-tools/contracts'
 import { listTools } from '../packages/app-harness/dist/core/tool/catalog.js'
 import { computerToolExecutor, createComputerToolManifest, parseComputerToolManifest } from '../packages/app-harness/dist/core/computer/tool-support.js'
 import { createWorkerExecution } from '../packages/app-harness/dist/core/computer/worker-execution.js'
 
-test('the Computer manifest describes implemented current contracts without altering the model catalog', () => {
+test('the v1 Computer manifest retains the original 19 contract digests without altering the current catalog', () => {
   const before = structuredClone(listTools()), manifest = createComputerToolManifest()
+  assert.equal(manifest.schemaVersion, 1)
+  assert.equal(manifest.revision, '17808a06caf75c79e0a0865fee786bdd6546302bc2bdd438640ef111b3226cf3')
   assert.equal(manifest.tools.length, 19)
-  assert.deepEqual(new Set(manifest.tools.map(tool => tool.toolId)), new Set(before.map(tool => tool.toolId)))
+  assert.deepEqual(new Set(manifest.tools.map(tool => tool.toolId)), new Set(historicalComputerTools.map(tool => tool.toolId)))
   for (const tool of manifest.tools) {
-    const definition = before.find(candidate => candidate.toolId === tool.toolId)
+    const definition = historicalComputerTools.find(candidate => candidate.toolId === tool.toolId)
     assert.equal(tool.version, definition.version)
     assert.equal(tool.definitionHash, createHash('sha256').update(JSON.stringify(definition.definition)).digest('hex'))
     assert.equal(tool.executor, computerToolExecutor(definition.definition.name))
@@ -92,12 +95,12 @@ test('the shared binding preserves worker dispatch, workspace ownership and Owne
   const requests = [
     { name: 'bash', arguments: { command: 'echo legacy' } },
     { name: 'apply_patch', arguments: { patch: 'legacy patch' } },
-    { name: 'codex_exec_command', arguments: { cmd: 'echo process' } },
-    { name: 'codex_write_stdin', arguments: { session_id: 1, chars: 'next' } },
+    { name: 'exec_command', arguments: { cmd: 'echo process' } },
+    { name: 'write_stdin', arguments: { session_id: 1, chars: 'next' } },
     { name: 'claude_code_Bash', arguments: { command: 'echo foreground', timeout: 100 } },
     { name: 'deepseek_harness_bash', arguments: { description: 'run fixture', command: 'echo deepseek', timeoutMs: 200, workdir: '/other' } },
-    { name: 'codex_apply_patch', arguments: { patch: 'new patch' } },
-    { name: 'claude_code_Read', arguments: { file_path: 'source.ts' } },
+    { name: 'codex_apply_patch', arguments: { patch: 'old patch' } },
+    { name: 'read_file', arguments: { file_path: 'source.ts' } },
   ]
   assert.equal(execution.hasProcesses(), false)
   for (const request of requests) {
@@ -144,6 +147,7 @@ test('a Computer can declare a bounded, data-only directory unknown to the serve
     value => { value.tools[0].execute = 'run' },
     value => { value.tools[1].shell = 'opaque' },
     value => { value.revision = 'a'.repeat(64) },
+    value => { value.bundledHistory = true },
     value => { value.authorization = 'private' },
   ]) {
     const candidate = structuredClone(manifest)
@@ -166,6 +170,8 @@ test('the bundled worker selects only its own platform and shell while the share
   const { workerPlatform, createWorkerToolset } = await import('@anybox/computer-runtime')
   const manifest = defaultComputerToolManifest()
   assert.equal(workerPlatform, process.platform)
+  assert.equal(manifest.schemaVersion, 2)
+  assert.equal(manifest.bundledHistory, true)
   assert.deepEqual(personal(), manifest)
   assert.deepEqual(parseComputerToolManifest(manifest), manifest)
   const prefix = { darwin: 'macos.', linux: 'linux.', win32: 'windows.' }[process.platform]
@@ -174,13 +180,76 @@ test('the bundled worker selects only its own platform and shell while the share
   const command = manifest.tools.find(item => item.toolId === 'codex.exec_command')
   if (command) assert.equal(command.shell, process.platform === 'win32' ? 'pwsh' : 'bash')
   assert.equal(ids.includes('codex.write_stdin'), !!command)
-  for (const id of ['anybox.bash', 'claude-code.Bash', 'deepseek-harness.bash']) {
-    assert.equal(ids.includes(id), command?.shell === 'bash')
-  }
+  assert.equal(ids.includes('anybox.bash'), command?.shell === 'bash')
+  assert.equal(manifest.tools.find(tool => tool.toolId === 'claude-code.Read').definition.name, 'read_file')
+  for (const tool of manifest.tools) assert.doesNotMatch(tool.definition.name, /^(codex_|claude_code_|deepseek_harness_)/)
   assert.ok(ids.filter(id => !shared.includes(id)).every(id => id.startsWith(prefix)))
   assert.ok(ids.includes('codex.apply_patch'))
   assert.ok(manifest.tools.every(tool => !('execute' in tool)))
   const empty = createWorkerToolset([])
   assert.equal(empty.bundled, false)
+  assert.notEqual(empty.toolManifest.bundledHistory, true)
   assert.deepEqual(empty.toolManifest.tools, [])
+})
+
+for (const app of ['harness', 'personal-agent']) {
+  test(`${app} keeps pre-manifest remote Computer names separate from the cold local directory`, async () => {
+    const { computerToolRegistration } = await import(`../packages/app-${app}/dist/core/tool-environments/computer.js`)
+    const unit = { unitKind: 'computer', state: 'approved', epoch: 1, scope: { kind: 'computer', tools: ['claude-code.Read'] } }
+    const remote = { ...unit, origin: 'remote', attachmentId: 'remote', unitId: 'old' }
+    const local = { ...unit, origin: 'local', attachmentId: 'local:computer', unitId: 'local' }
+    const targets = computerToolRegistration.targets({
+      [`${app}.unit-attachments`]: { listIn: () => [remote, local] },
+      [`${app}.unit-transport`]: { connection: id => id === remote.attachmentId
+        ? { attachmentId: id, unitId: remote.unitId, capabilities: { tools: 'all' } } : undefined },
+      [app === 'harness' ? 'computer.local-worker' : 'personal-agent.computer.local-worker']: { observedInfo: () => undefined },
+    })
+    assert.deepEqual(targets.map(target => target.tools.map(tool => [tool.definition.name, tool.version])), [
+      [['claude_code_Read', '1.0.0']], [['read_file', '2.0.0']],
+    ])
+  })
+}
+
+test('an upgraded Computer keeps exact grants and pinned calls without publishing retired tools', async () => {
+  const { createToolRegistry } = await import('@anybox/execution-environments/catalog')
+  const { functionKey } = await import('@anybox/execution-environments/bindings')
+  const { computerToolRegistration, computerToolTarget, computerToolEnvironmentDescriptor } =
+    await import('../packages/app-harness/dist/core/tool-environments/computer.js')
+  const { defaultComputerToolManifest, createNativeComputerToolManifest } =
+    await import('../packages/app-harness/dist/core/computer/tool-support.js')
+  const unit = { unitKind: 'computer', origin: 'local', state: 'approved', attachmentId: 'local:computer', unitId: 'local', epoch: 1,
+    scope: { kind: 'computer', tools: 'all' } }
+  const targetId = computerToolTarget(unit)
+  const placements = new Map([['computer', unit.attachmentId]]), targets = new Map([['computer', targetId]])
+  let manifest = defaultComputerToolManifest()
+  const { catalog, bindings } = createToolRegistry('test', registry => registry.register(computerToolRegistration)).describe({
+    'harness.unit-attachments': { listIn: () => [unit] }, 'harness.unit-transport': { connection: () => undefined },
+    'computer.local-worker': { observedInfo: () => ({ platform: process.platform, architecture: process.arch, toolManifest: manifest }) },
+  })
+  const read = 'claude-code.Read', retired = 'deepseek-harness.read'
+  const selected = () => catalog.snapshot(['computer'], { computer: [read, retired] }, undefined, undefined, placements)
+  const previous = id => historicalComputerTools.find(tool => tool.toolId === id)
+  const permission = id => functionKey(computerToolEnvironmentDescriptor, targetId, previous(id))
+  const snapshot = selected()
+  assert.deepEqual(snapshot.environments[0].tools.map(tool => tool.definition.name), ['read_file'])
+  assert.deepEqual(bindings.routes(snapshot.environments, ['read_file'], targets)[0].tool, permission(read))
+  assert.equal(bindings.available().some(tool => tool.toolId === retired), false)
+  const old = structuredClone(snapshot)
+  old.environments[0].tools = [read, retired].map(toolId => {
+    const { version, definition } = previous(toolId)
+    return { toolId, version, definition, targetId }
+  })
+  assert.deepEqual(catalog.validate(old), old)
+  const routes = bindings.routes(old.environments, ['claude_code_Read', 'deepseek_harness_read'], targets)
+  assert.deepEqual(routes.map(route => route.tool), [permission(read), permission(retired)])
+  unit.scope.tools = [read]
+  assert.throws(() => catalog.validate(old), /unavailable/)
+  unit.scope.tools = 'all'
+  const { toolId, version, definition } = snapshot.environments[0].tools[0]
+  manifest = createNativeComputerToolManifest([{ toolId, version, definition: { ...definition, description: 'Custom reader' } }])
+  assert.throws(() => catalog.validate(old), /unavailable/)
+  assert.throws(() => catalog.validate(snapshot), /unavailable/)
+  assert.notDeepEqual(bindings.routes(selected().environments, ['read_file'], targets)[0].tool, permission(read))
+  manifest = createComputerToolManifest([read])
+  assert.equal(selected().environments[0].tools[0].definition.name, 'claude_code_Read')
 })

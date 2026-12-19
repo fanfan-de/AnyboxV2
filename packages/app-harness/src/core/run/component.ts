@@ -12,7 +12,7 @@ import type { AgentDefinition } from '../agent/domain.js'
 import { agentPromptServiceKey } from '../agent/prompt-binding-component.js'
 import type { AgentPromptPort } from '../agent/prompt-binding-component.js'
 import { modelFailure, normalizeModelFailure } from './model.js'
-import { getToolByName, validateToolSelection } from '../tool/catalog.js'
+import { validateToolSelection, legacyToolSelection } from '../tool/catalog.js'
 import { computerToolTarget, createComputerRunPreparation } from '../tool-environments/computer.js'
 import { projectServiceKey } from '../project/component.js'
 import type { ProjectPort } from '../project/component.js'
@@ -256,7 +256,10 @@ export function createRunComponent(inputs: RuntimeInputs, agents: readonly Agent
             if (!modelId) throw modelFailure('model-unavailable')
             const protocolId = protocols.protocolForModel(modelId)
             const fixedInitialization = await records.loadNativeInitialization(session.id)
-            if (fixedInitialization && fixedInitialization.schemaVersion !== 3 && fixedInitialization.tools.some(tool => JSON.stringify(getToolByName(tool.name)?.definition) !== JSON.stringify(tool))) throw treeError('history-incompatible')
+            if (fixedInitialization && fixedInitialization.schemaVersion !== 3) {
+              const pinned = fixedInitialization.schemaVersion === 1 ? legacyToolSelection : validateToolSelection(fixedInitialization.toolSelection)
+              if (fixedInitialization.tools.some(tool => !pinned.tools.some(entry => isDeepStrictEqual(entry.definition, tool)))) throw treeError('history-incompatible')
+            }
             try {
               if (session.toolEnvironments) {
                 if (!environments) throw treeError('history-incompatible')

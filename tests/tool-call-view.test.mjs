@@ -1,10 +1,66 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
+import { computerGrantDescriptor, getToolByName } from '@anybox/computer-tools/contracts'
+import { functionVersion } from '@anybox/execution-environments/bindings'
 import { summarizeToolRequest, latestRunPlan } from '../packages/app-harness/dist/web/tool-call-view.js'
+import { toolTrace } from '../packages/app-harness/dist/web/tool-trace.js'
+import { summarizeToolRequest as personalSummary } from '../packages/app-personal-agent/dist/web/tool-call-view.js'
+import { toolTrace as personalTrace } from '../packages/app-personal-agent/dist/web/tool-trace.js'
 
 const request = (name = 'bash', arguments_ = '{"command":"requested-command"}') => ({ id: 'request', name, arguments: arguments_ })
 const bash = (state, extra = {}) => ({ id: 'call', name: 'bash', state, command: 'real-command', ...extra })
 const patch = (state, extra = {}) => ({ id: 'call', name: 'apply_patch', state, patch: 'not a source of file-count facts', patchTruncated: false, ...extra })
+
+for (const [app, trace, summarize] of [['Harness', toolTrace, summarizeToolRequest], ['Personal Agent', personalTrace, personalSummary]]) {
+  test(`${app} joins process exits only to matching built-in exec_command and write_stdin grants`, () => {
+    const calls = [
+      ['exec', 'exec_command', { cmd: 'npm test' }, 'computer'],
+      ['poll', 'write_stdin', { session_id: 9 }, 'computer'],
+      ['other', 'exec_command', { cmd: 'opaque' }, 'notes'],
+      ['custom', 'exec_command', { cmd: 'opaque' }, 'computer', { toolId: 'custom.exec' }],
+      ['changed', 'exec_command', { cmd: 'opaque' }, 'computer', { version: 'changed' }],
+    ]
+    const events = calls.flatMap(([requestId, name, args, environmentId, override]) => {
+      const tool = computerGrantDescriptor(getToolByName(name))
+      const environmentTool = { environmentId, targetId: 'local', toolId: tool.toolId, version: functionVersion(tool), ...override }
+      return [
+        { kind: 'tool-started', requestId, name, arguments: args, environmentTool },
+        { kind: 'tool-observed', requestId, name, result: { session_id: 9, exit_code: null, output: 'begin', ...(override ? { error: 'business data' } : {}) } },
+      ]
+    })
+    const active = trace({ status: 'running' }, events)
+    const summary = call => summarize(request(call.name, JSON.stringify(call.arguments)), call)
+    assert.equal(summary(active[0]).preview, 'npm test')
+    assert.equal(summary(active[0]).statusLabel, '进程运行中')
+    const exited = trace({ status: 'completed' }, [...events,
+      { kind: 'operation-observed', processes: [{ sessionId: 9, exitCode: 2, signal: null, output: 'end', timedOut: false, terminated: false }] }])
+    for (const command of exited.slice(0, 2)) {
+      assert.equal(command.result.output, 'beginend')
+      assert.equal(summary(command).statusLabel, '非零退出')
+    }
+    for (const other of exited.slice(2)) {
+      assert.equal(other.result.output, 'begin')
+      assert.equal(summary(other).statusLabel, '已完成')
+      assert.equal(summary(other).preview, '工具请求')
+    }
+  })
+
+  test(`${app} previews file and search inputs, and recognizes observed errors for current names`, () => {
+    for (const [name, field] of [['read_file', 'file_path'], ['write_file', 'file_path'], ['edit_file', 'file_path'],
+      ['view_image', 'path'], ['glob', 'pattern'], ['grep', 'pattern']]) {
+      const args = { [field]: 'config', content: 'private file content' }
+      const [call] = trace({ status: 'completed' }, [
+        { kind: 'tool-started', requestId: 'f', name, arguments: args },
+        { kind: 'tool-observed', requestId: 'f', name, result: { status: 'error', message: 'unavailable' } },
+      ])
+      const summary = summarize(request(name, JSON.stringify(args)), call)
+      assert.equal(summary.title, name)
+      assert.equal(summary.preview, 'config')
+      assert.equal(summary.shortReason, 'unavailable')
+      assert.equal(summary.attention, true)
+    }
+  })
+}
 
 test('library tool summaries distinguish provenance while using observed facts and useful input previews', () => {
   const requested = request('claude_code_Read', '{"file_path":"/project/file.txt"}')

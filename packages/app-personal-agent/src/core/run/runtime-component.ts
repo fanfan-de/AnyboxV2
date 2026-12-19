@@ -2,7 +2,7 @@ import { authorizeFunction, createRunScopeAuthority, createRunTargetScopeAuthori
 import type { ToolScopeTarget } from '@anybox/execution-environments/catalog'
 import { environmentManagerKey } from '../tool-environments/access.js'
 import { environmentToolKey, targetKey, type ExecutionEnvironmentManager } from '@anybox/execution-environments'
-import { assertRunGrants, functionKey, validateDeclaredNames, type FunctionBindings, type RunEnvironmentAccess } from '@anybox/execution-environments/bindings'
+import { assertRunGrants, validateDeclaredNames, type FunctionBindings, type RunEnvironmentAccess } from '@anybox/execution-environments/bindings'
 import type { Component } from '@nya/core'
 import type { JsonValue } from '@anybox/models'
 import type { OwnedCall, RuntimeInputs } from '../contracts.js'
@@ -114,7 +114,7 @@ export function createRunRuntimeComponent(inputs: RuntimeInputs, binding?: ToolE
           const exact = routes.every(({ name, grant }) => selection.tools.some(tool => {
             const { targetId, ...descriptor } = tool
             return targetId === target.targetId && tool.definition.name === name &&
-              environmentToolKey(functionKey(selection, targetId, descriptor)) === environmentToolKey(grant.tool)
+              environmentToolKey(bindings!.grantKey(selection, targetId, descriptor)) === environmentToolKey(grant.tool)
           }))
           if (!exact) throw new RunFailure('tool-unavailable')
         } else verifyRoutes(initialization, units, routes)

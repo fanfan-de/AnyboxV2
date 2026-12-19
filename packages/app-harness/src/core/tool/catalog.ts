@@ -1,6 +1,5 @@
-import { isDeepStrictEqual } from 'node:util'
 import type { ToolDefinition } from '@anybox/tool-api'
-import { computerToolContracts as catalog, getToolById } from '@anybox/computer-tools/contracts'
+import { computerToolContracts as catalog, recommendedComputerToolIds, historicalContracts, getToolById, matchesComputerContract } from '@anybox/computer-tools/contracts'
 import type { ToolCatalogEntry } from '@anybox/computer-tools/contracts'
 export { listTools, getToolById, getToolByName, validateLibraryArguments } from '@anybox/computer-tools/contracts'
 export type { LibraryToolName, ToolCatalogEntry } from '@anybox/computer-tools/contracts'
@@ -12,11 +11,11 @@ function freeze<T>(value: T): T {
   if (value && typeof value === 'object') { for (const child of Object.values(value)) freeze(child); Object.freeze(value) }
   return value
 }
-export const defaultToolIds: readonly string[] = freeze(['codex.exec_command', 'codex.write_stdin', 'codex.apply_patch', 'codex.view_image', 'claude-code.Read', 'claude-code.Write', 'claude-code.Edit', 'claude-code.Glob', 'claude-code.Grep'])
+export const defaultToolIds = recommendedComputerToolIds
 function snapshot(entries: readonly ToolCatalogEntry[]): ToolSelectionSnapshot {
   return freeze({ schemaVersion: 1, tools: entries.map(({ toolId, version, definition }) => ({ toolId, version, definition })) })
 }
-export const legacyToolSelection: ToolSelectionSnapshot = snapshot(catalog.filter(tool => ['anybox.bash', 'anybox.apply_patch'].includes(tool.toolId)))
+export const legacyToolSelection: ToolSelectionSnapshot = snapshot(historicalContracts.filter(tool => ['anybox.bash', 'anybox.apply_patch'].includes(tool.toolId)))
 
 /** Resolve the chosen catalog subset without silently changing the selected IDs. */
 export function createToolSelection(toolIds: readonly string[] = defaultToolIds): ToolSelectionSnapshot {
@@ -38,9 +37,9 @@ export function validateToolSelection(value: unknown): ToolSelectionSnapshot {
   const entries = candidate.tools.map(item => {
     if (!item || typeof item !== 'object' || Object.keys(item).some(key => !['toolId', 'version', 'definition'].includes(key))) throw new TypeError('invalid tool selection')
     const tool = getToolById(item.toolId)
-    if (!tool || item.version !== tool.version || !isDeepStrictEqual(item.definition, tool.definition) || ids.has(item.toolId) || names.has(item.definition.name)) throw new TypeError('invalid tool selection')
+    if (!tool || !matchesComputerContract(item) || ids.has(item.toolId) || names.has(item.definition.name)) throw new TypeError('invalid tool selection')
     ids.add(item.toolId); names.add(item.definition.name)
-    return tool
+    return { ...tool, version: item.version, definition: item.definition }
   })
   if (entries.some(tool => tool.dependencies.some(id => !ids.has(id)))) throw new TypeError('invalid tool selection dependencies')
   return snapshot(entries)

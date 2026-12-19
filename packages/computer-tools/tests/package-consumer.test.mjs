@@ -40,7 +40,7 @@ try {
   const patched = await joinCall(root.get('tools.apply-patch').execute({ workspacePath: process.cwd(),
     patch: '*** Begin Patch\\n*** Add File: independent.txt\\n+Independent tools\\n*** End Patch' }))
   assert.equal(patched.status, 'applied')
-  const request = { name: 'claude_code_Read', arguments: { file_path: 'independent.txt' } }
+  const request = { name: 'read_file', arguments: { file_path: 'independent.txt' } }
   const environment = createComputerToolEnvironment({
     async getAcceptedOperation(scopeId, operationId) {
       assert.equal(scopeId, 'consumer')

@@ -98,13 +98,15 @@ export function createComputerWorkerExecutorComponent(identity: { readonly worke
   [processToolsServiceKey]: ProcessToolsPort; [fileToolsServiceKey]: FileToolsPort; [imageAssetsServiceKey]: ImageAssetsPort
   [workerAttachmentsServiceKey]: WorkerAttachmentsPort
 }> {
-  const { bundled, native, toolManifest } = createWorkerToolset(tools,
+  const { bundled, native, toolManifest, historicalTools } = createWorkerToolset(tools,
     tools === undefined ? { runtimeDirectory: resolveRuntimeDirectory() } : undefined)
-  const catalog = new Map(toolManifest.tools.map(tool => [tool.toolId, tool]))
+  // An ID can have several frozen definitions. Custom workers never inherit bundled history.
+  const catalog = [...toolManifest.tools, ...historicalTools]
   const checkTool = (declaration: ComputerDeclaration) => {
-    const { request } = declaration, tool = catalog.get(declaration.tool?.toolId)
-    if (!tool || declaration.tool.version !== tool.version || !isDeepStrictEqual(declaration.tool.definition, tool.definition) ||
-      request?.name !== tool.definition.name) throw workerError('worker-scope-rejected')
+    const { request } = declaration
+    const tool = catalog.find(candidate => candidate.toolId === declaration.tool?.toolId && candidate.version === declaration.tool.version &&
+      candidate.definition.name === request?.name && isDeepStrictEqual(candidate.definition, declaration.tool.definition))
+    if (!tool) throw workerError('worker-scope-rejected')
     if (typeof request.id !== 'string' || !request.id.trim() || request.id.length > 256 || request.id.includes('\0')) throw workerError('worker-invalid')
     try {
       if (native.has(request.name)) validateToolArguments(tool.definition, request.arguments)
@@ -173,9 +175,10 @@ export function createComputerWorkerExecutorComponent(identity: { readonly worke
         let call: OwnedCall<unknown> | undefined
         let resultValue: unknown, actualExitFailed = false
         const processReference = (observation: unknown): ProcessRef | undefined => {
-          const request = submission.declaration?.request
-          if (!bundled || !request || !submission.binding || request.name !== 'codex_exec_command' &&
-            (submission.declaration?.schemaVersion !== 2 || computerToolExecutor(request.name) !== 'processes' || request.name === 'codex_write_stdin')) return
+          const declaration = submission.declaration
+          if (!bundled || !declaration?.tool || !declaration.request || !submission.binding) return
+          if (declaration.tool.toolId !== 'codex.exec_command' && (declaration.schemaVersion !== 2 ||
+            computerToolExecutor(declaration.request.name) !== 'processes' || declaration.tool.toolId === 'codex.write_stdin')) return
           const sessionId = (observation as { result?: { session_id?: number } } | undefined)?.result?.session_id
           if (typeof sessionId !== 'number' || !Number.isSafeInteger(sessionId) || sessionId < 1) return
           return { processId: `${identity.bootId}:${submission.runId}:${sessionId}`, runId: submission.runId, sessionId,
@@ -244,7 +247,7 @@ export function createComputerWorkerExecutorComponent(identity: { readonly worke
           const current = await scope(submission)
           const request = submission.declaration!.request
           // Long processes are conservatively fenced before the operation can create one.
-          if (bundled && ['codex_exec_command', 'codex_write_stdin', 'claude_code_Bash', 'deepseek_harness_bash'].includes(request.name)) {
+          if (bundled && computerToolExecutor(request.name) === 'processes') {
             await db.transaction(tx => tx.execute('UPDATE computer_worker_runs SET has_processes = 1 WHERE run_id = ?', [submission.runId]))
           }
           const cancelled = await db.read(reader => reader.get('SELECT cancel_requested FROM computer_worker_operations WHERE operation_id = ?', [submission.operationId])?.cancel_requested || reader.get('SELECT cancelled FROM computer_worker_runs WHERE run_id = ?', [submission.runId])?.cancelled)

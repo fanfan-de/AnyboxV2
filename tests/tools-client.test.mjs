@@ -5,8 +5,8 @@ import { mapResourceIds } from '../packages/app-harness/dist/web/harness-client.
 import { allowedProxyPath } from '../packages/app-harness/dist/client/gateway.js'
 
 const settle = () => new Promise(resolve => setImmediate(resolve))
-const catalog = [{ toolId: 'codex.view_image', name: 'view_image', selectable: true, dependencies: [], definition: { name: 'codex_view_image' }, source: { harnessId: 'codex' } },
-  { toolId: 'claude-code.Read', name: 'Read', selectable: true, dependencies: [], definition: { name: 'claude_code_Read' }, source: { harnessId: 'claude-code' } }]
+const catalog = [{ toolId: 'codex.view_image', name: 'view_image', selectable: true, dependencies: [], definition: { name: 'view_image' } },
+  { toolId: 'claude-code.Read', name: 'read_file', selectable: true, dependencies: [], definition: { name: 'read_file' } }]
 function fixture() {
   const requests = []
   const client = createToolsSettingsClient((path, body, signal) => path === '/tools' ? Promise.resolve(catalog) :

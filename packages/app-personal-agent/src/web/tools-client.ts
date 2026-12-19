@@ -108,8 +108,7 @@ export function setupToolsSettings(source: Api, messageFor: (error: unknown) => 
     <details data-computer-defaults><summary>Computer 默认工具偏好</summary>
     <p>仅用于未单独设置偏好的电脑。实际可用工具取决于这台电脑提供的工具和 Agent 授权。</p>
     <div class="tools-filters"><label>搜索工具<input type="search" data-tools-search placeholder="名称或功能"></label>
-    <label>分类<select data-tools-category><option value="">全部分类</option><option value="command">命令</option><option value="files">文件</option><option value="search">搜索</option><option value="image">图片</option></select></label>
-    <label>来源<select data-tools-source><option value="">全部来源</option></select></label></div>
+    <label>分类<select data-tools-category><option value="">全部分类</option><option value="command">命令</option><option value="files">文件</option><option value="search">搜索</option><option value="image">图片</option></select></label></div>
     <p data-tools-summary role="status"></p><div class="tools-list" aria-label="可选默认工具"></div>
     <div class="settings-actions"><button type="button" data-tools-save disabled>保存工具</button><button type="button" class="secondary-button" data-tools-reload disabled>重新加载</button></div>
     <p data-tools-notice role="status" aria-live="polite" hidden></p></details>`
@@ -118,26 +117,22 @@ export function setupToolsSettings(source: Api, messageFor: (error: unknown) => 
   const access = mountEnvironmentAccess(required('[data-environment-access]'), {
     api: environmentRequests.api, messageFor, storageKey, continuousSessionId,
   })
-  const search = required<HTMLInputElement>('[data-tools-search]'), filter = required<HTMLSelectElement>('[data-tools-source]'), category = required<HTMLSelectElement>('[data-tools-category]')
+  const search = required<HTMLInputElement>('[data-tools-search]'), category = required<HTMLSelectElement>('[data-tools-category]')
   const list = required<HTMLElement>('.tools-list'), summary = required<HTMLElement>('[data-tools-summary]'), notice = required<HTMLElement>('[data-tools-notice]')
   const save = required<HTMLButtonElement>('[data-tools-save]'), reload = required<HTMLButtonElement>('[data-tools-reload]')
-  const sourceName = (id: string) => ({ codex: 'Codex', 'claude-code': 'Claude Code', 'deepseek-harness': 'DeepSeek Harness' }[id] ?? id)
   function render(): void {
-    const state = client.snapshot(), previousSource = filter.value
+    const state = client.snapshot()
     if (state.saved) access.setComputerDefaults(state.agentId, state.saved.toolIds)
     if (state.failed || state.notice && (state.dirty || state.saving)) required<HTMLDetailsElement>('[data-computer-defaults]').open = true
-    const option = (value: string, text: string) => { const element = document.createElement('option'); element.value = value; element.textContent = text; return element }
-    filter.replaceChildren(option('', '全部来源'), ...[...new Set(state.catalog.map(tool => tool.source?.harnessId).filter((id): id is string => Boolean(id)))].map(id => option(id, sourceName(id))))
-    filter.value = previousSource
     const query = search.value.trim().toLowerCase(), selected = new Set(state.toolIds)
-    const tools = state.catalog.filter(tool => tool.selectable && (!filter.value || tool.source?.harnessId === filter.value) && (!category.value || tool.category === category.value) &&
+    const tools = state.catalog.filter(tool => tool.selectable && (!category.value || tool.category === category.value) &&
       (!query || `${tool.name} ${tool.toolId} ${tool.definition.description ?? ''}`.toLowerCase().includes(query)))
     list.replaceChildren(...tools.map(tool => {
       const row = document.createElement('label'); row.className = 'tool-option'
       const checkbox = document.createElement('input'); checkbox.type = 'checkbox'; checkbox.checked = selected.has(tool.toolId)
       checkbox.dataset.toolId = tool.toolId; checkbox.disabled = !state.saved || state.loading || state.saving
       const detail = document.createElement('span'), title = document.createElement('strong'), description = document.createElement('small')
-      title.textContent = `${tool.name}${tool.source ? ` · ${sourceName(tool.source.harnessId)}` : ''}`
+      title.textContent = tool.name
       description.textContent = tool.definition.description ?? tool.toolId
       detail.append(title, description)
       if (tool.dependencies.length) { const hint = document.createElement('small'); hint.textContent = `需要：${tool.dependencies.map(id => state.catalog.find(value => value.toolId === id)?.name ?? id).join('、')}`; detail.append(hint) }
@@ -154,7 +149,7 @@ export function setupToolsSettings(source: Api, messageFor: (error: unknown) => 
     notice.textContent = state.notice; notice.hidden = !state.notice; notice.dataset.error = String(state.failed)
   }
   list.addEventListener('change', event => { const target = event.target as HTMLInputElement; if (target.dataset.toolId) client.toggle(target.dataset.toolId, target.checked) }, { signal: lifetime.signal })
-  search.addEventListener('input', render, { signal: lifetime.signal }); filter.addEventListener('change', render, { signal: lifetime.signal }); category.addEventListener('change', render, { signal: lifetime.signal })
+  search.addEventListener('input', render, { signal: lifetime.signal }); category.addEventListener('change', render, { signal: lifetime.signal })
   save.addEventListener('click', () => { void client.save() }, { signal: lifetime.signal }); reload.addEventListener('click', () => { void client.reload() }, { signal: lifetime.signal })
   const unsubscribe = client.subscribe(render); render()
   return {

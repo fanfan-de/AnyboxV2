@@ -6,6 +6,8 @@ export type { NativeComputerTool } from '@anybox/tool-api/computer'
 /** A Computer owns these descriptors. Only JSON declarations cross the wire. */
 export interface NativeComputerToolManifest {
   readonly schemaVersion: 2
+  /** The bundled worker also accepts its exact historical contracts for pinned Sessions. */
+  readonly bundledHistory?: true
   readonly revision: string
   readonly tools: readonly (NativeComputerTool & { readonly definitionHash: string })[]
 }
@@ -24,7 +26,7 @@ function freeze<T>(value: T): T {
   return value
 }
 
-function build(tools: readonly NativeComputerTool[], wire: boolean): NativeComputerToolManifest {
+function build(tools: readonly NativeComputerTool[], wire: boolean, bundledHistory?: true): NativeComputerToolManifest {
   if (!Array.isArray(tools) || tools.length > nativeComputerToolLimits.maxTools ||
     Buffer.byteLength(JSON.stringify(tools)) > nativeComputerToolLimits.maxBytes) throw new TypeError('invalid Computer tool set')
   const ids = new Set(validateToolDescriptors(tools).map(tool => tool.toolId))
@@ -42,23 +44,24 @@ function build(tools: readonly NativeComputerTool[], wire: boolean): NativeCompu
     return { toolId, version, definition: structuredClone(definition), definitionHash,
       ...(dependencies?.length ? { dependencies: [...dependencies].sort() } : {}), ...(shell ? { shell } : {}) }
   }).sort((a, b) => a.toolId < b.toolId ? -1 : a.toolId > b.toolId ? 1 : 0)
-  const content = { schemaVersion: 2 as const, tools: entries }
+  const content = { schemaVersion: 2 as const, ...(bundledHistory ? { bundledHistory } : {}), tools: entries }
   const result = { ...content, revision: hash(content) }
   if (Buffer.byteLength(JSON.stringify(result)) > nativeComputerToolLimits.maxBytes) throw new TypeError('Computer tool directory too large')
   return freeze(result)
 }
 
-export function createNativeComputerToolManifest(tools: readonly NativeComputerTool[]): NativeComputerToolManifest {
-  return build(tools, false)
+export function createNativeComputerToolManifest(tools: readonly NativeComputerTool[], options?: { readonly bundledHistory?: true }): NativeComputerToolManifest {
+  return build(tools, false, options?.bundledHistory)
 }
 
 /** A malformed declaration invalidates the entire directory, including otherwise valid siblings. */
 export function parseNativeComputerToolManifest(value: unknown): NativeComputerToolManifest | undefined {
   try {
-    if (!plain(value) || value.schemaVersion !== 2 || !Array.isArray(value.tools) || Object.keys(value).length !== 3 ||
+    if (!plain(value) || value.schemaVersion !== 2 || !Array.isArray(value.tools) ||
+        Object.keys(value).length !== (value.bundledHistory === true ? 4 : 3) ||
         typeof value.revision !== 'string' || value.revision.length !== 64 ||
         Buffer.byteLength(JSON.stringify(value)) > nativeComputerToolLimits.maxBytes) return undefined
-    const result = build(value.tools, true)
+    const result = build(value.tools, true, value.bundledHistory === true ? true : undefined)
     return result.revision === value.revision ? result : undefined
   } catch { return undefined }
 }

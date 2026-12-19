@@ -14,6 +14,7 @@ import { createWorkerAttachmentsComponent } from '../packages/app-harness/dist/c
 import { connectLocalComputerWorker, createLocalComputerWorkerComponent } from '../packages/app-harness/dist/core/computer/worker-client.js'
 import { computerDeclarationDigest } from '../packages/app-harness/dist/core/computer/operations-domain.js'
 import { getToolById } from '../packages/app-harness/dist/core/tool/catalog.js'
+import { historicalComputerTools } from '@anybox/computer-tools/contracts'
 import { createComputerToolManifest, defaultComputerToolManifest, parseComputerToolManifest } from '../packages/app-harness/dist/core/computer/tool-support.js'
 import { projectComputerEnvironments } from '../packages/app-harness/dist/core/computer/environments.js'
 
@@ -171,6 +172,36 @@ test('legacy worker observations remain read-only and late info replies cannot r
   assert.equal(port.observedInfo(), undefined)
 })
 
+test('a bundled worker advertises read_file and honors only exact historical Read declarations', { timeout: 60000 }, async t => {
+  const f = await fixture(t), toolId = 'claude-code.Read'
+  const advertised = f.info.toolManifest.tools.filter(tool => tool.toolId === toolId)
+  assert.deepEqual(advertised.map(tool => tool.definition.name), ['read_file'])
+  await writeFile(join(f.directory, 'message.txt'), 'read both versions')
+  const current = f.tool('read-current', toolId, { file_path: 'message.txt' })
+  await f.port.submit(current)
+  const first = await finish(f.port, current)
+  assert.equal(first.state, 'succeeded')
+  assert.equal(first.observation.name, 'read_file')
+  assert.equal(first.observation.result.text, '1: read both versions')
+  await f.close('close-current')
+  await f.nextRun('historical')
+  const { version, definition } = historicalComputerTools.find(entry => entry.toolId === toolId)
+  const previous = f.tool('read-previous', toolId, { file_path: 'message.txt' })
+  previous.declaration.tool = { toolId, version, definition }
+  previous.declaration.request.name = 'claude_code_Read'
+  previous.declarationDigest = computerDeclarationDigest(previous.declaration)
+  const mismatched = structuredClone(previous)
+  mismatched.declaration.tool.version = advertised[0].version
+  mismatched.declarationDigest = computerDeclarationDigest(mismatched.declaration)
+  await assert.rejects(f.port.submit(mismatched), { code: 'worker-scope-rejected' })
+  await f.port.submit(previous)
+  const retained = await finish(f.port, previous)
+  assert.equal(retained.state, 'succeeded')
+  assert.equal(retained.observation.name, 'claude_code_Read')
+  assert.deepEqual(retained.observation.result, first.observation.result)
+  await f.close('close-historical')
+})
+
 test('worker freezes file bindings and remembers maximum workspace and instance generations after scope exit', { timeout: 60000 }, async t => {
   const f = await fixture(t)
   const initial = f.tool('write', 'claude-code.Write', { file_path: 'value.txt', content: 'one' })
@@ -275,7 +306,7 @@ test('failed actual exit cannot hang on a missing tool result or certify a scope
   assert.equal((await finish(port, close)).state, 'outcome-unknown')
   const patchOwner = { runId: 'patch-run', runOwnerEpoch: 1, attachmentId: 'local:computer' }
   await port.claimRun(patchOwner)
-  const patchEntry = getToolById('anybox.apply_patch')
+  const patchEntry = getToolById('codex.apply_patch')
   const patchDeclaration = { ...declaration, runId: patchOwner.runId, operationId: 'partial-patch',
     tool: { toolId: patchEntry.toolId, version: patchEntry.version, definition: patchEntry.definition },
     request: { id: 'patch-call', name: 'apply_patch', arguments: { patch: 'mocked partial patch' } } }

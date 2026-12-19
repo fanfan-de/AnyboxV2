@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
+import { historicalComputerTools } from '@anybox/computer-tools/contracts'
 
 const owner = { runId: 'run', runOwnerEpoch: 1, attachmentId: 'local:computer' }
 const tool = { toolId: 'mac.finder_selection', version: '1',
@@ -63,9 +64,13 @@ for (const app of ['app-harness', 'app-personal-agent']) {
     registration.execute = () => assert.fail('handler replaced after registration')
     const report = (await current.port.info()).toolManifest
     assert.equal(report.schemaVersion, 2)
+    assert.equal(report.bundledHistory, undefined)
     assert.equal(report.tools.length, 1)
     assert.deepEqual(report.tools[0].definition, tool.definition)
     assert.equal(report.tools[0].execute, undefined)
+    const { toolId, version, definition } = historicalComputerTools.find(entry => entry.toolId === 'claude-code.Read')
+    await assert.rejects(current.port.submit(current.submission('old-read', { toolId, version, definition },
+      { file_path: 'fixture.txt' })), { code: 'worker-scope-rejected' })
     for (const [field, invalid] of Object.entries({
       version: { ...tool, version: '2' }, toolId: { ...tool, toolId: 'anybox.bash' },
       definition: { ...tool, definition: { ...tool.definition, description: 'changed' } },

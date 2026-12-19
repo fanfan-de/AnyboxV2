@@ -82,7 +82,7 @@ async function fixture(t) {
     const binding = { bindingId: `${runId}-binding`, reservationId: `${runId}-reservation`, workspaceId: 'shared-workspace', projectId: 'project', scopeId: runId,
       computerId: 'computer', computerInstanceId: `worker:${boot}`, instanceGeneration: generation, workspaceEpoch: generation, revision: 0, path: directory, preparedAt: 'now' }
     const declaration = { schemaVersion: 1, operationId, runId, sessionId: 'session', projectId: 'project', tool: { toolId: entry.toolId, version: entry.version, definition: entry.definition },
-      request: { id: operationId, name: 'codex_exec_command', arguments: { cmd: 'held process' } }, workspaceId: binding.workspaceId, workspaceRevision: 0, computerId: 'computer',
+      request: { id: operationId, name: 'exec_command', arguments: { cmd: 'held process' } }, workspaceId: binding.workspaceId, workspaceRevision: 0, computerId: 'computer',
       spec: { providerId: 'local', platform: process.platform, architecture: process.arch } }
     return { ...owner(runId), operationId, kind: 'tool', declaration, binding, declarationDigest: computerDeclarationDigest(declaration), workerBootId: boot }
   }

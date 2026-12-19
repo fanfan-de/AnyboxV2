@@ -13,7 +13,7 @@ Personal Agent 和 Anybox Harness 分别在自己的执行端装配共享包 `@a
 ## 独立包
 
 - [`@anybox/tool-api`](../packages/tool-api/README.md)：JSON、工具描述、`ToolCall`、图片引用、纯 `ToolEnvironmentDescriptor` 和带执行入口的 `ToolEnvironment`，不依赖 Harness、Models、Nya、SQL 或 HTTP。
-- [`@anybox/computer-tools`](../packages/computer-tools/README.md)：四个真实 Nya 资源组件、来源契约适配、原生进程后端和搜索资源。可以安装在其他消费者自己的 Nya 根上。
+- [`@anybox/computer-tools`](../packages/computer-tools/README.md)：四个真实 Nya 资源组件、内置工具适配、原生进程后端和搜索资源。可以安装在其他消费者自己的 Nya 根上。
 
 发行版内置 Computer 工具描述通过纯 `/contracts` 入口提供，参数与结果适配通过 `/adapters` 提供。模型、Session 与描述查询不导入执行组件。工具包接收受信的工作目录和不透明 scope，不查询 Project、Session 或 Run。
 
@@ -71,7 +71,7 @@ await installHarnessServerCore(root, {
 
 `run-state` v12 新增不可变 `tool_environments_json`；没有该字段的旧 Session 保留旧 Computer 路径。新初始化使用 `NativeInitialization` v3 / `tool-environments-v1`，v1/v2 和已退役计划工具的旧冻结快照继续兼容。升级前停止应用并备份业务库；回退代码需要恢复升级前备份。
 
-退役工具只能通过目录项显式声明的 `historyTools` 验证已有快照，不能进入新选择；不会因为环境叫作 `computer` 就获得兼容权限。旧初始化到 Computer 描述的转换、旧清理操作身份和原始回执表示集中在历史读取适配中，不加入通用注册表的新写入路径。
+旧契约由目录项或具体目标的 `historyTools` 验证已有快照，不能进入新选择。Computer 目标还需核对[本机报告和历史支持范围](modules/computers/environments.md#工具支持清单)。旧初始化到 Computer 描述的转换、旧清理操作身份和原始回执表示集中在历史读取适配中，不加入通用注册表的新写入路径。
 
 ## 执行、取消与恢复
 

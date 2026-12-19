@@ -1,10 +1,12 @@
+import { bundledHistoricalTools } from '@anybox/computer-runtime'
+import { historicalComputerTools, computerGrantDescriptor } from '@anybox/computer-tools/contracts'
 import { currentComputerManifest } from '../computer/environments.js'
 import { defaultComputerToolManifest } from '../computer/tool-support.js'
 import type { ComputerToolManifest } from '../computer/tool-support.js'
 import { localComputerWorkerServiceKey, type ComputerWorkerPort } from '../computer/worker-port.js'
 import { unitTransportServiceKey, type UnitTransportPort } from '../unit/transport-component.js'
 import { unitAttachmentsServiceKey, type UnitAttachmentsPort } from '../unit/port.js'
-import { functionKey } from '@anybox/execution-environments/bindings'
+import { functionVersion } from '@anybox/execution-environments/bindings'
 import type { EnvironmentTool } from '@anybox/execution-environments/contracts'
 import type { TargetedToolEnvironmentTarget } from '@anybox/execution-environments/catalog'
 import type { ToolDescriptor } from '@anybox/tool-api'
@@ -55,34 +57,40 @@ function manifestFor(unit: UnitAttachment, deps: Dependencies) {
 function workerTools(manifest: ComputerToolManifest | null | undefined) {
   if (manifest === null) return []
   if (manifest?.schemaVersion === 2) return manifest.tools
-  // Only the old protocol needs the bundled descriptor table to expand a digest-only report.
-  return computerToolEnvironmentDescriptor.tools.filter(tool => !manifest || manifest.tools.some(raw => raw.toolId === tool.toolId))
-    .map(tool => ({ ...tool, dependencies: getToolById(tool.toolId)?.dependencies }))
+  // Pre-manifest workers and v1 digest-only reports use the original names.
+  if (!manifest) return historicalComputerTools
+  return historicalComputerTools.filter(tool => manifest.tools.some(raw => raw.toolId === tool.toolId))
 }
 
 function computerTargets(deps: Dependencies, units: readonly UnitAttachment[]): readonly TargetedToolEnvironmentTarget[] {
   return units.flatMap(unit => {
     if (unit.state !== 'approved' || unit.unitKind !== 'computer' || !unit.unitId || unit.scope?.kind !== 'computer') return []
     const ceiling = unit.scope.tools
-    const offered = workerTools(manifestFor(unit, deps)).filter(tool => ceiling === 'all' || ceiling.includes(tool.toolId))
-    const tools = offered.map(({ toolId, version, definition }): ToolDescriptor => ({ toolId, version, definition }))
+    const manifest = manifestFor(unit, deps)
+    const allowed = (tool: ToolDescriptor) => ceiling === 'all' || ceiling.includes(tool.toolId)
+    const descriptor = ({ toolId, version, definition }: ToolDescriptor): ToolDescriptor => ({ toolId, version, definition })
+    const offered = workerTools(manifest).filter(allowed)
+    const history = manifest?.schemaVersion === 2 ? bundledHistoricalTools(manifest).filter(allowed) : []
+    const tools = offered.map(descriptor)
     return [{ targetId: computerToolTarget({ attachmentId: unit.attachmentId, unitId: unit.unitId, epoch: unit.epoch }),
-      selectionId: unit.attachmentId, tools, dependencies: new Map(offered.map(tool => [tool.toolId, tool.dependencies ?? []])) }]
+      selectionId: unit.attachmentId, tools, historyTools: history.map(descriptor), dependencies: new Map(offered.map(tool => [tool.toolId, tool.dependencies ?? []])) }]
   })
 }
 
 /** Only bundled contracts can inherit a pre-existing trusted installation's grant. */
 export function matchesBundledTool(tool: EnvironmentTool): boolean {
   const original = getToolById(tool.toolId)
-  return !!original?.selectable && functionKey(computerToolEnvironmentDescriptor, tool.targetId, original).version === tool.version
+  return !!original?.selectable && functionVersion(computerGrantDescriptor(original)) === tool.version
 }
 
 export function createComputerRunPreparation(deps?: Dependencies): PrepareRunToolEnvironment {
   function report(unit: UnitAttachment) {
     const manifest = deps && manifestFor(unit, deps)
+    const history = manifest?.schemaVersion === 2 ? bundledHistoricalTools(manifest) : []
     return {
       versions: manifest === null ? new Map<string, string>() : manifest &&
-        new Map(manifest.tools.map(tool => [tool.toolId, tool.version + '@' + tool.definitionHash])),
+        new Map([...workerTools(manifest), ...history].map(tool =>
+          [tool.toolId, functionVersion(computerGrantDescriptor(tool))])),
       native: manifest?.schemaVersion === 2 ? manifest.tools : undefined,
     }
   }
@@ -100,15 +108,19 @@ export function createComputerRunPreparation(deps?: Dependencies): PrepareRunToo
     const remotePlatform = capabilities && typeof capabilities === 'object' && 'platform' in capabilities && typeof capabilities.platform === 'string'
       ? capabilities.platform : 'unknown'
     const selection = session.toolEnvironments?.environments.find(entry => entry.environmentId === computerToolEnvironmentId)
-    const native = reported?.native?.filter(tool => selection?.tools.some(entry => entry.toolId === tool.toolId))
     return {
       units,
       supports: tool => tool.environmentId !== computerToolEnvironmentId ||
         (allowed === 'all' || allowed.includes(tool.toolId)) && (!reported?.versions || reported.versions.get(tool.toolId) === tool.version),
       prompts(names) {
-        const commands = native?.filter(tool => tool.shell && names.has(tool.definition.name))
-        if (!modelSupportsTools || !(commands ? commands.length : names.has('codex_exec_command'))) return []
-        return [toolEnvironmentPrompt(local ? process.platform : remotePlatform, project.path, commands?.map(tool => ({ name: tool.definition.name, shell: tool.shell })))]
+        if (!modelSupportsTools) return []
+        const commands = reported?.native?.flatMap(tool => {
+          const name = selection?.tools.find(entry => entry.toolId === tool.toolId)?.definition.name
+          return name && tool.shell && names.has(name) ? [{ name, shell: tool.shell }] : []
+        })
+        const command = names.has('codex_exec_command') ? 'codex_exec_command' : 'exec_command'
+        if (commands ? !commands.length : !names.has(command)) return []
+        return [toolEnvironmentPrompt(local ? process.platform : remotePlatform, project.path, commands, command)]
       },
     }
   }
@@ -125,7 +137,7 @@ export const computerToolEnvironmentProvider = {
 const discoveredDescriptor = { ...computerToolEnvironmentDescriptor, tools: [] }
 export const computerToolRegistration: ToolRegistration = {
   kind: 'contextual', trustedConfiguration: true,
-  catalog: { descriptor: discoveredDescriptor, historyTools: [...computerToolEnvironmentDescriptor.tools, ...computerToolEnvironmentCatalogEntry.historyTools],
+  catalog: { descriptor: discoveredDescriptor, grantDescriptor: computerGrantDescriptor, historyTools: [...computerToolEnvironmentDescriptor.tools, ...computerToolEnvironmentCatalogEntry.historyTools],
     validateSelection: computerToolEnvironmentCatalogEntry.validateSelection },
   inject: [unitAttachmentsServiceKey, unitTransportServiceKey, localComputerWorkerServiceKey],
   targets: (deps, reader) => computerTargets(deps, (deps[unitAttachmentsServiceKey] as UnitAttachmentsPort).listIn(reader)),

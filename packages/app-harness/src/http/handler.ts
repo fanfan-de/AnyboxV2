@@ -18,7 +18,7 @@ import { imageLimits } from '../core/image/limits.js'
 import type { Run } from '../core/run/domain.js'
 import type { Session, SessionDefaults, AgentToolsSelection, AgentToolsInput } from '../core/session/domain.js'
 import { computerToolTarget } from '@anybox/computer-protocol'
-import { getToolById } from '../core/tool/catalog.js'
+import { computerToolContracts, historicalComputerTools } from '@anybox/computer-tools/contracts'
 import type { listTools } from '../core/tool/catalog.js'
 import type { RunInput, RunQuery } from '../core/run/domain.js'
 import type { ConversationNode, NodePage, NodeQuery } from '../core/session/domain.js'
@@ -291,10 +291,14 @@ function outputSummary(value: string): { readonly text: string; readonly truncat
   return { text: value, truncated: false }
 }
 
+const workspaceContracts = [...computerToolContracts, ...historicalComputerTools]
+
 function toolCallView(call: ValidatedToolRequest, access?: RunEnvironmentAccess, units?: Run['units']): object {
   const grant = access?.functions.find(route => route.name === call.name)?.grant
   const member = grant?.tool.environmentId === 'computer' ? units?.workspaces?.find(item => computerToolTarget(item.unit) === grant.tool.targetId) : undefined
-  const originalName = member && grant && getToolById(grant.tool.toolId)?.definition.name
+  // The same grant ID can belong to a pre-rename call. Its persisted alias fixes the actual name.
+  const alias = member && /^(?:main|workspace\d+)__(.+)$/.exec(call.name)?.[1]
+  const originalName = alias && workspaceContracts.find(tool => tool.toolId === grant?.tool.toolId && tool.name === alias)?.name
   const binding = grant ? { environmentTool: grant.tool, ...(member && originalName ? {
     workspace: { name: member.name, path: member.path, originalName },
   } : {}) } : {}

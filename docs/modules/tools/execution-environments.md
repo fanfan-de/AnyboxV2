@@ -63,7 +63,7 @@ Anybox Harness 的电脑列表显示系统和连接状态，展开可查看目�
 
 例如，给原本没有工具的 Agent 启用某个提供方的托管搜索，先读取 Agent 的 `environment-access`，从目标清单中取出该提供方确切的 `web_search` 条目。将其加入原授权列表，连同当前授权修订和新请求 ID 提交到 `/grants`。再将 `model-search` 加入 `environmentIds` 并保存到 `/preferences`。需要在已有连续对话中使用时，读取该会话的环境版本，再用刚保存的授权修订显式采用新的集合。运行时还会检查实际模型的提供方、协议、搜索能力和参数。历史工具详情显示当时固定的环境与目标。
 
-Computer 使用 `JSON.stringify(["computer", attachmentId])` 作为 `toolIdsByTarget` 的键。值是该电脑上的工具 ID 列表，显式 `[]` 停用该目标的全部工具，删除该键恢复继承。偏好不签发权限。工具授权仍精确绑定附着、单元、代次、工具 ID、版本和定义摘要。新工具或变更定义的工具不能沿用仅凭 ID 匹配的内置授权。服务端只为与发行版定义及版本一致的工具保留既有受信初始化路径。
+Computer 使用 `JSON.stringify(["computer", attachmentId])` 作为 `toolIdsByTarget` 的键。值是该电脑上的工具 ID 列表，显式 `[]` 停用该目标的全部工具，删除该键恢复继承。偏好不签发权限。工具授权仍精确绑定附着、单元、代次、工具 ID、版本和定义摘要。新工具或变更定义的工具不能沿用仅凭 ID 匹配的内置授权。仅[九项更名的内置契约](README.md#工具选择和历史)在 ID、版本和完整定义均匹配发行版时，计算授权键沿用同 ID 的 `1.0.0` 定义。原授权与撤权继续有效，实际声明与会话快照仍使用各自的版本。
 
 偏好示例采用 `{"expectedVersion":0,"environmentIds":["notes"],"toolIdsByEnvironment":{"notes":["notes.read"]}}`，表示选用资料库的读取工具。给 `notes` 传空数组表示该环境内不选工具。从显式提交的映射移除 `notes` 表示恢复选用其中全部获准工具。省略整个映射会保留已有工具偏好。授权始终单独提交。 [管理投影](../../../packages/execution-environments/src/management.ts) · [界面与恢复测试](../../../packages/execution-environments/tests/settings-view.test.mjs)
 

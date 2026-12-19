@@ -80,7 +80,7 @@ try {
     localWorkerDirectory: join(settings.directory, 'worker'),
   })
   const sessions = root.get('harness.sessions'), records = root.get('harness.session-runs')
-  if (settings.toolName?.startsWith('codex_')) {
+  if (settings.toolName === 'exec_command') {
     const selection = await sessions.getAgentTools('assistant')
     await sessions.setAgentTools('assistant', { toolIds: ['codex.exec_command', 'codex.write_stdin'], expectedRevision: selection.revision })
   }

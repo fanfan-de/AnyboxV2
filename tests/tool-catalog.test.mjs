@@ -4,16 +4,17 @@ import { listTools, getToolById, createToolSelection, validateToolSelection, val
 import { bashToolDefinition } from '@anybox/computer-tools/bash'
 import { applyPatchToolDefinition } from '@anybox/computer-tools/apply-patch'
 
-test('the built-in catalog has distinct versioned source contracts and the recommended mixed subset', () => {
+test('the built-in catalog uses one public name per tool and leaves Bash opt-in', () => {
   const tools = listTools()
-  assert.equal(tools.length, 19)
-  assert.equal(new Set(tools.map(tool => tool.toolId)).size, 19)
-  assert.equal(new Set(tools.map(tool => tool.definition.name)).size, 19)
+  assert.deepEqual(tools.map(tool => tool.name).sort(), [
+    'apply_patch', 'bash', 'edit_file', 'exec_command', 'glob', 'grep', 'read_file', 'view_image', 'write_file', 'write_stdin',
+  ])
+  assert.ok(tools.every(tool => tool.name === tool.definition.name && !('source' in tool)))
+  assert.deepEqual(new Set(tools.map(tool => tool.toolId)), new Set([...defaultToolIds, 'anybox.bash']))
   assert.equal(defaultToolIds.length, 9)
-  assert.ok(defaultToolIds.includes('codex.view_image'))
-  assert.ok(tools.every(tool => tool.source.harnessId && tool.source.referenceUrl && tool.scope && tool.adaptation))
-  const chosen = createToolSelection(['deepseek-harness.edit', 'claude-code.Grep', 'anybox.bash'])
-  assert.deepEqual(chosen.tools.map(tool => tool.definition.name), ['claude_code_Grep', 'deepseek_harness_edit', 'bash'])
+  assert.equal(defaultToolIds.includes('anybox.bash'), false)
+  const chosen = createToolSelection(['claude-code.Edit', 'claude-code.Grep', 'anybox.bash'])
+  assert.deepEqual(chosen.tools.map(tool => tool.definition.name).sort(), ['bash', 'edit_file', 'grep'])
   assert.ok(Object.isFrozen(chosen.tools[0].definition.parameters))
 })
 
@@ -32,7 +33,7 @@ test('selection snapshots pin exact immutable definitions and keep existing cont
   changed.tools[0].definition.description = 'changed tool'
   assert.throws(() => validateToolSelection(changed))
   const version = structuredClone(createToolSelection())
-  version.tools[0].version = '2.0.0'
+  version.tools[0].version = 'unrecognized'
   assert.throws(() => validateToolSelection(version))
   const missing = structuredClone(createToolSelection())
   missing.tools = missing.tools.filter(tool => tool.toolId !== 'codex.write_stdin')
@@ -40,7 +41,34 @@ test('selection snapshots pin exact immutable definitions and keep existing cont
   assert.throws(() => validateToolSelection({ schemaVersion: 1, tools: [legacyToolSelection.tools[0], legacyToolSelection.tools[0]] }))
 })
 
-test('source schemas reject unsupported modes and retain their own argument shapes', () => {
+test('a pre-rename Read snapshot retains its exact declaration without making the old name selectable', () => {
+  const previous = { schemaVersion: 1, tools: [{ toolId: 'claude-code.Read', version: '1.0.0', definition: {
+    name: 'claude_code_Read',
+    description: 'Read an ordinary UTF-8 text file using one-based offset and optional line limit, or a static JPEG, PNG or WebP image. Does not follow symbolic links. PDF and notebooks are unsupported.',
+    parameters: { type: 'object', properties: {
+      file_path: { type: 'string' }, offset: { type: 'integer', minimum: 1, maximum: 2147483647 }, limit: { type: 'integer', minimum: 1, maximum: 10000 },
+    }, required: ['file_path'], additionalProperties: false },
+  } }] }
+  assert.deepEqual(validateToolSelection(structuredClone(previous)), previous)
+  const current = createToolSelection(['claude-code.Read'])
+  assert.equal(current.tools[0].definition.name, 'read_file')
+  const altered = structuredClone(previous)
+  altered.tools[0].definition.parameters.properties.offset.minimum = 0
+  assert.throws(() => validateToolSelection(altered))
+  for (const retired of ['deepseek-harness.read', 'claude-code.Bash', 'anybox.apply_patch']) {
+    assert.throws(() => createToolSelection([retired]))
+  }
+})
+
+test('current and historical schemas reject unsupported modes and retain their own argument shapes', () => {
+  assert.deepEqual(validateLibraryArguments('apply_patch', { patch: 'text' }), { patch: 'text' })
+  assert.throws(() => validateLibraryArguments('apply_patch', { patch: 42 }))
+  assert.throws(() => validateLibraryArguments('bash', { command: '   ' }))
+  assert.deepEqual(validateLibraryArguments('exec_command', { cmd: 'pwd' }), { cmd: 'pwd' })
+  assert.throws(() => validateLibraryArguments('exec_command', { cmd: 'pwd', tty: true }))
+  assert.throws(() => validateLibraryArguments('write_stdin', { session_id: '1' }))
+  assert.throws(() => validateLibraryArguments('read_file', { file_path: 'a', offset: 0 }))
+  assert.throws(() => validateLibraryArguments('edit_file', { file_path: 'a', old_string: '', new_string: 'b' }))
   assert.deepEqual(validateLibraryArguments('codex_exec_command', { cmd: 'pwd', tty: false }), { cmd: 'pwd', tty: false })
   assert.throws(() => validateLibraryArguments('codex_exec_command', { cmd: 'pwd', tty: true }))
   assert.throws(() => validateLibraryArguments('claude_code_Bash', { command: 'pwd', run_in_background: true }))

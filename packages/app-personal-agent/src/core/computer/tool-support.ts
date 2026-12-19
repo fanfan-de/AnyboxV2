@@ -1,7 +1,8 @@
 import { createWorkerToolset } from '@anybox/computer-runtime'
 import { resolveRuntimeDirectory } from '../platform/runtime-path.js'
 import { createHash } from 'node:crypto'
-import { listTools } from '@anybox/computer-tools/contracts'
+import { historicalComputerTools } from '@anybox/computer-tools/contracts'
+import { computerToolExecutor, type ComputerToolExecutor } from '@anybox/computer-tools/adapters'
 import { parseNativeComputerToolManifest, type NativeComputerToolManifest } from '@anybox/computer-protocol'
 export { createNativeComputerToolManifest, type NativeComputerTool, type NativeComputerToolManifest } from '@anybox/computer-protocol'
 
@@ -12,34 +13,7 @@ export function defaultComputerToolManifest(): NativeComputerToolManifest {
   return createWorkerToolset(undefined, { runtimeDirectory: resolveRuntimeDirectory() }).toolManifest
 }
 
-export type ComputerToolExecutor = 'bash' | 'processes' | 'files' | 'apply-patch'
-
-/** Shared by worker dispatch and its read-only implementation report. */
-const executors: Readonly<Record<string, ComputerToolExecutor>> = Object.freeze({
-  bash: 'bash',
-  apply_patch: 'apply-patch',
-  codex_exec_command: 'processes',
-  codex_write_stdin: 'processes',
-  codex_apply_patch: 'apply-patch',
-  codex_view_image: 'files',
-  claude_code_Bash: 'processes',
-  claude_code_Read: 'files',
-  claude_code_Write: 'files',
-  claude_code_Edit: 'files',
-  claude_code_Glob: 'files',
-  claude_code_Grep: 'files',
-  deepseek_harness_bash: 'processes',
-  deepseek_harness_read: 'files',
-  deepseek_harness_read_image: 'files',
-  deepseek_harness_write: 'files',
-  deepseek_harness_edit: 'files',
-  deepseek_harness_glob: 'files',
-  deepseek_harness_grep: 'files',
-})
-
-export function computerToolExecutor(name: string): ComputerToolExecutor | undefined {
-  return Object.hasOwn(executors, name) ? executors[name] : undefined
-}
+export { computerToolExecutor, type ComputerToolExecutor }
 
 export interface ComputerToolContract {
   readonly toolId: string
@@ -67,7 +41,8 @@ export interface LegacyComputerToolManifest {
 export const computerToolManifestLimits = Object.freeze({ maxTools: 256, maxBytes: 16_384 })
 
 const hash = (value: unknown): string => createHash('sha256').update(JSON.stringify(value)).digest('hex')
-const contracts = new Map(listTools().flatMap(tool => {
+// V1 contained digests only. Keep the original definitions and names for validating those reports.
+const contracts = new Map(historicalComputerTools.flatMap(tool => {
   const executor = computerToolExecutor(tool.definition.name)
   return executor ? [[tool.toolId, Object.freeze({ toolId: tool.toolId, version: tool.version,
     definitionHash: hash(tool.definition), executor })] as const] : []

@@ -67,7 +67,7 @@ test('worker dependency revocation joins the next model call and yielded process
     const run = await runs.startRun({ sessionId: session.id, parentNodeId: null, input: 'Keep a process running.', idempotencyKey: 'revoke' })
     let settled = false
     const waiting = runs.waitRun(run.id).then(value => { settled = true; return value })
-    llm.calls[0].result.resolve({ status: 'completed', text: '', toolCalls: [{ id: 'process', name: 'codex_exec_command', arguments: {
+    llm.calls[0].result.resolve({ status: 'completed', text: '', toolCalls: [{ id: 'process', name: 'exec_command', arguments: {
       // A successful trap must choose its exit code explicitly; bare exit can inherit the interrupted sleep's 143 on Linux.
       cmd: process.platform === 'win32' ? nodeCommand("const fs=require('node:fs');fs.writeFileSync('pid',String(process.pid));fs.writeFileSync('started','ready');setInterval(()=>{},1000)") : "printf '%s' $$ > pid; trap 'printf stopping > stopping; sleep 0.25; printf stopped > stopped; exit 0' TERM; printf ready > started; while :; do sleep 1; done",
       login: false, yield_time_ms: 20,
@@ -75,7 +75,7 @@ test('worker dependency revocation joins the next model call and yielded process
     llm.calls[0].done.resolve()
     await until(() => llm.calls.length === 2 && existsSync(join(directory, 'started')))
     const observed = (await sessions.getRunEvents(run.id)).find(event => event.kind === 'tool-observed')
-    assert.equal(observed.name, 'codex_exec_command')
+    assert.equal(observed.name, 'exec_command')
     assert.equal(typeof observed.result.session_id, 'number')
     const pid = Number(readFileSync(join(directory, 'pid'), 'utf8'))
     process.kill(pid, 0)

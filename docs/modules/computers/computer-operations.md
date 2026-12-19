@@ -36,7 +36,7 @@ scope 提供 execute(id)、cancel()、close()。cancel 先提交持久取消，�
 4. worker 保存原 observation、错误、ProcessRef、图片和实际退出后，Authority 回收耐久事实。回环返回的工具图片带 base64，先导入 Authority 资源组件；经单元拨出返回的图片带 `pushed` 回执（单元已把字节推到本 harness server 的字节通道），Operations 校验回执与 ref 的摘要/长度一致，并经 `describe` 确认该会话草稿资源存在且摘要相同，不再导入。两种情况都由 Session 同事务永久保留；worker 引用不充当 Authority 事务凭证。
 5. Session 消费同事务保存 observation、资源、observed 和额度。提交后才交协议 Loop；重复领取不执行、不新增事件或额度。
 
-binding 和 pins 持有到 worker scope 真正关闭，包含 Codex 提前返回后的长进程。cancel/close-scope 使用稳定控制 ID/摘要，丢确认重查原 receipt。关闭成功保存后同事务释放 reservation/pin；未知执行和清理失败保留引用，禁止成功节点。
+binding 和 pins 持有到 worker scope 真正关闭，包含 `exec_command` 提前返回后的长进程。cancel/close-scope 使用稳定控制 ID/摘要，丢确认重查原 receipt。关闭成功保存后同事务释放 reservation/pin；未知执行和清理失败保留引用，禁止成功节点。
 
 Computer 环境适配器用该组件的原 scope 及 worker 回执核对目标退出。此证明用于释放精确 Computer 目标的工具授权占用，其他环境的持有情况由各自提供方核对。 [RunRuntime](../execution/run-runtime.md)
 

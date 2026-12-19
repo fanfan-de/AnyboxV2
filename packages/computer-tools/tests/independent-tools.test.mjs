@@ -10,12 +10,12 @@ import { createFileToolsComponent, fileToolsServiceKey } from '../dist/files-com
 import { createProcessToolsComponent, processToolsServiceKey } from '../dist/process-component.js'
 import { adaptFileToolCall, adaptProcessToolCall } from '../dist/adapters.js'
 import { toolImagesServiceKey } from '../dist/images.js'
-import { computerToolContracts, validateComputerToolArguments } from '../dist/contracts/index.js'
+import { listTools, validateComputerToolArguments } from '../dist/contracts/index.js'
 
-test('source contracts remain usable without importing resource components', () => {
-  assert.equal(computerToolContracts.filter(tool => tool.selectable).length, 19)
+test('built-in contracts remain usable without importing resource components', () => {
+  assert.equal(listTools().length, 10)
   assert.throws(() => validateComputerToolArguments('bash', { command: ' ' }))
-  assert.deepEqual(adaptProcessToolCall('codex_exec_command', { cmd: 'echo hello', yield_time_ms: 0 }), {
+  assert.deepEqual(adaptProcessToolCall('exec_command', { cmd: 'echo hello', yield_time_ms: 0 }), {
     operation: 'execute', input: { command: 'echo hello', yieldTimeMs: 0 },
   })
 })
@@ -31,16 +31,16 @@ test('independent Nya root runs file tools with an explicit workspace and narrow
     await root.installComponent(createFileToolsComponent())
     const files = root.get(fileToolsServiceKey)
     const call = files.execute({ scopeId: 'caller-owned-scope', workspacePath: directory, imageInput: false,
-      request: adaptFileToolCall('claude_code_Write', { file_path: 'hello.txt', content: 'independent tools\n' }) })
+      request: adaptFileToolCall('write_file', { file_path: 'hello.txt', content: 'independent tools\n' }) })
     assert.equal((await call.result).result.status, 'applied')
     await call.done
     assert.equal(await readFile(join(directory, 'hello.txt'), 'utf8'), 'independent tools\n')
     const read = files.execute({ scopeId: 'another-caller', workspacePath: directory, imageInput: false,
-      request: adaptFileToolCall('deepseek_harness_read', { file_path: 'hello.txt' }) })
+      request: adaptFileToolCall('read_file', { file_path: 'hello.txt' }) })
     assert.match((await read.result).result.text, /independent tools/)
     await read.done
     assert.throws(() => files.execute({ scopeId: 'caller', imageInput: false,
-      request: adaptFileToolCall('deepseek_harness_read', { file_path: 'hello.txt' }) }))
+      request: adaptFileToolCall('read_file', { file_path: 'hello.txt' }) }))
   } finally { await root.fiber.dispose(); await rm(directory, { recursive: true, force: true }) }
 })
 

@@ -36,7 +36,7 @@ Models 不查询 Session 或图片表。`openNative({ resources, requirements: {
 
 ## 工具图片的增量接纳
 
-Codex view_image、Claude Read 的图片分支及 DeepSeek read_image 使用 tools.files 调用既有 Image Assets，导入符合原限制的静态原字节。Session 在保存 tool-observed 的同一业务事务调用 retainIn，保留给当前 Run；失败、取消和 interrupted 已保留引用不丢弃。Runtime 不接触原字节，只在观察实际提交后允许 program 的私有 resolver 接纳对应引用。
+`view_image` 和 `read_file` 的图片分支通过[文件工具](modules/tools/files.md)调用既有 Image Assets，导入符合原限制的静态原字节。Session 在保存 tool-observed 的同一业务事务调用 retainIn，保留给当前 Run；失败、取消和 interrupted 已保留引用不丢弃。Runtime 不接触原字节，只在观察实际提交后允许 program 的私有 resolver 接纳对应引用。
 
 各 Loop 先回填普通文本工具结果，再附加当前结果对应的用户图片消息；每次增量 prepareExchange 提供与这些块匹配的 resourceRefs。初始没有图片的 execution 也预先持有私有 resolver，以支持后续工具读图。完整请求仍受 32 MiB 校验，既有 v2 用户图片 codec 和记录格式不升级，不递归解释工具参数或任意输出字段。后代通过原生记录引用恢复，不重新读取图片源文件。
 

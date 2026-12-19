@@ -53,7 +53,7 @@ function start(f) {
 
 test('Bash, Apply Patch and Bash share one ordered batch and native tool observations', async t => {
   const f = await fixture(t), run = await start(f)
-  assert.deepEqual(f.llm.calls[0].input.tools.map(tool => tool.name), ['bash', 'apply_patch'])
+  assert.deepEqual(f.llm.calls[0].input.tools.map(tool => tool.name).sort(), ['apply_patch', 'bash'])
   answer(f.llm.calls[0], { status: 'completed', text: '', toolCalls: [
     bash('before', 'printf old > source.txt'),
     patch('edit', '*** Begin Patch\n*** Update File: source.txt\n@@\n-old\n+new\n*** End Patch'),
@@ -208,7 +208,7 @@ test('an in-flight Apply Patch intent is interrupted on restart without replayin
   let second
   t.after(async () => { await second?.root.fiber.dispose(); await first.root.fiber.dispose(); rmSync(directory, { recursive: true, force: true }) })
   const project = await first.projects.openProject(directory)
-  await first.sessions.setAgentTools('assistant', { toolIds: ['anybox.apply_patch'], expectedRevision: 0 })
+  await first.sessions.setAgentTools('assistant', { toolIds: ['codex.apply_patch'], expectedRevision: 0 })
   const session = await first.sessions.createSession(project.id, 'assistant')
   await registerNativeRun(first.records, 'r', { sessionId: session.id, parentNodeId: null, input: 'edit', idempotencyKey: 'one' }, 'old', [],
     modelSnapshot(), { schemaVersion: 2, prompts: [], toolContractVersion: 'tool-library-v1', toolSelection: session.toolSelection,

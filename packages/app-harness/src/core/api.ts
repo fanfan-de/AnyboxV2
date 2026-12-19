@@ -88,9 +88,9 @@ export interface ToolWorkspaceView { readonly name: string; readonly path: strin
 export type ToolCallView = { readonly environmentTool?: EnvironmentTool; readonly workspace?: ToolWorkspaceView } & (
   | { readonly id: string; readonly name: 'bash'; readonly command: string }
   | { readonly id: string; readonly name: 'apply_patch'; readonly patch: string; readonly patchTruncated: boolean }
-  | { readonly id: string; readonly name: string; readonly arguments: Readonly<Record<string, import('@anybox/models').JsonValue>> }
+  | { readonly id: string; readonly name: string; readonly arguments: Readonly<Record<string, import('@anybox/models').JsonValue>>; readonly patchTruncated?: boolean }
 )
-export type LibraryToolName = `codex_${string}` | `claude_code_${string}` | `deepseek_harness_${string}`
+export type { LibraryToolName } from './tool/catalog.js'
 export interface ProcessExitView {
   readonly targetId?: string
   readonly sessionId: number

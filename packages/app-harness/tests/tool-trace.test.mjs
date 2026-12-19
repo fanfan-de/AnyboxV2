@@ -136,6 +136,22 @@ function element(tag) {
 }
 const field = (card, key) => card.querySelectorAll('.tool-copy').find(button => button.dataset.copyField === key)?.parentElement.parentElement
 
+test('aliased apply_patch cards retain the preview truncation flag and observed partial results', () => {
+  const previous = globalThis.document
+  globalThis.document = { createElement: element }
+  try {
+    const request = { id: 'patch', name: 'workspace2__apply_patch', arguments: { patch: 'preview' }, patchTruncated: true,
+      workspace: { name: '预发布', path: '/srv/shop', originalName: 'apply_patch' } }
+    const [call] = toolTrace({ status: 'completed' }, [start(request), observed(request, 'partial')])
+    const card = createToolCallCard(call)
+    assert.match(card.textContent, /预发布 · Apply Patch/)
+    assert.match(card.textContent, /补丁预览已截断/)
+    assert.match(card.textContent, /部分完成/)
+    assert.equal(field(card, 'patch').querySelector('.tool-output').textContent, 'preview')
+    assert.equal(field(card, 'changes').querySelector('.tool-output').textContent, '创建 /project/created.txt')
+  } finally { if (previous === undefined) delete globalThis.document; else globalThis.document = previous }
+})
+
 test('library tool details render retained images, readable process output and observed plan lists safely', () => {
   const previous = globalThis.document
   globalThis.document = { createElement: element }

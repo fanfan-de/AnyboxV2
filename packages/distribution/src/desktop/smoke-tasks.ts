@@ -112,9 +112,9 @@ export async function runDesktopTaskSmoke(options: DesktopSmokeOptions, request:
     check(completed.done && completed.run.status === 'completed', 'Offline Bash/Apply Patch Run did not complete: ' + (completed.run.error ?? completed.run.status))
     check(await readFile(join(projectPath, 'smoke-result.txt'), 'utf8') === 'desktop-patch-proof\n', 'Apply Patch did not commit the expected file')
     const events = await api<readonly { kind: string; name?: string; result?: { status?: string; exit_code?: number; output?: string } }[]>(`/runs/${toolRun.id}/events`)
-    check(events.some(event => event.kind === 'tool-observed' && event.name === 'codex_apply_patch' && event.result?.status === 'applied'),
+    check(events.some(event => event.kind === 'tool-observed' && event.name === 'apply_patch' && event.result?.status === 'applied'),
       'Apply Patch did not return a successful observation')
-    check(events.some(event => event.kind === 'tool-observed' && event.name === 'codex_exec_command' && event.result?.exit_code === 0 &&
+    check(events.some(event => event.kind === 'tool-observed' && event.name === 'exec_command' && event.result?.exit_code === 0 &&
       event.result.output === 'desktop-patch-proof\ndesktop-bash-proof'), 'The command did not read back the file written by Apply Patch')
     const savedRun = await api<{ files: readonly { snapshotId: string }[] }>(`/runs/${toolRun.id}`)
     check(savedRun.files.length === 1 && savedRun.files[0]!.snapshotId === files[0]!.snapshotId, 'Run did not retain its project file reference')

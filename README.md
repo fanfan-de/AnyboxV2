@@ -68,7 +68,7 @@ Models 默认独占 `./data/models.json`，直接保存非秘密配置、历史�
 
 ## Apply Patch 工具
 
-harness server 在应用根安装 `tools.apply-patch`，向模型提供 `apply_patch({ patch })`；Bash 继续负责命令、检查和测试。补丁采用 `*** Begin Patch` / `*** End Patch`，支持 Add、Delete、Update、Move、多块 `@@`、精确行锚点和 EOF 标记；不接受 heredoc、标准 unified diff 或环境指令。文本解析与修改是纯函数，文件组件独占跨项目串行队列和临时资源，无新工具注册中心。
+Computer worker 安装 `tools.apply-patch`，通过[内置工具目录](docs/modules/tools/README.md#工具选择和历史)向模型提供 `apply_patch({ patch })`。补丁采用 `*** Begin Patch` / `*** End Patch`，支持 Add、Delete、Update、Move、多块 `@@`、精确行锚点和 EOF 标记；不接受 heredoc、标准 unified diff 或环境指令。文本解析与修改是纯函数，文件组件独占跨项目串行队列和临时资源，无新工具注册中心。
 
 相对路径基于项目目录，绝对路径和 `..` 按应用用户的文件权限访问，不构成沙箱。仅处理普通 UTF-8 文本文件，拒绝目标符号链接、多硬链接、NUL、无效编码和混合换行；更新保留 BOM、LF/CRLF 与末尾换行习惯。上下文必须精确、唯一并按原文件顺序匹配。全部文件先预检，再逐项提交并检查源文件是否变化；创建和移动目标不能覆盖已有文件。预检不建立跨文件事务，也不能与 Bash 或外部写入者形成文件锁。
 

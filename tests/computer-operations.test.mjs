@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os'
 import { randomUUID, createHash } from 'node:crypto'
 import sharp from 'sharp'
 import { Context } from '@nya/core'
+import { historicalComputerTools } from '@anybox/computer-tools/contracts'
 import { createLocalSqliteComponent } from '../packages/storage-sqlite/dist/sqlite.js'
 import { createProjectComponent } from '../packages/app-harness/dist/core/project/component.js'
 import { createImageAssetsComponent } from '../packages/app-harness/dist/core/image/component.js'
@@ -328,10 +329,10 @@ test('a mismatched owner cannot dispatch, and live process references keep their
   f.events.cleanupFailed = true
   assert.equal(f.events.activations, 0)
   assert.throws(() => f.openRun({ runId: 'invalid', runOwnerEpoch: 0, execution: f.executor() }), { code: 'computer-operation-owner' })
-  const processResult = { name: 'codex_exec_command', result: { session_id: 42, output: 'partial' } }
+  const processResult = { name: 'exec_command', result: { session_id: 42, output: 'partial' } }
   const scope = f.openRun({ runId: 'process', execution: { ...f.executor(() => immediate(processResult)), hasProcesses: () => true } })
   await f.db.transaction(tx => f.ops.acceptIn(tx, { operationId: 'process-op', runId: 'process', sessionId: 'session', projectId: f.project.id,
-    request: { id: 'process-call', name: 'codex_exec_command', arguments: { cmd: 'long process' } }, tool: getToolById('codex.exec_command') }))
+    request: { id: 'process-call', name: 'exec_command', arguments: { cmd: 'long process' } }, tool: getToolById('codex.exec_command') }))
   await joined(scope.execute('process-op'))
   const operation = await f.ops.get('process-op')
   assert.equal(operation.processRef.sessionId, 42)
@@ -381,7 +382,8 @@ test('component reconstruction preserves uncertain execution facts and never rep
 
 test('migration of a v3 single-target scope preserves its identity, digest, process number and close receipt', async t => {
   const f = await fixture(t), runId = 'legacy-run', id = 'legacy-exec'
-  const tool = getToolById('codex.exec_command')
+  const tool = historicalComputerTools.find(tool => tool.toolId === 'codex.exec_command')
+  assert.equal(tool.definition.name, 'codex_exec_command')
   const original = await f.db.transaction(tx => f.ops.acceptIn(tx, { runId, operationId: id, projectId: f.project.id, sessionId: 'legacy-session',
     tool, request: { id, name: tool.definition.name, arguments: { cmd: 'echo legacy' } } }))
   const observation = { name: tool.definition.name, result: { session_id: 52, output: 'legacy' } }

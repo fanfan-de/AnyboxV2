@@ -6,7 +6,7 @@
 
 执行器 inject worker 独占的 `local-storage`、`harness.image-assets` 和 [`computer.worker-attachments`](worker-attachments.md)。每个 Run scope 固定工具依赖代及精确 WorkspaceBinding。调用使用 binding.path，不读取 Authority 项目目录或 Session 表。内部 `createWorkerExecution` 是闭包适配器，不另注册组件。
 
-省略 `tools` 时，worker 装配随包发布的 `@anybox/computer-tools`。执行器进一步 inject `tools.bash`、`tools.apply-patch`、`tools.processes`、`tools.files`。来源参数先经纯 adapter 转换为中立文件和进程操作，各资源由组件 Effect 持有。`computer-worker-tool-images` 将 `harness.image-assets` 窄适配为 `tools.images`，详见[图片适配](../tools/image-adapter.md)。
+省略 `tools` 时，worker 装配随包发布的 `@anybox/computer-tools`。执行器进一步 inject `tools.bash`、`tools.apply-patch`、`tools.processes`、`tools.files`。调用参数先经纯 adapter 转换为中立文件和进程操作，各资源由组件 Effect 持有。`computer-worker-tool-images` 将 `harness.image-assets` 窄适配为 `tools.images`，详见[图片适配](../tools/image-adapter.md)。
 
 此根支持 Harness 私有原生后端：Windows 工具进程由 Job Object 监督，Unix 使用进程组；Bash、Processes、Files 与图片仍由现有组件持有，不新增平台组件。Windows 目录授权在 canonical 路径检查之上核对真实目录身份，同时保留设备 ceiling 与批准 scope 的交集，junction 与大小写别名不能扩大范围。平台配置、宿主启动边界及分轮验证见[原生平台支持](../../native-platform-support.md)。
 
@@ -14,15 +14,15 @@
 
 Anybox Harness 和 Personal Agent 共用 [Worker 运行时](../../../packages/computer-runtime/src/index.ts)。[构建脚本](../../../scripts/computer-providers.mjs)只将目标平台的实现编入运行时，同时[编译对应的 Shell 适配](../../../packages/computer-tools/scripts/build-tools.mjs)和原生监督器。Node 发行包、桌面打包目录和独立应用包均排除三个平台源码工作区。发行时核对平台、架构和工具实现摘要。
 
-Worker 启动时探测本机依赖，按同一份结果注册处理器并发布[工具目录](environments.md#工具支持清单)。项目绑定到远端时只认远端的报告。客户端系统与 Agent 服务所在系统均不改变远端选择。应用保留 19 项来源工具的通用偏好，实际可选工具以每台电脑的报告和批准范围为准。
+Worker 启动时探测本机依赖，按同一份结果注册处理器并发布[工具目录](environments.md#工具支持清单)。项目绑定到远端时只认远端的报告。客户端系统与 Agent 服务所在系统均不改变远端选择。下表统计[通用目录](../tools/README.md#工具选择和历史)和系统专用查询的总数。实际可选工具还受电脑授权范围限制。
 
 | Worker 所在系统 | 默认命令 | 专用查询 | 满足依赖时的目录总数 |
 | --- | --- | --- | --- |
-| [macOS](../../../packages/computer-macos/src/index.ts) | Bash | `macos.system_info` 查询系统版本与架构，`macos.battery` 查询电源、电量和剩余时间，`macos.disk_info` 查询工作区所在卷的容量 | 22 |
-| [Linux](../../../packages/computer-linux/src/index.ts) | Bash | `linux.system_info` 查询发行版与内核，`linux.memory` 查询内存、交换区和可用的 cgroup v2 限额，`linux.load` 查询负载与运行时长，`linux.filesystem` 查询工作区磁盘，`linux.service_status` 查询一项 systemd 服务 | 23 或 24 |
-| [Windows](../../../packages/computer-windows/src/index.ts) | PowerShell 7 | `windows.system_info` 查询系统版本、内存和启动时间，`windows.drives` 查询本地磁盘，`windows.services` 查询服务，`windows.processes` 查询进程名、PID 和工作集 | 20 |
+| [macOS](../../../packages/computer-macos/src/index.ts) | Bash | `macos.system_info` 查询系统版本与架构，`macos.battery` 查询电源、电量和剩余时间，`macos.disk_info` 查询工作区所在卷的容量 | 13 |
+| [Linux](../../../packages/computer-linux/src/index.ts) | Bash | `linux.system_info` 查询发行版与内核，`linux.memory` 查询内存、交换区和可用的 cgroup v2 限额，`linux.load` 查询负载与运行时长，`linux.filesystem` 查询工作区磁盘，`linux.service_status` 查询一项 systemd 服务 | 14 或 15 |
+| [Windows](../../../packages/computer-windows/src/index.ts) | PowerShell 7 | `windows.system_info` 查询系统版本、内存和启动时间，`windows.drives` 查询本地磁盘，`windows.services` 查询服务，`windows.processes` 查询进程名、PID 和工作集 | 13 |
 
-Windows 省略固定使用 Bash 的 `anybox.bash`、`claude-code.Bash` 和 `deepseek-harness.bash`。通用命令 `codex.exec_command` 默认使用 PowerShell 7，需已安装或配置对应运行时。旧会话固定的工具若在新目录中缺失，须调整偏好后新建会话。原始记录保留，已有操作仍按原身份查回。Windows 只在生成目录时调用绝对路径的 `pwsh.exe --version`，最多等待 3 秒。检测不到 PowerShell 7 时省略四项专用查询和 Codex 命令对。macOS 和 Linux 缺少可执行的 Bash 时省略所有依赖 Bash 的命令工具。macOS 按系统程序是否可执行筛选查询。Linux 按 `/proc` 文件可读性筛选内存和负载查询，只有检测到 systemd 运行目录、控制套接字和可执行的 systemctl 时才提供服务查询。实际访问取决于本机服务状态与权限。
+Windows 目录省略前台 `bash`。生成目录时调用绝对路径的 `pwsh.exe --version`，最多等待 3 秒。检测不到 PowerShell 7 时省略四项专用查询和 `exec_command`、`write_stdin`。macOS 和 Linux 缺少可执行的 Bash 时省略这对命令和前台 `bash`。macOS 按系统程序是否可执行筛选查询。Linux 按 `/proc` 文件可读性筛选内存和负载查询，只有检测到 systemd 运行目录、控制套接字和可执行的 systemctl 时才提供服务查询。实际访问取决于本机服务状态与权限。
 
 专用查询全部只读，可在[Agent 工具](../tools/execution-environments.md)单独授权并选用，无需命令权限。Linux 服务查询要求 `{"unit":"nginx.service"}` 这样的完整服务名。Windows 盘符过滤参数为 `letter`，服务和进程支持 `name` 精确匹配、`offset` 与 `limit` 分页，默认 25 项、最多 100 项，分别可再按 `status` 或 `pid` 筛选。其余查询使用空对象。无电池的 Mac 报告电源类型及 `battery: null`。
 
@@ -60,7 +60,7 @@ const worker = await openComputerWorker('./data/status-worker', { tools })
 
 每个授权还带 `attachmentId`：`claimRun` 在事务内经附着账本要求该附着为 approved（回环 `local:computer` 恒为 approved，不存在或已撤销返回 `worker-attachment-rejected`），Run 首次 claim 固定其附着，之后其他附着对同一 Run 的 claim、submit 与 get 一律 `worker-owner-rejected`。新工具接纳在同一事务里按 worker 本机 canonical 身份检查固定的 `binding.path` 是否同时落在设备 ceiling 与批准 scope 的 projects 内，并复核两者的工具契约 ID 许可；越界返回 `worker-scope-rejected`，不产生副作用。既有 operation 幂等读取及控制/恢复不重新套用新工作准入。附着被撤销时执行器取消并排空该附着尚未关闭的 Run：置位取消、终止活动调用、关闭 scope 并保存清理结果，无法证明退出的 Run 保留 uncertain；其他附着的 Run 不受影响。
 
-Codex exec 的数字 session_id 映射到包含 worker boot、Run 与确切实例代次的 ProcessRef。长进程仍在原 worker scope 中；每次 write_stdin/poll 是独立稳定 operation，重复同 ID 返回原结果。此阶段保证 worker 存活时 Runtime 换代接续；worker 自身崩溃不能据账本恢复原 OS 管道。
+`exec_command` 返回的数字 `session_id` 映射到包含 worker boot、Run 与确切实例代次的 ProcessRef。长进程仍在原 worker scope 中；每次 `write_stdin` 输入或轮询都是独立稳定 operation，重复同 ID 返回原结果。此阶段保证 worker 存活时 Runtime 换代接续；worker 自身崩溃不能据账本恢复原 OS 管道。
 
 ## 项目工作区的独立执行
 

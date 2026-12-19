@@ -30,7 +30,7 @@ Anybox 是 NyaCore 应用的宿主产品，Anybox Harness 是其中的 Agent 产
 | 项目与会话 | [sessions](./modules/sessions/README.md) | 项目身份、文件快照、对话树、归档与运行事实归谁所有 |
 | 图片资源 | [images](./modules/images/README.md) | 上传验证、原字节保存、草稿续期、原子保留与回收 |
 | Prompt | [prompts](./modules/prompts/README.md) | 草稿、发布版本、Agent 绑定与运行快照如何生效 |
-| 工具 | [tools](./modules/tools/README.md) | 来源契约如何混选，文件/进程/图片如何执行、取消及记录实际结果 |
+| 工具 | [tools](./modules/tools/README.md) | 如何选择通用工具，文件/进程/图片如何执行、取消及记录实际结果 |
 | 基础存储 | [infrastructure](./modules/infrastructure/README.md) | 业务 SQLite 的排他所有权、事务与领域迁移 |
 | Web 宿主 | [web](./modules/web/README.md) | 本机 HTTP、SSE、附件草稿、归档界面与原生目录选择 |
 | 资源归属验证 | [diagnostics](./modules/diagnostics/README.md) | H0 探针如何证明结果与真实退出的区别 |
@@ -53,7 +53,7 @@ Anybox 是 NyaCore 应用的宿主产品，Anybox Harness 是其中的 Agent 产
 | [Anybox Harness 原生 Computer 支持](./native-platform-support.md) | Windows worker、Job/Unix 进程组、私有平台适配、工具运行时与宿主包管理边界；历史和本轮验证分开记录 |
 | [Computer 资源设计](./computer-resource-design.md) | 本机按需资源、独立 worker 与工具等待重启接续；跨机器工作区及独立模型 exchange 按后续阶段实施 |
 | [可组合部署单元设计](./composable-units-design.md) | harness server、Models、Computer 三个单元各自独立部署与任意跨机器组合的通用规则、附着与绑定、契约形状及分阶段验收；U0 附着登记与 U1 远端 Computer 已实施，远端 Models 等后续阶段待实施 |
-| [工具库设计](./tools-library-design.md) | 来源工具混选、不可变会话快照、Run 进程清理和原生工具图片 |
+| [工具库设计](./tools-library-design.md) | 内置工具契约与稳定身份、不可变会话快照、Run 进程清理和原生工具图片 |
 | [环境提供工具](./tool-environments.md) | 受信环境、MCP 多目标、会话快照、Agent 执行与原操作恢复 |
 | [Harness 项目接入多台 Computer](./harness-project-multiple-computers-design.md) | 同一 Run 在开发机改代码、测试，在服务器部署固定版本并查日志，覆盖目标授权、取消与恢复 |
 | [Agent 执行环境管理设计](./agent-execution-environments-design.md) | 两款应用如何统一管理工具的环境归属、Agent 授权、函数调用与托管搜索，以及撤权和历史兼容 |

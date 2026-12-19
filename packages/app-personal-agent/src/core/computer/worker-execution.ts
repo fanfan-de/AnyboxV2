@@ -39,16 +39,16 @@ export function createWorkerExecution(input: {
       if (!('processes' in input)) throw new TypeError('unknown Computer tool')
       const target = { workspacePath: binding.path }
       const scope = () => processes ??= input.processes.openScope({ ...target, scopeId: input.runId })
-      const executor = computerToolExecutor(request.name)
-      if (request.name === 'bash') return map(input.bash.execute({ ...target, command: String(request.arguments.command) }), result => ({ name: 'bash', result: JSON.parse(JSON.stringify(result)) as JsonValue }))
-      if (request.name === 'apply_patch') return map(input.patch.execute({ ...target, patch: String(request.arguments.patch) }), result => ({ name: 'apply_patch', result: JSON.parse(JSON.stringify(result)) as JsonValue }))
       const name = request.name, args = request.arguments
+      const executor = computerToolExecutor(name)
+      if (executor === 'bash') return map(input.bash.execute({ ...target, command: String(args.command) }), result => ({ name, result: JSON.parse(JSON.stringify(result)) as JsonValue }))
       if (executor === 'processes') {
         const adapted = adaptProcessToolCall(name, args), current = scope()
         const call = adapted.operation === 'execute' ? current.execute(adapted.input) : adapted.operation === 'write' ? current.write(adapted.input) : current.foreground(adapted.input)
         return map(call, result => ({ name, result }))
       }
       if (executor === 'apply-patch') return map(input.patch.execute({ ...target, patch: String(args.patch) }), result => ({ name, result: JSON.parse(JSON.stringify(result)) as JsonValue }))
+      if (executor !== 'files') throw new TypeError('unknown Computer tool')
       return map(input.files.execute({ ...target, scopeId: input.sessionId, request: adaptFileToolCall(name, args),
         signal: input.signal, imageInput: input.imageInput }), value => ({ name, ...value }))
     },

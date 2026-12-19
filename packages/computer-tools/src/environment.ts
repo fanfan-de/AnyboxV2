@@ -1,6 +1,6 @@
 import type { ToolDescriptor, ToolEnvironment, ToolEnvironmentDescriptor } from '@anybox/tool-api'
 import { bindComputerOperations, computerToolEnvironmentId, computerToolEnvironmentVersion, type ComputerEnvironmentExecution } from '@anybox/computer-protocol'
-import { computerToolContracts, getToolById, listTools } from './contracts/index.js'
+import { historicalContracts, getToolById, listTools } from './contracts/index.js'
 
 export { computerToolEnvironmentId, computerToolEnvironmentVersion, computerToolTarget, type ComputerEnvironmentExecution } from '@anybox/computer-protocol'
 
@@ -15,7 +15,7 @@ export const computerToolEnvironmentDescriptor: ToolEnvironmentDescriptor = Obje
 /** Computer selection and exact retired declarations are explicit catalog policy. */
 export const computerToolEnvironmentCatalogEntry = Object.freeze({
   descriptor: computerToolEnvironmentDescriptor,
-  historyTools: Object.freeze(computerToolContracts.filter(tool => !tool.selectable).map(describeTool)),
+  historyTools: Object.freeze(historicalContracts.map(describeTool)),
   validateSelection(tools: readonly ToolDescriptor[]) {
     if (tools.some(tool => getToolById(tool.toolId)?.dependencies.some(id => !tools.some(candidate => candidate.toolId === id)))) {
       throw new TypeError('missing tool dependency')

@@ -764,7 +764,7 @@ test('Personal Agent keeps native Chat Completions across restarts and renders a
     limits: { context: 32_000, output: 512 }, parameters: { thinking: { type: 'enabled' }, max_tokens: 512 },
   })
   const toolCall = { id: 'native-deepseek-read', type: 'function',
-    function: { name: 'claude_code_Read', arguments: JSON.stringify({ file_path: 'fixture.txt' }) } }
+    function: { name: 'read_file', arguments: JSON.stringify({ file_path: 'fixture.txt' }) } }
   const toolRequest = { role: 'assistant', content: null, reasoning_content: 'Private reasoning before reading.', tool_calls: [toolCall] }
   const firstAnswer = { role: 'assistant', content: 'Read and recorded the fixture.', reasoning_content: 'Private reasoning after reading.' }
   const secondAnswer = { role: 'assistant', content: 'Continued the conversation.', reasoning_content: 'Private reasoning after reopening.' }
@@ -823,6 +823,7 @@ test('Personal Agent keeps native Chat Completions across restarts and renders a
   assert.equal(firstRun.output, firstAnswer.content)
   assert.equal(calls.length, 2)
   assert.equal(calls[0].model, 'deepseek-reasoner')
+  assert.deepEqual(calls[0].tools.map(tool => tool.function.name), ['read_file'])
   assert.deepEqual(calls[0].thinking, { type: 'enabled' })
   assert.deepEqual(calls[0].messages.at(-1), { role: 'user', content: firstPrompt })
   const toolResult = calls[1].messages.at(-1)
@@ -992,7 +993,7 @@ async function captureProvider(t, replies) {
   return { requests, baseUrl: `http://127.0.0.1:${server.address().port}/v1` }
 }
 
-const nativeRead = { id: 'read-tool-call', name: 'claude_code_Read', args: { file_path: 'fixture.txt' } }
+const nativeRead = { id: 'read-tool-call', name: 'read_file', args: { file_path: 'fixture.txt' } }
 const textBlock = text => ({ type: 'text', text })
 const assistant = content => ({ role: 'assistant', content })
 const responsesText = (id, text) => ({ type: 'message', id, role: 'assistant', phase: 'final_answer',
@@ -1114,6 +1115,7 @@ for (const protocol of nativeContinuationCases) test(`Personal Agent sends nativ
     assert.ok(first.resultNodeId)
     assert.equal(provider.requests.length, 2)
     const [initial, toolExchange] = provider.requests.map(request => request.body)
+    assert.deepEqual(initial.tools.map(tool => tool.name), ['read_file'])
     const initialItems = initial[protocol.field]
     const toolItems = toolExchange[protocol.field]
     const toolResult = toolItems.at(-1)

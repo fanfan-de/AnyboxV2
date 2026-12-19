@@ -40,11 +40,13 @@ Computer 表示工具、进程与文件资源所在的执行环境。一个 harn
 
 每台 Computer 由本机 worker 决定工具数量、名称、参数和执行逻辑。启动时可[装载自己的完整工具模块](../../computer-worker-management.md#装载本机工具模块)，也可使用[发行版按系统选择的工具](worker-executor.md#发行版按系统选择工具)。工具报告在命令名称旁标明 worker 声明的 Bash 或 PowerShell 7。两款应用按项目绑定的附着查询目录。同一 Agent 在不同电脑上可以看到完全不同的工具，同名工具也可以有不同参数。
 
-[清单 v2](../../../packages/computer-protocol/src/manifest.ts) 含 `schemaVersion`、`revision` 和 `tools`。每项提供 `toolId`、`version`、`definition` 及其 SHA-256 摘要 `definitionHash`，还可声明本机依赖的工具 ID 和默认 `shell`（`bash` 或 `pwsh`）。目录按工具 ID 排序后计算修订摘要，最多 256 项、256 KiB。应用只接收数据，校验结构、名称、依赖和摘要，执行代码留在 worker。空目录明确表示零个工具。无效目录整份拒绝。
+[清单 v2](../../../packages/computer-protocol/src/manifest.ts) 含 `schemaVersion`、`revision` 和 `tools`。每项提供 `toolId`、`version`、`definition` 及其 SHA-256 摘要 `definitionHash`，还可声明本机依赖的工具 ID 和默认 `shell`（`bash` 或 `pwsh`）。工具按 ID 排序，可选的 `bundledHistory: true` 标记与工具列表一起计入修订摘要，最多 256 项、256 KiB。应用只接收数据，校验结构、名称、依赖和摘要，执行代码留在 worker。空目录明确表示零个工具。无效目录整份拒绝。
 
 环境列表的 `toolSupport` 为 `{ state: 'unknown' }` 或 `{ state: 'reported', workerId, bootId, manifest }`。报告与连接状态、运行依赖、附着上限、[Agent 授权和偏好](../tools/execution-environments.md)各自独立。新会话按目标筛选并固定定义。Run 再核对目标和定义，模型只接收获准且满足依赖的声明。Shell 提示使用相应声明的实际调用名和结构化字段，远端描述仅作为工具定义发送。多工作区的前缀和目录分别固定。
 
-升级时先更新执行端，再更新 worker。旧 v1 清单只给出摘要和执行器，由旧内置契约核对并补全定义。无清单的旧协议和按需启动前的本机发行版沿用内置目录。已报告的 v2 空目录不会被补成默认工具。
+发行版 worker 用 `bundledHistory` 声明支持[旧会话契约](../tools/README.md#工具选择和历史)。执行端与 worker 仅在对应的现行内置定义、版本和依赖与本机报告一致时，才接纳相应历史定义。旧工具仍按原 ID 核验附着范围和授权，历史定义不进入 `tools` 或新选择。自定义工具模块不启用此标记。
+
+升级时先更新执行端，再更新 worker。旧 v1 清单只给出摘要和执行器，由旧内置契约核对并补全定义。无清单的旧协议沿用改名前的内置目录。尚未启动的本机发行版使用当前平台的内置目录。已报告的 v2 空目录不会被补成默认工具。
 
 创建项目继续使用 `POST /projects {path, computerAttachmentId?}`。省略附着始终指向本机；显式附着的路径只在目标环境上解析，离线、越界或目录无效都拒绝登记，不向本机或其他远端重试。项目按规范路径与附着共同去重，名称、项目 ID 和历史绑定保持稳定。既有项目、已接受 Run 和恢复记录不会因默认环境改变而迁移或改绑。
 

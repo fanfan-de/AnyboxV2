@@ -32,7 +32,7 @@ async function until(check) {
 }
 async function running(f, waitForPid = true) {
   const run = await f.harness.startRun({ sessionId: f.session.id, parentNodeId: null, input: 'process', idempotencyKey: 'one' })
-  f.llm.calls[0].result.resolve({ toolCalls: [{ id: 'exec', name: 'codex_exec_command', arguments: {
+  f.llm.calls[0].result.resolve({ toolCalls: [{ id: 'exec', name: 'exec_command', arguments: {
     cmd: nodeCommand("require('node:fs').writeFileSync('process.pid',String(process.pid));setInterval(()=>{},1000)"), yield_time_ms: 0,
   } }] })
   f.llm.calls[0].done.resolve()
@@ -132,7 +132,7 @@ test('file read results exceeding 128 KiB reach the model and complete the Run',
     writeFileSync(join(f.directory, 'architecture.txt'), `${line}\n`.repeat(500))
     const run = await f.harness.startRun({ sessionId: f.session.id, parentNodeId: null, input: 'Read architecture', idempotencyKey: 'large-reads' })
     f.llm.calls[0].result.resolve({ toolCalls: [1, 2, 3].map(number => ({
-      id: `read-${number}`, name: 'claude_code_Read', arguments: { file_path: 'architecture.txt' },
+      id: `read-${number}`, name: 'read_file', arguments: { file_path: 'architecture.txt' },
     })) })
     f.llm.calls[0].done.resolve()
     await until(() => f.llm.calls.length === 2)
@@ -158,7 +158,7 @@ test('output captured at final process close can exceed 128 KiB without failing 
   const f = await fixture()
   try {
     const run = await f.harness.startRun({ sessionId: f.session.id, parentNodeId: null, input: 'output', idempotencyKey: 'one' })
-    f.llm.calls[0].result.resolve({ toolCalls: [{ id: 'exec', name: 'codex_exec_command', arguments: {
+    f.llm.calls[0].result.resolve({ toolCalls: [{ id: 'exec', name: 'exec_command', arguments: {
       cmd: nodeCommand("process.stdout.write('x'.repeat(200000)+'\\n',()=>require('node:fs').writeFileSync('output.ready','ready'));setInterval(()=>{},1000)"), yield_time_ms: 0,
     } }] })
     f.llm.calls[0].done.resolve()

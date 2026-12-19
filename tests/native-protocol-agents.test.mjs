@@ -31,8 +31,7 @@ function answer(protocolId, text) {
   if (protocolId === 'gemini-interactions') return { id: `interaction-${text}`, status: 'completed', steps: [{ type: 'model_output', content: [{ type: 'text', text }] }] }
   return { choices: [{ index: 0, finish_reason: 'stop', message: { role: 'assistant', content: text } }] }
 }
-function toolResponse(protocolId, name = 'bash', id = 'call-1') {
-  const args = { command: 'printf native-tool-result' }
+function toolResponse(protocolId, name = 'bash', id = 'call-1', args = { command: 'printf native-tool-result' }) {
   if (protocolId === 'responses') return { status: 'completed', output: [
     { type: 'reasoning', id: 'reasoning-1', encrypted_content: 'private-encrypted-continuation', summary: [{ type: 'summary_text', text: 'Thinking' }] },
     { type: 'function_call', id: 'item-1', call_id: id, name, arguments: JSON.stringify(args), status: 'completed' }] }
@@ -748,17 +747,18 @@ test('four native protocols retain the selected workspace alias through calls, r
   const f = await host(directory, protocols[0], state, { additionalProtocols: protocols.slice(1) })
   t.after(async () => { try { await f.close() } finally { rmSync(directory, { recursive: true, force: true }) } })
   const catalog = createToolEnvironmentCatalog([{ ...computerToolEnvironmentCatalogEntry, contextualTarget: true }])
-  const base = catalog.snapshot(['computer'], { computer: ['anybox.bash'] })
+  const base = catalog.snapshot(['computer'], { computer: ['claude-code.Read'] })
   const workspaces = [{ id: 'a', primary: true, computerAttachmentId: 'attachment-a' }, { id: 'b', primary: false, computerAttachmentId: 'attachment-b' }]
   const toolEnvironments = bindComputerWorkspaces(base, workspaces, id => ({ attachmentId: id, unitId: id + '-worker', epoch: 1,
     state: 'approved', unitKind: 'computer', scope: { kind: 'computer', tools: 'all' } }))
   const selected = toolEnvironments.environments[0].tools, tools = selected.map(entry => entry.definition)
   const initialization = { schemaVersion: 3, toolContractVersion: 'tool-environments-v1', tools, prompts: [],
     toolSelection: { schemaVersion: 1, tools: selected }, toolEnvironments }
-  const aliases = ['main__bash', 'workspace2__bash']
+  const aliases = ['main__read_file', 'workspace2__read_file']
   for (const [index, protocolId] of protocols.entries()) {
     const controller = new AbortController(), runId = 'workspace-' + protocolId
-    state.responses.push(toolResponse(protocolId, aliases[0], 'a'), toolResponse(protocolId, aliases[1], 'b'), answer(protocolId, 'done'))
+    state.responses.push(toolResponse(protocolId, aliases[0], 'a', { file_path: 'a.txt' }),
+      toolResponse(protocolId, aliases[1], 'b', { file_path: 'b.txt' }), answer(protocolId, 'done'))
     const requestIndex = state.requests.length
     const program = await f.root.get('harness.protocol-agents').prepare({ sessionId: 'two-workspaces', runId, modelId: index === 0 ? 'default' : protocolId,
       initialization, input: { schemaVersion: 1, raw: 'inspect both', text: 'inspect both', template: null }, signal: controller.signal,
