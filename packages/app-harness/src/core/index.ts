@@ -342,6 +342,7 @@ export function createHarnessServerApi(context: Context, options: HarnessServerC
     cancelContextCompaction: async (sessionId, nodeId) => currentCompactions().cancel(sessionId, nodeId),
     getView: id => current().getView(id),
     cancelRun: id => current().cancelRun(id),
+    answerQuestion: (runId, requestId, answer) => current().answerQuestion(runId, requestId, answer),
     waitRun: (id, signal) => current().waitRun(id, signal),
     createPrompt: (actorId, input) => currentPrompts().createPrompt(actorId, input),
     editPrompt: (actorId, id, revision, patch) => currentPrompts().editPrompt(actorId, id, revision, patch),

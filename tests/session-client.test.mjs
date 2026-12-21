@@ -1167,3 +1167,52 @@ test('archive pending recovery keeps invalid attachment markers and leaves uncer
   assert.ok(a.snapshot().files[0].error)
   a.dispose()
 })
+
+test('a Run declares it can answer only when the device supports ask_user, and the composer then answers the waiting question', async t => {
+  const f = fixture()
+  let supported = false
+  const a = f.make('a', { questions: async () => supported })
+  await f.load(a); t.after(() => a.dispose())
+  a.setDraft('first'); await a.submit()
+  assert.equal(f.calls.filter(call => call.url === '/sessions/a/runs' && call.body).at(-1).body.questions, undefined)
+  f.finish([...f.rows.keys()].at(-1))
+  // Support is read ahead; an upgraded device is noticed by a later check, never awaited by a submission.
+  supported = true
+  a.detach(); await f.load(a); await flushReads()
+  a.setDraft('second'); await a.submit()
+  const declared = f.calls.filter(call => call.url === '/sessions/a/runs' && call.body).at(-1)
+  assert.equal(declared.body.questions, true)
+  const runId = [...f.rows.keys()].at(-1)
+  const answers = []
+  f.intercept((url, body) => {
+    if (url === `/runs/${runId}/events?afterSeq=0`) return [{ seq: 1, at: '2026-12-20T00:00:00.000Z', kind: 'tool-started', requestId: 'q',
+      name: 'ask_user', arguments: { question: 'Which database?', options: ['SQLite', 'PostgreSQL'] } }]
+    if (url === `/runs/${runId}/questions/q/answer`) { answers.push(body.answer); return { requestId: 'q', answer: body.answer } }
+  })
+  await a.refresh(); await flushReads()
+  assert.deepEqual(a.snapshot().question, { runId, requestId: 'q', question: 'Which database?', options: ['SQLite', 'PostgreSQL'] })
+  const runsBefore = f.calls.filter(call => call.url === '/sessions/a/runs' && call.body).length
+  a.setDraft('  PostgreSQL please  '); await a.submit()
+  assert.deepEqual(answers, ['PostgreSQL please'])
+  assert.equal(f.calls.filter(call => call.url === '/sessions/a/runs' && call.body).length, runsBefore, 'answering never starts another Run')
+  assert.equal(a.snapshot().draft, '')
+  await a.answerQuestion('SQLite')
+  assert.deepEqual(answers, ['PostgreSQL please', 'SQLite'])
+})
+
+test('a lost answer race keeps the draft and explains that the question is already settled', async t => {
+  const f = fixture(), a = f.make('a')
+  f.rows.set('waiting', { ...recordedTraceRun('waiting'), status: 'running' })
+  f.intercept(url => {
+    if (url === '/runs/waiting/events?afterSeq=0') return [{ seq: 1, at: '2026-12-20T00:00:00.000Z', kind: 'tool-started', requestId: 'q',
+      name: 'ask_user', arguments: { question: 'Proceed?' } }]
+    if (url === '/runs/waiting/view') return { ...recordedTraceView('waiting'), status: 'provisional' }
+    if (url === '/runs/waiting/questions/q/answer') return Promise.reject(Object.assign(new Error('conflict'), { status: 409, code: 'question-answered' }))
+  })
+  await f.load(a); await flushReads(); t.after(() => a.dispose())
+  assert.equal(a.snapshot().question?.question, 'Proceed?')
+  a.setDraft('yes'); await a.submit()
+  assert.equal(a.snapshot().draft, 'yes')
+  assert.equal(a.snapshot().notice, '这个提问已在其他地方回答。')
+  assert.equal(a.snapshot().answering, false)
+})

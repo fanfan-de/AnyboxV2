@@ -59,6 +59,16 @@ Computer 适配在本轮依赖快照内创建，惰性打开原观察 scope；Op
 
 进程重启后，有观察的操作复用原结果。未观察的读取只允许当前仍启用且摘要相符的版本，缺失或变动返回 `skill-version-unavailable`，目录外名称返回 `skill-missing`。已记录写入意图却没有观察时，以 `tool-unavailable` 结束，不重发写入。
 
+## 向用户提问
+
+[准入](run.md#向用户提问)开放 `ask_user` 后，它和 Skill 工具一样走整批预检、操作意图、观察、事件和恢复游标，但不打开任何环境作用域，也不经过环境授权。调用参数是 `{ question, options? }`。执行内容就是等待回答，结果是 `{ answer }`。
+
+- `answer(runId, requestId, answer)` 只接受当前进程持有、正在等待的调用。回答成为该调用的耐久观察后才返回，所以成功响应表示回答已保存。
+- 同一调用先到的回答生效。相同文本的重复提交加入第一次回答，不同文本返回 `question-answered`。没有在等待的调用返回 `question-not-pending`，Run 不存在返回 `run-not-found`。
+- 取消 Run 或关闭服务时，等待随之结束，这次调用记为 `tool-cancelled`，不会再发模型请求。服务正常关闭后，这个 Run 以已取消结算。
+- 进程异常退出后，新的属主接管 Run。已有意图但没有观察的提问会重新进入等待。提问没有副作用，所以不会出现未知结果；已有观察的直接复用原回答。
+- 等待期间，Run 已经打开的资源保持不变，例如之前启动的进程和工作区占用，结束时照常释放。
+
 ## 结算、取消与关闭
 
 启动后先读取 Session 保存的 Run 和项目归属，验证原生上下文模式、绑定代与完整模型快照和 program 一致。执行结束时中止新操作，取消仍在途句柄，等待每个 `done` 和所有受管 Promise。已打开环境用 `<runId>:tool-environment-scope-close` 和 `intent.kind=tool-environment-cleanup` 保存关闭操作。`environments` 中每项保留 `environmentId`、`result`，多目标 scope 还包含 `targetId`。关闭观察提交后，各目标按自己的实际退出证明解除授权占用。Computer 适配终止并等待进程组，释放实例与工作区引用并报告剩余输出。随后执行 `program.close()`，等待取消状态写入，再请求 Session 原子结算。正常模型完成也关闭 scope。存储失败后仍继续清理。最终 `program.release()` 在清理和持久结算之后释放绑定租约。

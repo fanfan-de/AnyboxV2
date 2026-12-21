@@ -111,6 +111,20 @@ export function conversationClient(http: Http, redact?: (text: string) => string
       const result = runValue(await post('/runs/' + segment(run.id) + '/cancel', {}))
       if (result.id !== run.id || result.sessionId !== run.sessionId) throw invalid()
     },
+    /** Resolves once the server saved the answer as the waiting call's result. */
+    async answer(run: Run, requestId: string, answer: string) {
+      const value = await post('/runs/' + segment(run.id) + '/questions/' + segment(requestId) + '/answer', { answer })
+      if (!isCliObject(value) || value.requestId !== requestId || typeof value.answer !== 'string') throw invalid()
+      return value.answer
+    },
   }
+}
+
+/** Only an interactive terminal can answer ask_user, and only a server that advertises it receives the declaration. */
+export async function supportsQuestions(http: Http): Promise<boolean> {
+  try {
+    const info = await http.request('/api/v1/instance')
+    return isCliObject(info) && Array.isArray(info.capabilities) && info.capabilities.includes('user-questions.v1')
+  } catch { return false }
 }
 export type Conversations = ReturnType<typeof conversationClient>

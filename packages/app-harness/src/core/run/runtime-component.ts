@@ -15,8 +15,10 @@ import { sessionRunServiceKey } from '../session/port.js'
 import type { SessionRunPort, RunOperationStart, RunOperationObservation } from '../session/port.js'
 import type { NativeInitialization, PreparedRunProgram, RunHost, ProgramExitReport, OperationDescriptor, RunResumeRecord } from './program.js'
 import { runViewEvent } from './notifications.js'
-import { executeSkillTool, skillTools, withSkillTools } from '../skill/runtime.js'
+import { executeSkillTool, skillTools } from '../skill/runtime.js'
 import { skillsServiceKey, type SkillDocument, type SkillsPort } from '../skill/port.js'
+import { withRunTools } from './builtin-tools.js'
+import { askUserTool, questionError, questionTools, validateQuestionAnswer, type QuestionAnswer } from './questions.js'
 import { createWaiters } from './waiters.js'
 import { createToolEnvironmentCatalog } from '../tool-environments/registry.js'
 import { environmentCleanupObservationResult, legacyToolEnvironmentSnapshot, newEnvironmentCleanup, resolveEnvironmentCleanup } from '../tool-environments/history.js'
@@ -37,6 +39,8 @@ export interface RunRuntimePort {
   }): Promise<Run>
   recoverStoppedScopes(excludeRunIds: readonly string[], signal?: AbortSignal): Promise<{ readonly runIds: readonly string[]; readonly done: Promise<void> }>
   cancel(runId: string, reason: RunCancelReason): Promise<void>
+  /** Resolves after the answer is the durable observation of the waiting ask_user call. */
+  answer(runId: string, requestId: string, answer: string): Promise<QuestionAnswer>
   wait(runId: string, signal?: AbortSignal): Promise<Run | undefined>
   getView(runId: string): JsonValue | undefined
 }
@@ -45,6 +49,15 @@ interface ActiveRun {
   readonly started: Promise<Run>
   readonly finished: Promise<Run>
   cancel(reason: RunCancelReason): Promise<void>
+  answer(requestId: string, answer: string): Promise<QuestionAnswer>
+}
+/** One ask_user call of an owned Run. Only this process's owner can accept its answer. */
+interface PendingQuestion {
+  readonly operationId: string
+  answered?: string
+  accept(answer: string): void
+  readonly saved: Promise<void>
+  settle(error?: unknown): void
 }
 type Observed<T> = { kind: 'value'; value: T } | { kind: 'error'; error: unknown } | { kind: 'cleanup-failed'; value?: T }
 
@@ -240,7 +253,36 @@ export function createRunRuntimeComponent(inputs: RuntimeInputs, binding?: ToolE
             return route
           }
           const skillNames = new Set(skillTools(program.input).map(tool => tool.name))
+          const asksUser = questionTools(program.input).length > 0
+          // Built-in calls never open an environment scope or consult environment grants.
+          const builtin = (name: string) => skillNames.has(name) || asksUser && name === askUserTool.name
+          const questions = new Map<string, PendingQuestion>()
+          const settleQuestion = (operationId: string, error?: unknown) => {
+            for (const pending of questions.values()) if (pending.operationId === operationId) pending.settle(error)
+          }
+          // Waiting has no side effect, so after a restart the same unobserved question simply waits again.
+          const askUser = (request: ValidatedToolRequest, operationId: string): OwnedCall<ToolObservation> => {
+            if (controller.signal.aborted) return { result: Promise.reject(new RunFailure('tool-cancelled')), done: Promise.resolve(), cancel() {} }
+            let resolve!: (value: ToolObservation) => void, reject!: (error: unknown) => void
+            const result = new Promise<ToolObservation>((yes, no) => { resolve = yes; reject = no })
+            let settled = false, settleSaved!: (error?: unknown) => void
+            const saved = new Promise<void>((yes, no) => {
+              settleSaved = error => { if (settled) return; settled = true; if (error === undefined) yes(); else no(error) }
+            })
+            void saved.catch(() => {})
+            const pending: PendingQuestion = { operationId, saved, settle: error => settleSaved(error),
+              accept(answer) { pending.answered = answer; resolve({ name: request.name, result: { answer } }) } }
+            const stop = () => {
+              if (pending.answered !== undefined) return
+              reject(new RunFailure('tool-cancelled')); settleSaved(questionError('question-not-pending'))
+            }
+            controller.signal.addEventListener('abort', stop, { once: true })
+            void result.finally(() => controller.signal.removeEventListener('abort', stop)).catch(() => {})
+            questions.set(request.id, pending)
+            return { result, done: result.then(() => {}, () => {}), cancel: stop }
+          }
           const executeTool = (request: ValidatedToolRequest, operationId: string, resuming = false): OwnedCall<ToolObservation> => {
+            if (asksUser && request.name === askUserTool.name) return askUser(request, operationId)
             if (skillNames.has(request.name)) {
               return executeSkillTool(program.input, skillDocuments, deps[skillsServiceKey], request, resuming, controller.signal)
             }
@@ -273,7 +315,8 @@ export function createRunRuntimeComponent(inputs: RuntimeInputs, binding?: ToolE
           const persist = async <T>(work: () => Promise<T>): Promise<T> => {
             try { return await work() } catch (error) { stateFailed = true; controller.abort(); throw error }
           }
-          const perform = async <T>(operation: RunOperationStart, start: (resuming: boolean) => OwnedCall<T>, observeValue: (value: T) => RunOperationObservation): Promise<T> => {
+          const perform = async <T>(operation: RunOperationStart, start: (resuming: boolean) => OwnedCall<T>, observeValue: (value: T) => RunOperationObservation,
+            onObserved?: (observation: RunOperationObservation) => void): Promise<T> => {
             ensureRunning()
             const prior = await persist(() => records.getRunOperation(runId, operation.id))
             if (prior?.observation) {
@@ -284,7 +327,7 @@ export function createRunRuntimeComponent(inputs: RuntimeInputs, binding?: ToolE
               if (category && ['invalid-tool-request','limit-exceeded','tool-unavailable','computer-worker-upgrade-required','tool-timeout','tool-cancelled','tool-cleanup-failure','state-write-failure'].includes(category)) throw new RunFailure(category as ConstructorParameters<typeof RunFailure>[0])
               throw modelFailure(category as Parameters<typeof modelFailure>[0] ?? 'dependency-unavailable')
             }
-            if (operation.tool && !prior && !skillNames.has(operation.tool.name)) {
+            if (operation.tool && !prior && !builtin(operation.tool.name)) {
               if (authority && !legacyAuthority) {
                 const target = routeFor(operation.tool.name).grant.tool
                 const key = targetKey(target.environmentId, target.targetId)
@@ -339,6 +382,7 @@ export function createRunRuntimeComponent(inputs: RuntimeInputs, binding?: ToolE
               const committed = await records.getRunOperation(runId, operation.id)
               if (JSON.stringify(committed?.observation) !== JSON.stringify(observation)) { stateFailed = true; controller.abort(); throw error }
             }
+            onObserved?.(observation)
             if (observed.kind === 'cleanup-failed') throw modelFailure('cleanup-failure')
             if (observed.kind === 'error') throw operation.kind === 'tool' ? toolFailure(observed.error) : normalizeModelFailure(observed.error)
             ensureRunning()
@@ -351,7 +395,7 @@ export function createRunRuntimeComponent(inputs: RuntimeInputs, binding?: ToolE
             },
             async executeTools(requests, scheduling = 'serial', batchId) {
               if (scheduling !== 'serial') throw new RunFailure('invalid-tool-request')
-              const batch = validateToolBatch(requests, withSkillTools(program.initialization.tools, program.input), originalComputerNames(program.initialization)), output: ToolObservation[] = []
+              const batch = validateToolBatch(requests, withRunTools(program.initialization.tools, program.input), originalComputerNames(program.initialization)), output: ToolObservation[] = []
               if (manager) {
                 checkTargets()
                 if (!originalAccess) throw new RunFailure('tool-unavailable')
@@ -369,8 +413,13 @@ export function createRunRuntimeComponent(inputs: RuntimeInputs, binding?: ToolE
                     ...(bound?.workspaceBindingId && bound.originalName && bound.targetId ? { workspaceBindingId: bound.workspaceBindingId,
                       originalName: bound.originalName, toolId: bound.toolId, targetId: bound.targetId } : {}) } }
                 acceptedTools.add(operation.id)
-                const value = await track(perform<ToolObservation>(operation, resuming => executeTool(request, operation.id, resuming),
-                  value => ({ kind: 'value', tool: value })))
+                let value: ToolObservation
+                // An answer is reported as saved only once it is this call's durable observation.
+                try {
+                  value = await track(perform<ToolObservation>(operation, resuming => executeTool(request, operation.id, resuming),
+                    value => ({ kind: 'value', tool: value }),
+                    observation => settleQuestion(operation.id, observation.kind === 'value' ? undefined : questionError('question-unavailable'))))
+                } catch (error) { settleQuestion(operation.id, questionError('question-unavailable')); throw error }
                 const observation = toolObservation(request, value)
                 output.push(observation)
               }
@@ -476,7 +525,7 @@ export function createRunRuntimeComponent(inputs: RuntimeInputs, binding?: ToolE
                 const prior = await records.getRunOperation(runId,id)
                 if (!prior?.start.tool || prior.observation || stateFailed) continue
                 let observed: Observed<ToolObservation>
-                try { observed = await observe(manager ? executeTool(prior.start.tool, id, true) : environmentRun.execute(prior.start.tool, id, true)) }
+                try { observed = await observe(manager || builtin(prior.start.tool.name) ? executeTool(prior.start.tool, id, true) : environmentRun.execute(prior.start.tool, id, true)) }
                 catch (error) { observed = { kind: 'error', error } }
                 if (observed.kind === 'cleanup-failed') markCleanup('tool-cleanup-failure')
                 const fact: RunOperationObservation = observed.kind === 'value' ? {kind:'value',tool:observed.value}
@@ -557,6 +606,14 @@ export function createRunRuntimeComponent(inputs: RuntimeInputs, binding?: ToolE
               void write.catch(() => { stateFailed = true })
               return write.then(() => {})
             },
+            answer(requestId, answer) {
+              const pending = questions.get(requestId)
+              if (!pending || pending.answered === undefined && controller.signal.aborted) return Promise.reject(questionError('question-not-pending'))
+              // A retry with the same text joins the first answer; another client's different answer loses.
+              if (pending.answered === undefined) pending.accept(answer)
+              else if (pending.answered !== answer) return Promise.reject(questionError('question-answered'))
+              return pending.saved.then(() => Object.freeze({ requestId, answer }))
+            },
           }
           const revoked = () => { void entry.cancel('dependency-unavailable').catch(() => {}) }
           active.set(runId, entry)
@@ -575,6 +632,13 @@ export function createRunRuntimeComponent(inputs: RuntimeInputs, binding?: ToolE
           if (handedOff) return handedOff.cancel(reason)
           // Untransferred accepted Runs belong to Run admission; it must close the program first.
           if (run?.status === 'running' || run?.status === 'cancelling') return
+        },
+        async answer(runId, requestId, value) {
+          const answer = validateQuestionAnswer(value)
+          const entry = active.get(runId)
+          if (entry) return entry.answer(requestId, answer)
+          if (!await records.getRun(runId)) throw questionError('run-not-found')
+          throw questionError('question-not-pending')
         },
         wait: (id, signal) => waitFor(active.get(id)?.finished ?? rejected.get(id)?.finished ?? records.getRun(id), signal),
         getView: id => { const view = views.get(id); return view === undefined ? undefined : structuredClone(view) },

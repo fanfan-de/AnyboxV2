@@ -68,6 +68,8 @@ Anybox Harness 对话与轨迹明细共同挂载四协议各自的展示 v2 内�
 
 原生对话与轨迹明细只展示受 48KiB 预算约束的 v2 投影及截断提示，缺少投影时显示读取或不可用状态，不以保存的聚合回复降级；完整聚合文本只参与轨迹摘要与搜索，旧 dialogue-v1 的只读文本展示继续保留。
 
+Agent 用 [`ask_user`](../execution/run.md#向用户提问) 提问时，Composer 上方显示问题和建议选项。点击选项，或在输入框输入后发送，都会作为回答提交到 `/runs/:id/questions/:requestId/answer`。这时发送不会新建 Run，草稿里的图片和文件保留，回答失败时文字也保留。待回答的提问从进行中 Run 的 `tool-started` 事件推出（[纯函数](../../../packages/app-harness/src/web/user-questions.ts)），只认没有环境绑定的内置调用。提交 Run 时，只有所属服务声明了 `user-questions.v1`，页面才带上 `questions: true`。页面在打开会话时预先读取能力，提交时不等待这次查询。能力按连接缓存；不支持或读取失败时，每次提交后会重新检查，结果从下一条消息起生效。行为入口为 `tests/session-client.test.mjs`、`tests/session-view.test.mjs` 与 `tests/user-questions.test.mjs`。
+
 Composer 模型选择旁的上下文用量环显示所关注 Run 最新请求的用量，达到 75% 或 90% 分别提示接近或达到高占用。首包实测返回前可展示运行中的输入估算。同父并发且尚未选定 Run 时显示用量未知。有限额和完整实测才显示占用百分比，旧快照仅借用相同定义版本的公开限制。上下文轨迹对有效 JSON 缩进展示，保留原记号。模型调用详情显示各自的缓存命中和未命中 token。弹层使用原生 top layer，隐藏应用、切换轨迹和 dispose 时关闭并清理监听。弹层在查看成功节点且会话可写时提供“压缩上下文”及其进行中、完成和失败状态；`context-usage.ts` 的 `contextCompactionAction()` 是决定这一段内容的纯函数，动作由会话控制器的 `compactContext()` / `cancelCompaction()` 发出。对话中从摘要开始的轮次上方有可展开的“此前内容已压缩为摘要”标记，轨迹中该 Run 多一条“上下文摘要”明细；摘要正文由控制器按需读取，每条一次。交互与状态见 [Web 客户端设计](../../web-client-design.md#上下文压缩)；[会话面板测试](../../../tests/session-view.test.mjs)和[压缩客户端测试](../../../tests/context-compaction-client.test.mjs)覆盖弹层动作、标记、提交等待与拒绝提示、提示校验及旧执行设备的降级，[隔离浏览器验收宿主](../../../tests/helpers/context-compaction-browser-host.mjs)用四种协议的样本供常规、320px 和四分屏下检查。
 
 `ProtocolViewExchange.usage` 为展示 v2 的可选白名单数字，仅接纳安全非负整数，缺省仍兼容旧视图。四协议由自己的原生字段投影，Anthropic 输入包含缓存读取与创建，其他协议缓存属于已有输入子集不重复相加；实时流保留当前 exchange 的累积统计，终态从耐久原生记录重新派生，不跨请求求和。测试入口为 `tests/context-usage-projection.test.mjs`、`tests/context-usage.test.mjs` 与 `tests/session-view.test.mjs`。

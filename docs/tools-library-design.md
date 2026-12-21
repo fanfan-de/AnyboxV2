@@ -6,7 +6,7 @@ Agent 从[受信环境](tool-environments.md)取得工具。本页说明 Compute
 
 内置目录按功能组织。模型使用调用名和参数，Agent 偏好引用稳定 ID，执行端按版本与完整定义核对契约。这样可以保留已有配置，同时让不同模型协议共用一套工具。具体名称、默认项和依赖见[工具选择和历史](modules/tools/README.md#工具选择和历史)。
 
-[发行版 worker](modules/computers/worker-executor.md#发行版按系统选择工具)根据实际平台提供命令、文本文件、搜索、静态图片与系统查询。PTY、独立后台作业、PDF、notebook、用户问答等待、客户端联网搜索、子 Agent 和通用脚本编排尚未接入此工具库。
+[发行版 worker](modules/computers/worker-executor.md#发行版按系统选择工具)根据实际平台提供命令、文本文件、搜索、静态图片与系统查询。PTY、独立后台作业、PDF、notebook、客户端联网搜索、子 Agent 和通用脚本编排尚未接入此工具库。向用户提问不属于工具库，由 Agent 服务的内置工具 `ask_user` 提供，见 [Run](modules/execution/run.md#向用户提问)。
 
 ## 配置、快照和兼容
 

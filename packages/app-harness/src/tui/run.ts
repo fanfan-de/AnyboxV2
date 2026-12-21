@@ -1,4 +1,4 @@
-import { isCliFailure, isCliObject, type CliContext, type CliJson } from '@anybox/application-api/cli'
+import { cliExit, isCliFailure, isCliObject, type CliContext, type CliJson } from '@anybox/application-api/cli'
 import { setTimeout as delay } from 'node:timers/promises'
 import { decodeProtocolView } from '../core/view/decode.js'
 import { applicationBase, createHarnessCliHttp, redactCliData, segment } from '../cli/http.js'
@@ -43,6 +43,28 @@ export function toolSummary(event: CliJson): string | undefined {
   return lines.join('\n  ')
 }
 
+export interface TerminalQuestion { readonly requestId: string; readonly question: string; readonly options: readonly string[] }
+/** Only the built-in ask_user call is answered here; an environment tool of the same name carries a binding. */
+export function questionPrompt(event: CliJson): TerminalQuestion | undefined {
+  if (!isCliObject(event) || event.kind !== 'tool-started' || event.name !== 'ask_user' || event.environmentTool !== undefined ||
+    typeof event.requestId !== 'string' || !event.requestId) return
+  const args = isCliObject(event.arguments) ? event.arguments : {}
+  const question = typeof args.question === 'string' ? args.question.trim() : ''
+  if (!question) return
+  const options = Array.isArray(args.options) ? args.options.filter((value): value is string => typeof value === 'string' && value.trim() !== '').slice(0, 8) : []
+  return { requestId: event.requestId, question, options }
+}
+export function questionText(prompt: TerminalQuestion): string {
+  return ['? ' + prompt.question, ...prompt.options.map((option, index) => `  ${index + 1}. ${option}`),
+    prompt.options.length ? '  Type an answer, or a number to choose an option.' : '  Type an answer and press Enter.'].join('\n')
+}
+/** A bare option number selects that option; anything else is the answer text. */
+export function chosenAnswer(line: string, options: readonly string[]): string {
+  const text = line.trim().startsWith('//') ? line.trim().slice(1) : line.trim()
+  const index = /^[1-9]$/.test(text) ? Number(text) - 1 : -1
+  return options[index] ?? text
+}
+
 /** A disconnect stops observation only. Cancellation is a separate authenticated, one-shot request. */
 export async function observeRun(initial: Run, target: HarnessCliTarget, context: CliContext, ui: Terminal): Promise<Run | undefined> {
   const lifetime = new AbortController()
@@ -50,6 +72,7 @@ export async function observeRun(initial: Run, target: HarnessCliTarget, context
   const http = createHarnessCliHttp(target, signal)
   const base = applicationBase + '/runs/' + segment(initial.id)
   let seq = 0, current = initial, cancelling = false
+  let question: TerminalQuestion | undefined
   const redact = (text: string) => text.replaceAll(target.token, '[REDACTED]')
   async function render(run: Run) {
     current = run
@@ -65,7 +88,11 @@ export async function observeRun(initial: Run, target: HarnessCliTarget, context
       for (const item of events) {
         if (!isCliObject(item) || typeof item.seq !== 'number' || !Number.isSafeInteger(item.seq) || item.seq <= seq) continue
         seq = item.seq
-        const summary = toolSummary(redactCliData(item, target.token))
+        const event = redactCliData(item, target.token)
+        const asked = questionPrompt(event)
+        if (asked) { question = asked; await ui.write(questionText(asked)); continue }
+        if (question && isCliObject(event) && (event.kind === 'tool-observed' || event.kind === 'tool-failed') && event.requestId === question.requestId) question = undefined
+        const summary = toolSummary(event)
         if (summary) await ui.write(summary)
       }
     }
@@ -75,7 +102,7 @@ export async function observeRun(initial: Run, target: HarnessCliTarget, context
       else await ui.write('✗ ' + run.status + (typeof run.errorCategory === 'string' ? ' · ' + run.errorCategory : ''))
     } else {
       const text = responseText(await optional('/view'), run)
-      await ui.preview('◐ ' + run.status + ' · /cancel  /exit' + (text ? '\n' + redact(text).slice(-3600) : ''))
+      await ui.preview((question ? '? Waiting for your answer' : '◐ ' + run.status) + ' · /cancel  /exit' + (text ? '\n' + redact(text).slice(-3600) : ''))
     }
   }
   async function observe() {
@@ -100,6 +127,13 @@ export async function observeRun(initial: Run, target: HarnessCliTarget, context
           cancelling = true
           await conversationClient(http).cancel(current)
           await ui.write('◐ Cancellation requested. Waiting for actual exit…')
+        }
+      } else if (result.trim() && question && !terminal(current)) {
+        const asked = question
+        try { await conversationClient(http).answer(current, asked.requestId, chosenAnswer(result, asked.options)) }
+        catch (error) {
+          if (!isCliFailure(error) || signal.aborted) throw error
+          await ui.write(error.exitCode === cliExit.conflict ? '✗ This question is no longer waiting or was answered elsewhere.' : '✗ ' + error.message)
         }
       } else if (result.trim()) await ui.write('Run in progress. Use /cancel to stop it or /exit to disconnect.')
     }

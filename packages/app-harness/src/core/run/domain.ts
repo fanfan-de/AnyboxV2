@@ -148,6 +148,8 @@ export interface RunInput {
   readonly images?: readonly { readonly assetId: string }[]
   readonly files?: readonly { readonly snapshotId: string }[]
   readonly idempotencyKey: string
+  /** The submitting client can answer ask_user for this Run. */
+  readonly questions?: boolean
 }
 
 export type RunOutcome = (
@@ -170,7 +172,9 @@ export function validateRunInput(input: RunInput): RunInput {
     throw new TypeError('invalid input images')
   }
   if (typeof input?.input !== 'string' || (!input.input.trim() && !images.length && !files.length)) throw new TypeError('input must contain text, images or files')
+  if (input.questions !== undefined && typeof input.questions !== 'boolean') throw new TypeError('questions must be a boolean')
   return Object.freeze({
+    ...(input.questions ? { questions: true } : {}),
     sessionId: nonEmpty(input?.sessionId, 'sessionId'),
     ...(input?.modelId === undefined ? {} : { modelId: nonEmpty(input.modelId, 'modelId') }),
     parentNodeId: input?.parentNodeId === null ? null : nonEmpty(input?.parentNodeId, 'parentNodeId'),

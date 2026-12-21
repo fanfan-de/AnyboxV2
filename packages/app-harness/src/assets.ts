@@ -43,6 +43,7 @@ export const harnessAssets: readonly ApplicationAsset[] = [
   { path: '/applications/harness/web/session-client.js', file: fileURLToPath(new URL('./web/session-client.js', import.meta.url)), type: 'text/javascript; charset=utf-8' },
   { path: '/applications/harness/web/run-change-client.js', file: fileURLToPath(new URL('./web/run-change-client.js', import.meta.url)), type: 'text/javascript; charset=utf-8' },
   { path: '/applications/harness/web/tool-trace.js', file: fileURLToPath(new URL('./web/tool-trace.js', import.meta.url)), type: 'text/javascript; charset=utf-8' },
+  { path: '/applications/harness/web/user-questions.js', file: fileURLToPath(new URL('./web/user-questions.js', import.meta.url)), type: 'text/javascript; charset=utf-8' },
   { path: '/applications/harness/web/run-trace.js', file: fileURLToPath(new URL('./web/run-trace.js', import.meta.url)), type: 'text/javascript; charset=utf-8' },
   { path: '/applications/harness/web/trajectory.js', file: fileURLToPath(new URL('./web/trajectory.js', import.meta.url)), type: 'text/javascript; charset=utf-8' },
   { path: '/applications/harness/web/trajectory-view.js', file: fileURLToPath(new URL('./web/trajectory-view.js', import.meta.url)), type: 'text/javascript; charset=utf-8' },

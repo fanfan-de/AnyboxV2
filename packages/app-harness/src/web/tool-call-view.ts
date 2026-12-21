@@ -4,6 +4,7 @@ import { runTrace, traceElapsed } from './run-trace.js'
 import { isBuiltinLibraryTool, isSkillTool } from './tool-trace.js'
 import { imageURL } from './image-client.js'
 import { runFailureHint } from './client-errors.js'
+import { isQuestionTool } from './user-questions.js'
 
 const record = (value: unknown): Readonly<Record<string, unknown>> | undefined =>
   value && typeof value === 'object' && !Array.isArray(value) ? value as Readonly<Record<string, unknown>> : undefined
@@ -159,6 +160,7 @@ const oneLine = (value: string): string => value.replace(/\s+/g, ' ').trim()
 export function toolDisplayName(name: string): string {
   if (name === 'bash') return 'Bash'
   if (name === 'apply_patch') return 'Apply Patch'
+  if (name === 'ask_user') return '向用户提问'
   for (const [prefix, source] of [['codex_', 'Codex'], ['claude_code_', 'Claude Code'], ['deepseek_harness_', 'DeepSeek Harness']]) {
     if (name.startsWith(prefix)) return `${source} · ${name.slice(prefix.length)}`
   }
@@ -180,7 +182,8 @@ export function summarizeToolRequest(request: ToolRequestView, fact?: ToolTrace,
   const args = parseToolArguments(request.arguments)
   let preview = isBashTrace(fact) ? oneLine(fact.command) : isApplyPatchTrace(fact) ? '补丁请求' :
     !args ? '参数生成中' : name === 'bash' && typeof args.command === 'string' ? oneLine(args.command) :
-      name === 'apply_patch' ? '补丁请求' : isBuiltinLibraryTool(name, fact) ? argumentPreview(args) : '工具请求'
+      name === 'apply_patch' ? '补丁请求' : name === 'ask_user' && typeof args.question === 'string' ? oneLine(args.question)
+        : isBuiltinLibraryTool(name, fact) ? argumentPreview(args) : '工具请求'
   if (!fact) {
     const awaitingFacts = readiness !== 'failed' && (readiness === 'loading' || runStatus === 'running' || runStatus === 'cancelling')
     const statusLabel = readiness === 'failed' ? '执行记录读取失败' : awaitingFacts ? '执行事实待同步' : '执行结果未记录'
@@ -201,6 +204,7 @@ export function summarizeToolRequest(request: ToolRequestView, fact?: ToolTrace,
   if (isLibraryToolTrace(fact)) {
     const value = record(fact.result), changes = fileFacts(value?.changes), pending = fileFacts(value?.pending, true)
     const skill = isSkillTool(fact), note = record(skill ? value?.error : value?.diagnostic)
+    if (isQuestionTool(fact) && typeof value?.answer === 'string') preview = '回答：' + oneLine(value.answer)
     if (skill) {
       const skillName = fact.name === 'read_skill' ? fact.arguments.name : value?.name
       if (typeof skillName === 'string') preview = '/' + oneLine(skillName)

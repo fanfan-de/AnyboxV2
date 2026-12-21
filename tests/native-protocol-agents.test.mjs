@@ -996,3 +996,100 @@ test('adding a skill to legacy history without a managed tool fingerprint rebuil
     assert.match(JSON.stringify(state.requests[1].tools), /read_skill/)
   } finally { await f.close(); rmSync(directory, { recursive: true, force: true }) }
 })
+
+async function untilEvent(f, runId, match) {
+  for (let attempt = 0; attempt < 500; attempt++) {
+    const found = (await f.harness.getRunEvents(runId))?.find(match)
+    if (found) return found
+    await new Promise(resolve => setTimeout(resolve, 10))
+  }
+  assert.fail('the Run did not reach the expected event')
+}
+const asksUser = event => event.kind === 'tool-started' && event.call.name === 'ask_user'
+
+for (const protocolId of Object.keys(factories)) test(`${protocolId}: ask_user waits for the user's answer and returns it to the model`, async () => {
+  const directory = mkdtempSync(join(tmpdir(), 'anybox-ask-user-'))
+  const question = { question: 'Which database should the service use?', options: ['SQLite', 'PostgreSQL'] }
+  const state = { secrets: new Map(), requests: [], responses: [answer(protocolId, 'plain'),
+    toolResponse(protocolId, 'ask_user', 'ask', question), answer(protocolId, 'chosen')] }
+  const f = await host(directory, protocolId, state)
+  try {
+    const session = await f.harness.createSession(f.project.id, 'assistant', 'default')
+    // A client that has not declared it can answer never receives the tool.
+    const plain = await run(f, session.id, null, 'No question here')
+    assert.ok(!state.requests[0].tools.map(declaredName).includes('ask_user'))
+    assert.equal(plain.nativeInput.questions, undefined)
+
+    const accepted = await f.harness.startRun({ sessionId: session.id, parentNodeId: plain.resultNodeId, input: 'Pick the database with me',
+      idempotencyKey: 'question', questions: true })
+    const started = await untilEvent(f, accepted.id, asksUser)
+    assert.ok(state.requests[1].tools.map(declaredName).includes('ask_user'))
+    assert.deepEqual(started.call.arguments, question)
+    assert.equal(state.requests.length, 2, 'the Run waits without another model request')
+    // A retry joins the first answer; a different concurrent answer loses.
+    const [first, retry, other] = await Promise.allSettled([f.harness.answerQuestion(accepted.id, 'ask', '  PostgreSQL  '),
+      f.harness.answerQuestion(accepted.id, 'ask', 'PostgreSQL'), f.harness.answerQuestion(accepted.id, 'ask', 'SQLite')])
+    assert.deepEqual(first.value, { requestId: 'ask', answer: 'PostgreSQL' })
+    assert.deepEqual(retry.value, { requestId: 'ask', answer: 'PostgreSQL' })
+    assert.equal(other.reason.code, 'question-answered')
+    const settled = await f.harness.waitRun(accepted.id)
+    assert.equal(settled.status, 'completed', JSON.stringify(settled))
+    assert.deepEqual(settled.nativeInput.questions, { version: 1 })
+    assert.match(JSON.stringify(state.requests[2]), /PostgreSQL/)
+    const observed = (await f.harness.getRunEvents(accepted.id)).filter(event => event.kind === 'tool-observed')
+    assert.deepEqual(observed.map(event => [event.name, event.result]), [['ask_user', { answer: 'PostgreSQL' }]])
+    await assert.rejects(f.harness.answerQuestion(accepted.id, 'ask', 'PostgreSQL'), { code: 'question-not-pending' })
+    await assert.rejects(f.harness.answerQuestion('missing-run', 'ask', 'PostgreSQL'), { code: 'run-not-found' })
+    assert.equal(await f.root.get('local-storage').read(reader => reader.get('SELECT COUNT(*) AS count FROM harness_computer_operations').count), 0)
+  } finally { await f.close(); rmSync(directory, { recursive: true, force: true }) }
+})
+
+test('a model without tool support never receives ask_user even when the client can answer', async () => {
+  const directory = mkdtempSync(join(tmpdir(), 'anybox-ask-user-no-tools-'))
+  const state = { secrets: new Map(), requests: [], responses: [answer('chat-completions', 'plain')] }
+  const f = await host(directory, 'chat-completions', state, { tools: false })
+  try {
+    const session = await f.harness.createSession(f.project.id, 'assistant', 'default')
+    const accepted = await f.harness.startRun({ sessionId: session.id, parentNodeId: null, input: 'Hello', idempotencyKey: 'plain', questions: true })
+    const settled = await f.harness.waitRun(accepted.id)
+    assert.equal(settled.status, 'completed')
+    assert.equal(settled.nativeInput.questions, undefined)
+    assert.ok(!(state.requests[0].tools ?? []).map(declaredName).includes('ask_user'))
+  } finally { await f.close(); rmSync(directory, { recursive: true, force: true }) }
+})
+
+test('cancelling a Run while ask_user waits settles it without a tool result and refuses a late answer', async () => {
+  const directory = mkdtempSync(join(tmpdir(), 'anybox-ask-user-cancel-'))
+  const state = { secrets: new Map(), requests: [], responses: [toolResponse('chat-completions', 'ask_user', 'ask', { question: 'Proceed?' })] }
+  const f = await host(directory, 'chat-completions', state)
+  try {
+    const session = await f.harness.createSession(f.project.id, 'assistant', 'default')
+    const accepted = await f.harness.startRun({ sessionId: session.id, parentNodeId: null, input: 'Ask first', idempotencyKey: 'cancel', questions: true })
+    await untilEvent(f, accepted.id, asksUser)
+    await f.harness.cancelRun(accepted.id)
+    const settled = await f.harness.waitRun(accepted.id)
+    assert.equal(settled.status, 'cancelled')
+    const events = await f.harness.getRunEvents(accepted.id)
+    assert.ok(events.some(event => event.kind === 'tool-failed' && event.name === 'ask_user' && event.category === 'tool-cancelled'))
+    assert.ok(!events.some(event => event.kind === 'tool-observed'))
+    await assert.rejects(f.harness.answerQuestion(accepted.id, 'ask', 'yes'), { code: 'question-not-pending' })
+    assert.equal(state.requests.length, 1, 'no model request follows a cancelled question')
+  } finally { await f.close(); rmSync(directory, { recursive: true, force: true }) }
+})
+
+test('closing the service while ask_user waits stops the Run instead of waiting for an answer', async () => {
+  const directory = mkdtempSync(join(tmpdir(), 'anybox-ask-user-close-'))
+  const state = { secrets: new Map(), requests: [], responses: [toolResponse('chat-completions', 'ask_user', 'ask', { question: 'Proceed?' })] }
+  let f = await host(directory, 'chat-completions', state)
+  try {
+    const session = await f.harness.createSession(f.project.id, 'assistant', 'default')
+    const accepted = await f.harness.startRun({ sessionId: session.id, parentNodeId: null, input: 'Ask first', idempotencyKey: 'close', questions: true })
+    await untilEvent(f, accepted.id, asksUser)
+    await f.close()
+    f = await host(directory, 'chat-completions', state)
+    const stored = await f.harness.getRun(accepted.id)
+    assert.equal(stored.status, 'cancelled')
+    await assert.rejects(f.harness.answerQuestion(accepted.id, 'ask', 'yes'), { code: 'question-not-pending' })
+    assert.equal(state.requests.length, 1)
+  } finally { await f.close(); rmSync(directory, { recursive: true, force: true }) }
+})

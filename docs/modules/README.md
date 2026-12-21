@@ -120,7 +120,7 @@ Models 配置库、目录缓存库和业务 SQLite 是三套独立连接，不�
 | worker 附着迁移域 | `computer-worker-attachments` v1 | 独立 worker 服务的 harness server 记录、作用域上限与凭据意图；单元凭证只在系统凭据命名空间 |
 | Run 根初始化 | `NativeInitialization` v2 / `tool-library-v1` | 复制 Session 工具快照；旧 v1 / `known-tools-v1` 定义与 JSON 保持原样 |
 | 用户级 Skill | [skills](./skills/skills.md) v1，记录停用项 | Run 输入可选 skills v1，旧记录保持原样 |
-| Run 原始输入 | `NativeRunInput` v3，保存 raw/text/template/images/files | v1 无附件，v2 只有图片；文件正文另存快照并进入本轮原生请求 |
+| Run 原始输入 | `NativeRunInput` v3，保存 raw/text/template/images/files；可选 `questions` v1 记录这次 Run 提供了 [`ask_user`](./execution/run.md#向用户提问) | v1 无附件，v2 只有图片；文件正文另存快照并进入本轮原生请求 |
 | 四协议驱动 / 应用绑定 | 驱动 2.1.0、Loop 1.3.0、原生记录 v2 | 读取 Loop 1.0/1.1/1.2/1.3；双读旧文本 v1，仍检查账户、模型和执行语义兼容 |
 | 资源迁移域 | `image-assets` v1、`project-files` v1 | 使用既有业务连接，与接受 Run 同事务保留；失败和取消不释放已接受引用 |
 | 项目迁移域 | `projects` v2 | 项目绑定一个 Computer 附着，同一路径可在不同单元各登记一次；旧项目迁入时绑定 `local:computer` |

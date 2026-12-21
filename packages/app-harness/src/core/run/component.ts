@@ -4,7 +4,9 @@ import { environmentError, type ExecutionEnvironmentManager } from '@anybox/exec
 import { modelsSettingsServiceKey, nativeSearchTool, type ModelsSettingsService } from '@anybox/models'
 import type { FileContent } from '../project-files/domain.js'
 import { skillsServiceKey, type SkillsPort } from '../skill/port.js'
-import { skillTools, prepareRunSkills, runSkills, skillSelection } from '../skill/runtime.js'
+import { prepareRunSkills, runSkills, skillSelection, withSkillTools } from '../skill/runtime.js'
+import { runBuiltinTools } from './builtin-tools.js'
+import { prepareRunQuestions, type QuestionAnswer } from './questions.js'
 import type { Component } from '@nya/core'
 import { isDeepStrictEqual } from 'node:util'
 import type { JsonValue, ModelsService, NativeContinuation } from '@anybox/models'
@@ -51,6 +53,8 @@ export interface RunAdmissionPort {
 export interface RunPort {
   startRun(input: RunInput): Promise<Run>
   cancelRun(id: string): Promise<Run | undefined>
+  /** Answers the ask_user call that is waiting in an active Run. */
+  answerQuestion(runId: string, requestId: string, answer: string): Promise<QuestionAnswer>
   waitRun(id: string, signal?: AbortSignal): Promise<Run | undefined>
   getView(id: string): JsonValue | undefined
 }
@@ -322,9 +326,11 @@ export function createRunComponent(inputs: RuntimeInputs, agents: readonly Agent
             const skillDocuments = assembly && (modelSupportsTools || selected) ? await deps[skillsServiceKey].snapshot(controller.signal, !!selected) : []
             const skills = prepareRunSkills(selected, skillDocuments, initialization.tools, modelSupportsTools,
               !!assembly && deps[skillsServiceKey].configured)
-            const nativeInput: NativeRunInput = Object.freeze({ schemaVersion: 3, raw: input.input,
+            const skilledInput: NativeRunInput = Object.freeze({ schemaVersion: 3, raw: input.input,
               ...(skills ? { skills } : {}),
               text: template ? template.content.replace('{{input}}', () => input.input) : input.input, images: Object.freeze(images), files: Object.freeze(files), template })
+            const questions = prepareRunQuestions(input.questions === true, withSkillTools(initialization.tools, skilledInput), modelSupportsTools)
+            const nativeInput: NativeRunInput = questions ? Object.freeze({ ...skilledInput, questions }) : skilledInput
             const id = inputs.newId()
             const parentNodeId = input.parentNodeId
             // A completed summary of the parent replaces its history; the process-local context it would bypass is not consulted.
@@ -347,8 +353,8 @@ export function createRunComponent(inputs: RuntimeInputs, agents: readonly Agent
               history = await records.loadNativeHistory(session.id, parentNodeId)
               if (!history) throw treeError('invalid-history')
               // A pre-managed checkpoint cannot prove that its native declarations
-              // include the current Skill tools. Re-encode its application history.
-              const legacySkillMismatch = skillTools(nativeInput).length > 0 && history.modelSnapshot.managedToolFingerprint === undefined
+              // include the current built-in tools. Re-encode its application history.
+              const legacySkillMismatch = runBuiltinTools(nativeInput).length > 0 && history.modelSnapshot.managedToolFingerprint === undefined
               if (!legacySkillMismatch && history.modelSnapshot.modelId === modelId && history.binding.protocolId === protocolId) {
                 try { return await prepareProgram({ ...preparation, history }) }
                 catch (error) { if (!incompatibleHistory(error)) throw error }
@@ -481,6 +487,13 @@ export function createRunComponent(inputs: RuntimeInputs, agents: readonly Agent
           if (opening) { opening.abort(); return records.requestCancellation(id, inputs.now()) }
           await runtime.cancel(id, 'user-requested')
           return records.getRun(id)
+        },
+        async answerQuestion(runId, requestId, answer) {
+          // A Run resumed after a restart owns its waiting question once the handoff settles.
+          await waitForRecoveryReady(recoveryReady)
+          const handoff = handoffs.get(runId)
+          if (handoff) await handoff.catch(() => {})
+          return runtime.answer(runId, requestId, answer)
         },
         async waitRun(id, signal) {
           signal?.throwIfAborted()

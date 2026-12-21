@@ -98,6 +98,8 @@ export interface HarnessServerApiCommands extends Pick<SessionPort, 'searchProje
   getRunEnvironmentAccess?: SessionPort['getRunEnvironmentAccess']
   getRunEvents(id: string, afterSeq?: number): Promise<readonly RunEvent[] | undefined>
   cancelRun(id: string): Promise<Run | undefined>
+  /** Absent in compositions that cannot own a waiting ask_user call. */
+  answerQuestion?(runId: string, requestId: string, answer: string): Promise<{ readonly requestId: string; readonly answer: string }>
   startContextCompaction(sessionId: string, nodeId: string): Promise<CompactionStatus>
   getContextCompactionStatus(sessionId: string, nodeId: string): Promise<CompactionStatus>
   cancelContextCompaction(sessionId: string, nodeId: string): Promise<CompactionStatus>
@@ -1075,10 +1077,13 @@ export function createHarnessServerHttpHandler(initialCommands: HarnessServerApi
       }
       const createRunMatch = /^\/api\/v1\/sessions\/([^/]+)\/runs$/.exec(path)
       if (method === 'POST' && createRunMatch) {
-        const body = await requestObject(request, ['parentNodeId', 'input', 'images', 'files', 'idempotencyKey', 'modelId'])
+        const body = await requestObject(request, ['parentNodeId', 'input', 'images', 'files', 'idempotencyKey', 'modelId', 'questions'])
         if (body.images !== undefined && (!Array.isArray(body.images) || body.images.length > imageLimits.maxImages || body.images.some(image =>
           !image || typeof image !== 'object' || Array.isArray(image) || Object.keys(image).some(key => key !== 'assetId') || typeof image.assetId !== 'string' || !image.assetId || image.assetId.length > 1024))) throw failure(400, 'invalid-input')
+        if (body.questions !== undefined && typeof body.questions !== 'boolean') throw failure(400, 'invalid-input')
         const run = await commands.startRun({
+          // Only a composition that can deliver answers offers ask_user.
+          ...(body.questions === true && commands.answerQuestion ? { questions: true } : {}),
           sessionId: decodeURIComponent(createRunMatch[1]),
           parentNodeId: body.parentNodeId as string | null,
           input: body.input as string,
@@ -1158,6 +1163,13 @@ export function createHarnessServerHttpHandler(initialCommands: HarnessServerApi
         json(response, 200, runView(run))
         return
       }
+      const answerMatch = /^\/api\/v1\/runs\/([^/]+)\/questions\/([^/]+)\/answer$/.exec(path)
+      if (method === 'POST' && answerMatch && commands.answerQuestion) {
+        const body = await requestObject(request, ['answer'])
+        if (typeof body.answer !== 'string') throw failure(400, 'invalid-input')
+        json(response, 200, await commands.answerQuestion(decodeURIComponent(answerMatch[1]), decodeURIComponent(answerMatch[2]), body.answer))
+        return
+      }
       throw failure(404, 'not-found')
     })().catch(error => {
       const safe = knownFailure(error)
@@ -1178,6 +1190,7 @@ export function createHarnessServerHttpHandler(initialCommands: HarnessServerApi
       return [...(typeof current.listProjectWorkspaces === 'function' ? ['projects.workspaces.v1'] : []), ...(current.environmentManagement ? ['agent-environment-access.v1'] : []), ...(current.mcpConnections ? ['mcp-environment.v1'] : []), ...(current.listComputerEnvironments ? ['computer-environments'] : []), ...(current.directoryBrowsingSupported?.() ? ['projects.browse'] : []),
         ...(current.directoryCreationSupported?.() ? ['projects.create-directory'] : []),
         ...(current.skills ? ['skills.v1'] : []),
+        ...(typeof current.answerQuestion === 'function' ? ['user-questions.v1'] : []),
         ...(current.localDirectorySelectionSupported?.() === true ? ['projects.local-directories'] : [])]
     },
     notifyRunChange(change) {

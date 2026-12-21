@@ -16,7 +16,7 @@
 
 ## 后续范围
 
-- C5 先完成 [H-03 审批和用户提问](harness-todo.md)，再接入服务端决策，验证多个客户端竞争、断开、撤销和后台任务等待。按需加入分支浏览、上下文压缩、附件、工作区与工具环境选择，沿用服务端授权。
+- C5 按需加入分支浏览、上下文压缩、附件、工作区与工具环境选择，沿用服务端授权。交互模式已能回答 Agent 的提问，见[使用手册](cli.md#在终端使用-harness)。
 - C6 处理安装包命令发现、版本占用和卸载保护，补足 Windows ACL 与本机通信机制，在 Linux、macOS、Windows 上验收安装、升级、信号和真实 Vault。当前测试不能替代 Electron 成品验收。
 
 现行使用和退出规则集中在[使用手册](cli.md)，组件资源由[独立监听](modules/web/harness-listener.md)和[访问管理](modules/web/harness-access.md)说明。

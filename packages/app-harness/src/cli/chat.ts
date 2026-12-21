@@ -4,7 +4,7 @@ import { resolve } from 'node:path'
 import { cliExit, cliFailure, isCliFailure, type CliContext, type CliInvocation } from '@anybox/application-api/cli'
 import { createHarnessCliHttp, segment } from './http.js'
 import { targetConfigPath, type HarnessCliTarget } from './config.js'
-import { conversationClient, type Conversations, type Project, type Session, type Position } from './conversations.js'
+import { conversationClient, supportsQuestions, type Conversations, type Project, type Session, type Position } from './conversations.js'
 import { recentSession } from './recent.js'
 import { submitRun, watch, type Http } from './runs.js'
 import { plain } from '../tui/display.js'
@@ -180,6 +180,8 @@ async function interactive(options: Options, context: CliContext, ui: Terminal, 
   ].join('\n'))
   const save = () => recent.save(state.session.id, state.active?.id ?? state.parent)
   await status()
+  // Print mode never declares this, so a scripted Run is never offered a question it cannot answer.
+  const questions = await supportsQuestions(http)
   for (;;) {
     try {
       if (state.active) {
@@ -218,7 +220,7 @@ async function interactive(options: Options, context: CliContext, ui: Terminal, 
       }
       const requestId = randomUUID()
       await ui.write('Request ' + requestId)
-      state.active = await submitRun(http, state.session.id, state.parent, !initialPrompt && line.startsWith('//') ? line.slice(1) : line, requestId)
+      state.active = await submitRun(http, state.session.id, state.parent, !initialPrompt && line.startsWith('//') ? line.slice(1) : line, requestId, undefined, questions)
       await save()
     } catch (error) {
       if (ui.signal.aborted || !isCliFailure(error) || state.active || ![2, 4, 5].includes(error.exitCode)) throw error

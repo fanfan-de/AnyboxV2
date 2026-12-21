@@ -16,6 +16,7 @@ import type { ImageRenewal } from './image-client.js'
 import { validateImageBatch } from '../core/image/limits.js'
 import type { SessionDefaults } from '../core/session/domain.js'
 import { runFailureHint } from './client-errors.js'
+import { pendingQuestion, type PendingQuestion } from './user-questions.js'
 
 export interface BrowserStorage { getItem(key: string): string | null; setItem(key: string, value: string): void }
 export const pendingKey = 'anybox.web.v3.pending'
@@ -101,6 +102,9 @@ export interface SessionSnapshot {
   readonly compacting: boolean
   /** Whether the current notice is the context-limit refusal, which offers its own next steps. */
   readonly contextLimit: boolean
+  /** The ask_user call a running Run waits on. Sending the composer text answers it. */
+  readonly question?: PendingQuestion
+  readonly answering: boolean
 }
 export interface FileMention { readonly start: number; readonly end: number; readonly text: string }
 /** The target and original chip are captured before a sidebar action can outlive its composer. */
@@ -148,6 +152,7 @@ export interface SessionController {
   dispose(): void
   submit(): Promise<void>
   cancel(id: string): Promise<void>
+  answerQuestion(answer: string): Promise<void>
   toggleTrace(id: string): void
   navigate(id: string | null, draft?: string, images?: readonly ImageRef[], files?: readonly FileRef[]): Promise<void>
   focusRun(id: string): void
@@ -169,6 +174,8 @@ export interface SessionEnvironment {
   readonly models?: () => readonly RunnableModelSummary[]
   readonly position?: SessionPosition
   readonly savePosition?: (value: SessionPosition) => void
+  /** Whether this Session's server delivers answers to ask_user; unknown or failed checks count as no. */
+  readonly questions?: () => Promise<boolean>
 }
 
 /** One controller per Session. A view may detach while its already-issued write still settles. */
@@ -213,6 +220,13 @@ export function createSessionController(ref: SessionRef, env: SessionEnvironment
   const readOnly = () => !session || Boolean(session.archivedAt) || session.historyMode === 'dialogue-v1'
   const attached = () => listener !== undefined
   const emit = () => listener?.()
+  let answering = false
+  // Read ahead so a submission never waits on discovery; an unknown result does not declare the capability.
+  let questionsSupported = false
+  const checkQuestions = () => {
+    if (!env.questions) return
+    void env.questions().then(supported => { questionsSupported = supported === true }, () => { questionsSupported = false })
+  }
   const uploads = createImageUploads({ sessionId: ref.sessionId, drafts, newId: env.newId, changed: emit,
     upload: (file, signal) => env.uploadImage ? env.uploadImage(ref.sessionId, file, signal) : Promise.reject(new Error('图片上传暂不可用。')),
     error: error => {
@@ -576,6 +590,7 @@ export function createSessionController(ref: SessionRef, env: SessionEnvironment
         ...(submission.files?.length ? { files: submission.files.map(file => ({ snapshotId: file.snapshotId })) } : {}),
         ...(submission.images?.length ? { images: submission.images.map(image => ({ assetId: image.assetId })) } : {}),
         ...(submission.modelId !== undefined ? { modelId: submission.modelId } : {}),
+        ...(questionsSupported ? { questions: true } : {}),
       })
       if (accepted.sessionId !== ref.sessionId) throw new Error('session mismatch')
       adopt(accepted)
@@ -600,7 +615,7 @@ export function createSessionController(ref: SessionRef, env: SessionEnvironment
         }
         if (pending()?.idempotencyKey === submission.idempotencyKey) save(undefined)
       }
-    } finally { submittingParent = undefined; finishWrite(); void readCompaction() }
+    } finally { submittingParent = undefined; finishWrite(); void readCompaction(); checkQuestions() }
   }
   const recover = async (version: number) => {
     const submission = pending()
@@ -622,13 +637,31 @@ export function createSessionController(ref: SessionRef, env: SessionEnvironment
       save(undefined)
     } else await submitStored(submission)
   }
+  /** The Run keeps waiting until the device saves the answer as the call's result. */
+  const answer = async (text: string): Promise<boolean> => {
+    const question = pendingQuestion(runs, events, position.focusedRunId), value = text.trim()
+    if (!question || !value || answering) return false
+    answering = true; notice = ''; emit()
+    try {
+      await env.api(`/runs/${encodeURIComponent(question.runId)}/questions/${encodeURIComponent(question.requestId)}/answer`, { answer: value })
+      return true
+    } catch (error) {
+      notice = isApiError(error) && error.code === 'question-answered' ? '这个提问已在其他地方回答。'
+        : isApiError(error) && error.code === 'question-not-pending' ? '这个提问已经结束，无需再回答。' : env.messageFor(error)
+      return false
+    } finally {
+      answering = false; refreshAgain = true; emit()
+      if (!env.hidden()) void controller.refresh()
+    }
+  }
   const controller: SessionController = {
     snapshot: () => ({ session, runs, run: runs.find(item => item.id === position.focusedRunId), position,
       path: pathNodes, children, moreChildren: Boolean(childCursor), pending: pending(), busy, loading, notice, defaultModelId, savingDefaultModel,
       draft: draftAt(position.viewNodeId).text, images: draftAt(position.viewNodeId).images, files: draftAt(position.viewNodeId).files, events, expanded, views, traceLoading: traceLoading(),
       ...(compaction && compactionNode === position.viewNodeId ? { compaction } : {}), summaries,
-      compacting: busy && typeof submittingParent === 'string' && compactionHints.get(submittingParent) === 'running', contextLimit }),
-    attach(value) { listener = value; session = undefined; loading = true; invalidate(); void controller.refresh() },
+      compacting: busy && typeof submittingParent === 'string' && compactionHints.get(submittingParent) === 'running', contextLimit,
+      ...(() => { const question = pendingQuestion(runs, events, position.focusedRunId); return question ? { question } : {} })(), answering }),
+    attach(value) { listener = value; session = undefined; loading = true; invalidate(); checkQuestions(); void controller.refresh() },
     detach() {
       listener = undefined
       defaultRead++; compactionRead++
@@ -925,6 +958,12 @@ export function createSessionController(ref: SessionRef, env: SessionEnvironment
       if (!session || busy || loading) return
       if (session.archivedAt) { await recover(generation); notice = '会话已归档，请先恢复后再继续。'; emit(); return }
       if (session.historyMode === 'dialogue-v1') { notice = '旧版会话仅供查看，请新建原生会话。'; emit(); return }
+      // While a Run waits on ask_user, the composer text is the answer; attachments stay in the draft.
+      if (!pending() && pendingQuestion(runs, events, position.focusedRunId)) {
+        const parent = position.viewNodeId
+        if (await answer(draftAt(parent).text)) setDraftAt(parent, { ...draftAt(parent), text: '' })
+        return
+      }
       let submission = pending()
       if (!submission) {
         if (env.models && !canUseModel(env.models().find(value => value.id === session?.modelId))) {
@@ -961,6 +1000,7 @@ export function createSessionController(ref: SessionRef, env: SessionEnvironment
       await controller.navigate(node.parentId)
       await submitStored(submission, locationVersion)
     },
+    async answerQuestion(text) { await answer(text) },
     async cancel(id) {
       if (!runs.some(item => item.id === id && isActive(item)) || busy) return
       busy = true

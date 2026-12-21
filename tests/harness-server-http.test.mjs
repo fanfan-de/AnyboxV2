@@ -1565,3 +1565,63 @@ test('unit attachments are listed, attach codes are issued once, and local attac
     assert.equal((await fetch(`${f.web.url}/api/v1/units/attachments`)).status, 404, 'new routes have no legacy alias')
   } finally { await f.close(); rmSync(directory, { recursive: true, force: true }) }
 })
+
+async function untilValue(read) {
+  for (let attempt = 0; attempt < 500; attempt++) {
+    const value = await read()
+    if (value) return value
+    await new Promise(resolve => setTimeout(resolve, 10))
+  }
+  assert.fail('the expected HTTP state was not reached')
+}
+
+test('HTTP offers ask_user only on request and delivers one answer to the waiting call', async () => {
+  const directory = mkdtempSync(join(tmpdir(), 'anybox-web-question-'))
+  const f = await fixture(directory)
+  try {
+    assert.ok(f.root.get('harness.http').capabilities().includes('user-questions.v1'))
+    const created = await request(f.web, 'POST', '/sessions', { projectId: f.project.id, agentId: 'assistant' })
+    const path = `/sessions/${created.data.id}/runs`
+    const invalidFlag = await request(f.web, 'POST', path, { parentNodeId: null, input: 'Ask', idempotencyKey: 'bad', questions: 'yes' })
+    assert.equal(invalidFlag.response.status, 400)
+    const run = await request(f.web, 'POST', path, { parentNodeId: null, input: 'Ask me first', idempotencyKey: 'ask', questions: true })
+    assert.equal(run.response.status, 200)
+    await untilValue(() => f.llm.calls.length === 1)
+    assert.ok(f.llm.calls[0].input.tools.some(tool => tool.name === 'ask_user'))
+    f.llm.calls[0].result.resolve({ toolCalls: [{ id: 'q1', name: 'ask_user', arguments: { question: 'Ready?', options: ['Yes', 'Not yet'] } }] })
+    f.llm.calls[0].done.resolve()
+    const answerPath = `/runs/${run.data.id}/questions/q1/answer`
+    const started = await untilValue(async () => (await request(f.web, 'GET', `/runs/${run.data.id}/events`)).data
+      .find(event => event.kind === 'tool-started' && event.name === 'ask_user'))
+    assert.deepEqual(started.arguments, { question: 'Ready?', options: ['Yes', 'Not yet'] })
+    assert.equal(started.requestId, 'q1')
+    assert.equal((await request(f.web, 'POST', `/runs/${run.data.id}/questions/other/answer`, { answer: 'Yes' })).data.error.code, 'question-not-pending')
+    assert.equal((await request(f.web, 'POST', answerPath, { answer: '   ' })).response.status, 400)
+    assert.equal((await request(f.web, 'POST', answerPath, { answer: 'Yes', extra: true })).response.status, 400)
+    assert.equal((await request(f.web, 'POST', answerPath, { answer: 'Yes' }, 'https://example.invalid')).response.status, 403)
+    const answered = await request(f.web, 'POST', answerPath, { answer: 'Yes' })
+    assert.equal(answered.response.status, 200)
+    assert.deepEqual(answered.data, { requestId: 'q1', answer: 'Yes' })
+    await untilValue(() => f.llm.calls.length === 2)
+    const feedback = f.llm.calls[1].input.messages.filter(message => message.role === 'tool')
+    assert.deepEqual(feedback.map(message => JSON.parse(message.content)), [{ answer: 'Yes' }])
+    f.llm.calls[1].result.resolve('Ready.'); f.llm.calls[1].done.resolve()
+    assert.equal((await f.harness.waitRun(run.data.id)).status, 'completed')
+    const late = await request(f.web, 'POST', answerPath, { answer: 'Yes' })
+    assert.equal(late.response.status, 409)
+    assert.equal(late.data.error.code, 'question-not-pending')
+    const missing = await request(f.web, 'POST', '/runs/missing/questions/q1/answer', { answer: 'Yes' })
+    assert.equal(missing.response.status, 404)
+    assert.equal(missing.data.error.code, 'run-not-found')
+
+    const plain = await request(f.web, 'POST', path, { parentNodeId: null, input: 'No questions', idempotencyKey: 'plain' })
+    await untilValue(() => f.llm.calls.length === 3)
+    assert.ok(!f.llm.calls[2].input.tools.some(tool => tool.name === 'ask_user'))
+    f.llm.calls[2].result.resolve('Plain.'); f.llm.calls[2].done.resolve()
+    assert.equal((await f.harness.waitRun(plain.data.id)).status, 'completed')
+  } finally {
+    for (const call of f.llm.calls) call.done.resolve()
+    await f.close()
+    rmSync(directory, { recursive: true, force: true })
+  }
+})

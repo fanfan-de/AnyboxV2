@@ -33,8 +33,15 @@ async function dialog(f, args, exercise) {
     }
     return output.splice(0, output.indexOf(expected) + 1).join('')
   }
+  // Wait for asynchronously rendered output without consuming it.
+  async function shown(text) {
+    while (!output.join('').includes(text)) {
+      if (finished) assert.fail('CLI exited before showing ' + text + ': ' + error + output.join(''))
+      await changed.promise
+    }
+  }
   try {
-    const reachedExit = await Promise.race([exercise(prompt).then(() => true), done.then(() => false)])
+    const reachedExit = await Promise.race([exercise(prompt, shown).then(() => true), done.then(() => false)])
     assert.ok(reachedExit, 'CLI exited early. ' + error)
     stdin.write('/exit\r')
     assert.equal(await done, 0, error)
@@ -160,4 +167,35 @@ interactive('terminal /exit leaves the original run live and --resume observes i
   })
   assert.equal(calls, 1)
   assert.equal((await runs(f, session.id)).length, 1)
+})
+
+const stream = events => new Response(events.map(event => 'data: ' + JSON.stringify(event) + '\n\n').join('') + 'data: [DONE]\n\n',
+  { headers: { 'Content-Type': 'text/event-stream' } })
+
+interactive('terminal chat shows an ask_user question and sends the chosen option as the answer', async t => {
+  const requests = []
+  const f = await fixture(t, async (_, init) => {
+    const body = JSON.parse(init.body); requests.push(body)
+    const result = body.messages.find(message => message.role === 'tool')
+    if (result) return stream([{ choices: [{ index: 0, delta: { role: 'assistant', content: 'Using ' + JSON.parse(result.content).answer }, finish_reason: null }] },
+      { choices: [{ index: 0, delta: {}, finish_reason: 'stop' }] }])
+    if (!(body.tools ?? []).some(tool => tool.function.name === 'ask_user')) return successfulModel()
+    return stream([{ choices: [{ index: 0, delta: { role: 'assistant', tool_calls: [{ index: 0, id: 'ask-1', type: 'function',
+      function: { name: 'ask_user', arguments: JSON.stringify({ question: 'Which database?', options: ['SQLite', 'PostgreSQL'] }) } }] }, finish_reason: null }] },
+    { choices: [{ index: 0, delta: {}, finish_reason: 'tool_calls' }] }])
+  })
+  await dialog(f, [], async (prompt, shown) => {
+    await prompt()
+    await prompt('pick a database with me', active)
+    await shown('? Which database?')
+    const transcript = await prompt('2')
+    assert.match(transcript, /\? Which database\?\n {2}1\. SQLite\n {2}2\. PostgreSQL/)
+    assert.match(transcript, /Using PostgreSQL/)
+  })
+  assert.ok(requests[0].tools.some(tool => tool.function.name === 'ask_user'))
+  assert.deepEqual(JSON.parse(requests[1].messages.find(message => message.role === 'tool').content), { answer: 'PostgreSQL' })
+  // A scripted one-shot response cannot answer, so it never offers the tool.
+  const scripted = await f.call(['chat', '--target', 'test', '--project', f.project.id, '-p', 'no questions please'])
+  assert.equal(scripted.code, 0, scripted.stderr)
+  assert.ok(!(requests.at(-1).tools ?? []).some(tool => tool.function.name === 'ask_user'))
 })

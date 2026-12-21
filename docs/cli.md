@@ -40,6 +40,7 @@ anybox-harness --resume SESSION -p "继续" --request-id next-step --detach --js
 - **选择项目**。仅受管本机模式将当前目录或 `--cwd` 解析为真实路径，匹配本机 Computer 上的项目。交互时确认登记新目录，单次执行直接登记，恢复会话时不新建项目。已保存的目标即使是回环地址也不会收到当前目录，交互时选择远端已有项目，脚本用 `--project` 或显式会话 ID。
 - **继续对话**。每一轮明确提交父节点。成功后前进到结果节点，失败或取消时维持原位置。`--resume [ID]` 恢复成功祖先路径，有多个候选分支或活动 Run 时提供选择，脚本可用 `--parent NODE` 或 `--parent root`。恢复活动 Run 只观察原运行。`--continue` 使用当前配置、实例和项目上次选择的 CLI 会话，书签只含会话和位置的摘要，保存在配置目录的私有 `recent-*` 文件。找不到原会话时用 `--resume` 重新选择。
 - **终端操作**。用 `/help`、`/status`、`/new`、`/resume [ID]`、`/model [ID]` 和 `/agent [ID]`。切换 Agent 会新建会话。反斜杠加回车可换行，方向键调出本次输入历史，`//` 输入字面斜杠。终端只展示白名单视图中的回复文本与工具摘要，按事件序号补读工具轨迹。临时视图会被替换，最终回复取服务端 Run 结果。SSE 提示丢失时继续查询，临时网络断开时有限次恢复读取。
+- **回答提问**。服务声明 `user-questions.v1` 时，交互模式提交的 Run 会声明自己能回答。Agent 调用 `ask_user` 后，终端打印问题和编号选项，状态行显示正在等待回答。这时输入的下一行就是回答，单独输入编号会选中对应选项，`//` 开头输入字面斜杠。回答保存后 Run 继续；已在别处回答或不再等待时，终端会给出提示。单次执行和 `--json` 无法交互，不声明这项能力，模型也就不会收到这个工具。
 - **退出和取消**。`/exit`、空输入 Ctrl+D 和 Ctrl+C 结束本地观察，已接受的 Run 继续；Ctrl+C 退出码 130。`/cancel` 请求取消并继续观察到实际退出。终端关闭时释放订阅、输入与原始模式。输出中的远端终端控制序列会被清理。
 - **单次执行**。`-p` 等同 `--print`，`--stdin` 可单独用，也可用换行把管道输入附在提示词后。普通模式 stdout 只写答案，stderr 先给出会话与请求 ID。`--json` 沿用 v1 NDJSON，`--detach` 返回接受凭证。请用原会话和请求 ID 执行 `run find` 查回未知结果。幂等键属于会话，重新创建会话会改变幂等范围。
 
@@ -198,4 +199,4 @@ export const cli: ApplicationCliRegistration = {
 
 2026-11-16 已在 Linux Node v24.16.0 跑通真实 HTTP/SSE 集成，包括幂等提交与分支、显式取消等待模型退出、实际 SSE 字节读取，以及中断观察后 Run 继续并可再次观察到完成。单机共根、两侧存储/Models 独立和关闭排空也已通过回归。当前源码需要相邻 NyaCore 同时支持 `ComponentInstallOptions.bindings` 与 `Context.resolveServiceName()`；这是同根装配的框架能力，不能仅添加类型声明。依赖衔接及上述验证见[后续修复记录](../.agents/notes/implemented/bug-fix/2026-11-16-restore-nya-bindings-and-cli-integration.md)。
 
-终端测试见[交互](../packages/app-harness/tests/cli-chat-terminal.test.mjs)、[脚本与恢复](../packages/app-harness/tests/cli-chat.test.mjs)、[真实 PTY](../packages/app-harness/tests/cli-terminal.test.mjs)、[独立服务管理](../packages/app-harness/tests/cli-managed.test.mjs)和[跨客户端配对](../packages/distribution/tests/cli-pairing.test.mjs)。平台验收、审批、工具环境与发行范围见[CLI 实施计划](harness-cli-plan.md)。
+终端测试见[交互](../packages/app-harness/tests/cli-chat-terminal.test.mjs)、[脚本与恢复](../packages/app-harness/tests/cli-chat.test.mjs)、[真实 PTY](../packages/app-harness/tests/cli-terminal.test.mjs)、[独立服务管理](../packages/app-harness/tests/cli-managed.test.mjs)和[跨客户端配对](../packages/distribution/tests/cli-pairing.test.mjs)。平台验收、向用户提问、工具环境与发行范围见[CLI 实施计划](harness-cli-plan.md)。

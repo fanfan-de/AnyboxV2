@@ -41,6 +41,14 @@ Run 把外部请求验证为一个已接受的执行计划，并把所有权交�
 
 [纯函数](../../../packages/app-harness/src/core/skill/runtime.ts)生成 `NativeRunInput` v3 的可选 `skills` v1，包含本轮启用项的名称、描述和文件摘要，显式选择另存选中项的名称、摘要与正文。可选的 `writes` 记录本轮实际开放的写工具名称，旧记录没有此字段，恢复时继续只读。任务原文、模板和 Session 初始化保持原样。[编码和续接](protocol-agent-registry.md#用户级-skill)共用这份输入。[Runtime](run-runtime.md#用户级-skill)只在本次运行持有候选正文。准备阶段取消沿用原准入信号，等待 Skills 返回后才结束。
 
+## 向用户提问
+
+提交方在 `RunInput.questions` 声明自己能回答时，准入才会提供内置工具 `ask_user`。模型还必须支持工具，环境工具中不能已有同名工具，并且加上 Skill 工具后仍在 256 个函数以内。[纯函数](../../../packages/app-harness/src/core/run/questions.ts)把结果写成 `NativeRunInput` v3 的可选 `questions` v1。旧记录没有这个字段，恢复时也不会获得这个工具。声明顺序固定为环境工具、Skill 工具、`ask_user`，由[组合函数](../../../packages/app-harness/src/core/run/builtin-tools.ts)统一给协议编码、批次校验和操作写入使用。
+
+是否声明会改变这次 Run 的函数集合。同一分支前后两次 Run 一个声明、一个不声明时，原生历史的托管工具指纹不同，准入会改用应用历史重新编码，和 Skill 目录变化时一样。
+
+`answerQuestion(runId, requestId, answer)` 先等启动恢复和该 Run 的交接完成，再交给 [RunRuntime](run-runtime.md#向用户提问)。只有当前进程持有的 Run 能接收回答。
+
 ## 上下文压缩
 
 准入用 program 的输入估算和模型快照中的 `limits.context` 判断上下文压力，阈值见[预算](context-compaction.md#预算)。上限未知时不做自动判断，行为与没有压缩时一致。

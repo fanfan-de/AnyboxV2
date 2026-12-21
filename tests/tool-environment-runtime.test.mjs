@@ -507,3 +507,60 @@ test('a recovered success proposal cannot override a newly failed environment ex
     assert.equal(events.filter(event => event.kind === 'close').length, 1)
   } finally { await f.close(failedCleanup) }
 })
+
+test('a Runtime that takes over a Run waits again on its unobserved ask_user call and continues with the answer', { timeout: 15000 }, async () => {
+  const f = await fixture(environment([]))
+  try {
+    const runId = 'question-takeover'
+    const records = f.root.get('harness.session-runs'), protocols = f.root.get('harness.protocol-agents')
+    const input = { sessionId: f.session.id, parentNodeId: null, input: 'Ask before choosing a branch', idempotencyKey: runId, questions: true }
+    const initialization = sessionInitialization(f.session, [], f.session.toolSelection.tools.map(tool => tool.definition))
+    const controller = new AbortController()
+    const program = await protocols.prepare({ runId, sessionId: f.session.id, modelId: 'default', signal: controller.signal, initialization,
+      input: { schemaVersion: 3, raw: input.input, text: input.input, images: [], files: [], template: null, questions: { version: 1 } } })
+    let operationId
+    try {
+      await records.registerRun(runId, input, 'now', [], program.modelSnapshot,
+        { binding: program.binding, initialization, input: program.input, parentContextRef: null, ...await echoAuthorization(f) })
+      const executing = program.execute({ signal: controller.signal, publish() {},
+        async perform(descriptor, start) {
+          await records.startOperation(runId, { id: descriptor.id, kind: descriptor.kind, intent: descriptor.intent, records: descriptor.records }, 'now', 1)
+          const call = start()
+          let value
+          try { value = await call.result } finally { await call.done }
+          await records.observeOperation(runId, descriptor.id, { kind: 'value', ...descriptor.observe(value) }, 'now', 1)
+          return value
+        },
+        async executeTools(requests, _scheduling, batchId) {
+          operationId = `${runId}:tool:${batchId}:0`
+          await records.saveRunResume(runId, 1, { batch: { id: batchId, requests, operationIds: [operationId] } }, 'now')
+          const request = requests[0]
+          await records.startOperation(runId, { id: operationId, kind: 'tool', tool: request,
+            intent: { name: request.name, requestId: request.id, arguments: request.arguments } }, 'now', 1)
+          throw new Error('simulated Runtime loss while the question waits')
+        },
+      })
+      await until(() => f.llm.calls.length === 1)
+      assert.ok(f.llm.calls[0].input.tools.some(tool => tool.name === 'ask_user'))
+      f.llm.calls[0].result.resolve({ toolCalls: [{ id: 'question', name: 'ask_user', arguments: { question: 'Which branch?' } }] })
+      f.llm.calls[0].done.resolve()
+      await executing
+      assert.equal((await records.getRunOperation(runId, operationId)).observation, undefined)
+    } finally { try { await program.close() } finally { program.release() } }
+
+    const resume = await records.claimRunResume(runId, 1, 'takeover')
+    const resumed = await protocols.prepareResume({ resume, signal: new AbortController().signal })
+    const runtime = f.root.get('harness.run-runtime')
+    await runtime.start({ runId, program: resumed, resume })
+    assert.equal(f.llm.calls.length, 1, 'the new owner asks again instead of repeating the model request')
+    assert.deepEqual(await runtime.answer(runId, 'question', 'main'), { requestId: 'question', answer: 'main' })
+    assert.deepEqual((await records.getRunOperation(runId, operationId)).observation.tool.result, { answer: 'main' })
+    await until(() => f.llm.calls.length === 2)
+    const feedback = f.llm.calls[1].input.messages.filter(message => message.role === 'tool')
+    assert.deepEqual(feedback.map(message => JSON.parse(message.content)), [{ answer: 'main' }])
+    f.llm.calls[1].result.resolve('continued on main'); f.llm.calls[1].done.resolve()
+    const finished = await runtime.wait(runId)
+    assert.equal(finished.status, 'completed')
+    assert.equal(finished.output, 'continued on main')
+  } finally { await f.close() }
+})

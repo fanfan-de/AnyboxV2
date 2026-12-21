@@ -1,6 +1,7 @@
 import { originalComputerNames } from '../run/domain.js'
 import { encodeFileContents } from '../project-files/domain.js'
-import { skillContext, withSkillTools } from '../skill/runtime.js'
+import { skillContext } from '../skill/runtime.js'
+import { withRunTools } from '../run/builtin-tools.js'
 import { randomUUID } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
 import type { Component } from '@nya/core'
@@ -78,7 +79,7 @@ function encodeInitial(protocolId: string, input: PrepareRunInput, includeInitia
   const fileText = encodeFileContents(contents)
   const text = [input.input.text, prefix ? '' : skillContext(input.input), fileText].filter(Boolean).join('\n\n')
   const prompts = includeInitialization ? initialMessages(input.initialization) : []
-  const tools = withSkillTools(input.initialization.tools, input.input)
+  const tools = withRunTools(input.initialization.tools, input.input)
   const withTools = (encoded: readonly NativeObject[]): NativeObject => includeInitialization ? { tools: encoded } : {}
   const declaration = (tool: typeof tools[number]) => ({ name: tool.name,
     ...(tool.description === undefined ? {} : { description: tool.description }), parameters: tool.parameters })
@@ -170,10 +171,10 @@ export function createProtocolAgentsComponent(): Component.Object<void, {
         const protocolId = service.protocolForModel(input.modelId), entry = entries.get(protocolId)
         if (!accepting || !entry?.accepting) throw modelFailure('dependency-unavailable')
         validateInitialization(input.initialization)
-        const declarations = withSkillTools(input.initialization.tools, input.input)
-        // Keep the managed send and its grants. Skill declarations come from the accepted Run.
+        const declarations = withRunTools(input.initialization.tools, input.input)
+        // Keep the managed send and its grants. Built-in declarations come from the accepted Run.
         const managedTools = input.managedTools && { ...input.managedTools,
-          functions: withSkillTools(input.managedTools.functions, input.input) }
+          functions: withRunTools(input.managedTools.functions, input.input) }
         const history = input.history
         const newRun = !input.resume
         const restoringParent = newRun && (history !== undefined || input.continuation !== undefined)

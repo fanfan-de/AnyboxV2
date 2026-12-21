@@ -161,6 +161,7 @@ function fixture(t, { runs = [run('first')], position = {}, initialScroll = { di
     cancel(id) { calls.push(['cancel', id]); return Promise.resolve() },
     setDraft(value) { state.draft = value; changed() }, setFiles(value) { state.files = value; changed() },
     submit() { calls.push(['submit']); return Promise.resolve() }, moreChildren() { return Promise.resolve() },
+    answerQuestion(value) { calls.push(['answer', value]); return Promise.resolve() },
     setModel(id) { calls.push(['model', id]); state.session.modelId = id; state.busy = true; changed(); return Promise.resolve() },
     refreshDefaultModel() { calls.push(['read-default']); return Promise.resolve() },
     setDefaultModel(id) { calls.push(['default', id]); state.defaultModelId = id; changed(); return Promise.resolve() },
@@ -1331,4 +1332,27 @@ test('a submission waiting for a summary and a context-limit refusal each show t
   assert.deepEqual(buttons().map(button => button.textContent), ['从更早的节点继续'])
   Object.assign(f.state, { contextLimit: false, notice: '其他提示' }); f.panel.render()
   assert.deepEqual(buttons(), [])
+})
+
+test('a waiting ask_user question shows its options above the composer and a chosen option is sent as the answer', t => {
+  const f = fixture(t)
+  const panel = f.find('.question-panel'), input = f.find('.composer textarea'), send = f.find('.send-button')
+  assert.equal(panel.hidden, true)
+  f.state.question = { runId: 'first', requestId: 'q', question: 'Which database?', options: ['SQLite', 'PostgreSQL'] }
+  f.state.answering = false
+  f.panel.render()
+  assert.equal(panel.hidden, false)
+  assert.equal(f.find('.question-text').textContent, 'Which database?')
+  assert.equal(input.getAttribute('placeholder'), '输入回答，按 Enter 发送')
+  assert.equal(send.getAttribute('aria-label'), '发送回答')
+  const options = f.find('.question-options').querySelectorAll('button')
+  assert.deepEqual(options.map(button => button.textContent), ['SQLite', 'PostgreSQL'])
+  options[1].click()
+  assert.deepEqual(f.calls.filter(call => call[0] === 'answer'), [['answer', 'PostgreSQL']])
+  f.state.answering = true; f.panel.render()
+  assert.ok(f.find('.question-options').querySelectorAll('button').every(button => button.disabled))
+  delete f.state.question; f.state.answering = false; f.panel.render()
+  assert.equal(panel.hidden, true)
+  assert.equal(input.getAttribute('placeholder'), '随心输入，或输入 / 选择 Skill')
+  assert.equal(send.getAttribute('aria-label'), '发送消息')
 })

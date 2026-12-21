@@ -716,6 +716,16 @@ details[open] > .environment-summary > .environment-chevron { transform: rotate(
 .model-picker-help { flex: 0 0 auto; margin: 5px 3px 0; padding: 7px 5px 3px; border-top: 1px solid var(--line); color: var(--secondary); font-size: 10px; line-height: 16px; }
 .model-picker-empty { margin: 8px; color: var(--secondary); font-size: 12px; }
 .composer-model-hint { font-size: 11px; line-height: 1.5; margin: 8px 0 0; color: var(--secondary); }
+.question-panel { margin: 0 0 10px; padding: 0 0 10px; border-bottom: 1px solid var(--line); }
+.question-panel .question-label { margin: 0; font-size: 11px; line-height: 1.5; color: var(--secondary); }
+.question-panel .question-text { margin: 4px 0 0; font-size: 14px; line-height: 1.6; color: var(--text); white-space: pre-wrap; overflow-wrap: anywhere; }
+.question-panel .question-options { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+.question-panel[hidden], .question-panel .question-options[hidden] { display: none; }
+.question-panel .question-options button { max-width: 100%; padding: 4px 10px; border: 1px solid var(--line-strong); border-radius: 6px; background: transparent; color: var(--text); font: inherit; font-size: 13px; line-height: 1.5; text-align: left; overflow-wrap: anywhere; cursor: pointer; }
+.question-panel .question-options button:hover:not(:disabled) { background: var(--hover); }
+.question-panel .question-options button:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
+.question-panel .question-options button:disabled { cursor: default; color: var(--muted); }
+.question-panel .question-hint { margin: 8px 0 0; font-size: 11px; line-height: 1.5; color: var(--muted); }
 .context-usage { position: relative; flex: 0 0 auto; color: var(--secondary); }
 .context-usage[data-open=true]::before { content: ''; position: absolute; bottom: 100%; left: 0; width: 100%; height: 10px; }
 .context-usage[data-side=below]::before { bottom: auto; top: 100%; }

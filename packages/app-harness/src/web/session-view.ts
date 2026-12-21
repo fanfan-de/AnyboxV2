@@ -74,6 +74,12 @@ export function createSessionPanel(pane: Pane, projectName: string, controller: 
       <div class="empty-branches" aria-label="选择已有对话分支" hidden></div>
     </div>
     <form class="composer">
+      <section class="question-panel" aria-label="Agent 的提问" aria-live="polite" hidden>
+        <p class="question-label">Agent 在等你回答</p>
+        <p class="question-text"></p>
+        <div class="question-options" role="group" aria-label="建议的回答"></div>
+        <p class="question-hint">也可以在下方输入回答，按 Enter 发送。</p>
+      </section>
       <small class="composer-workspaces" hidden></small>
       <div class="composer-images" aria-label="待发送图片" aria-live="polite" hidden></div>
       <textarea rows="2" placeholder="随心输入，或输入 / 选择 Skill" aria-label="消息"></textarea>
@@ -101,6 +107,9 @@ export function createSessionPanel(pane: Pane, projectName: string, controller: 
   const send = get<HTMLButtonElement>('.send-button'), notice = get<HTMLElement>('.pane-notice')
   const empty = get<HTMLElement>('.empty-state'), status = get<HTMLElement>('.run-status')
   const emptyBranches = get<HTMLElement>('.empty-branches')
+  const questionPanel = get<HTMLElement>('.question-panel'), questionText = get<HTMLElement>('.question-text')
+  const questionOptions = get<HTMLElement>('.question-options'), defaultPlaceholder = messageInput.getAttribute('placeholder') ?? ''
+  let questionKey = ''
   let contentKey = '', savedScroll = { ...initialScroll }
   let dialogueAtBottom = initialScroll.dialogue === 0, dialogueNeedsBottom = dialogueAtBottom
   let dialogueScrollReady = false, runsScrollReady = false
@@ -237,8 +246,31 @@ export function createSessionPanel(pane: Pane, projectName: string, controller: 
     messageInput.style.height = 'auto'
     if (messageInput.scrollHeight) messageInput.style.height = `${Math.min(messageInput.scrollHeight, 200)}px`
   }
+  const renderQuestion = (state: ReturnType<SessionController['snapshot']>): void => {
+    const question = state.question
+    const key = JSON.stringify([question?.runId, question?.requestId, question?.question, question?.options, state.answering])
+    if (key === questionKey) return
+    questionKey = key
+    questionPanel.hidden = !question
+    questionText.textContent = question?.question ?? ''
+    questionOptions.hidden = !question?.options.length
+    questionOptions.replaceChildren(...(question?.options ?? []).map(option => {
+      const button = document.createElement('button')
+      button.type = 'button'; button.dataset.answerOption = option; button.textContent = option; button.disabled = state.answering
+      return button
+    }))
+    messageInput.setAttribute('placeholder', question ? '输入回答，按 Enter 发送' : defaultPlaceholder)
+  }
+  questionOptions.addEventListener('click', event => {
+    const button = (event.target as HTMLElement).closest<HTMLButtonElement>('button[data-answer-option]')
+    if (button && !button.disabled && button.dataset.answerOption !== undefined) void controller.answerQuestion(button.dataset.answerOption)
+  }, options)
   const updateSend = (): void => {
     const state = controller.snapshot()
+    if (state.question && !state.pending) {
+      send.disabled = !state.session || Boolean(state.session.archivedAt) || state.answering || !messageInput.value.trim()
+      return
+    }
     const imagesReady = !state.images.length || (imageModelReady() && state.images.every(image => image.status === 'ready'))
     send.disabled = !state.session || Boolean(state.session.archivedAt) || state.session.historyMode === 'dialogue-v1' || state.busy || state.loading || (!state.pending && (!modelReady() || !imagesReady || state.files.some(file => !file.selection || Boolean(file.error)) || (!messageInput.value.trim() && !state.images.length && !state.files.length)))
   }
@@ -409,6 +441,7 @@ function addMessage(role: 'user' | 'assistant', content: string, isPending = fal
         }
       }
       messageInput.disabled = !state.session || Boolean(state.session.archivedAt) || state.session.historyMode === 'dialogue-v1' || state.busy || state.loading
+      renderQuestion(state)
       if (messageInput.disabled || records || skillParent !== state.position.viewNodeId || messageInput.value !== state.draft) skillPicker?.close()
       skillParent = state.position.viewNodeId
       attachImages.disabled = messageInput.disabled || Boolean(state.pending)
@@ -428,8 +461,9 @@ function addMessage(role: 'user' | 'assistant', content: string, isPending = fal
         }))
       }
       imageList.hidden = state.images.length === 0
-      send.setAttribute('aria-label', state.pending ? '重试提交' : '发送消息')
-      send.title = state.pending ? '重试提交 · Enter' : '发送消息 · Enter'
+      const sendLabel = state.pending ? '重试提交' : state.question ? '发送回答' : '发送消息'
+      send.setAttribute('aria-label', sendLabel)
+      send.title = sendLabel + ' · Enter'
       cancel.hidden = !active(state.run)
       cancel.disabled = state.busy || state.run?.status === 'cancelling'
       cancel.title = cancel.disabled ? '正在取消运行' : '取消运行'

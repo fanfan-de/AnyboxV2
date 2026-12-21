@@ -4,6 +4,7 @@ import type { JsonValue, NativeContinuation, NativeModelSnapshot, NativeImageRes
 import type { FileRef, FileContent } from '../project-files/domain.js'
 import type { ImageRef } from '../image/port.js'
 import type { RunSkills } from '../skill/runtime.js'
+import type { RunQuestions } from './questions.js'
 import type { ToolDefinition } from '@anybox/tool-api'
 import type { ToolSelectionSnapshot } from '../tool/catalog.js'
 import type { ToolEnvironmentSnapshot } from '../tool-environments/domain.js'
@@ -63,6 +64,8 @@ export type NativeRunInput = {
   readonly files: readonly FileRef[]
   /** Optional user-level context, independent of the Session's environment grants. */
   readonly skills?: RunSkills
+  /** The submitting client can answer ask_user. Absent on older Runs. */
+  readonly questions?: RunQuestions
   readonly template: PromptSnapshot | null
 }
 

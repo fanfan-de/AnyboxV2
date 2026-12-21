@@ -54,7 +54,7 @@ Effect 停止新业务，取消并等待受管资源请求和 SSE、释放目录
 | `GET /sessions/:id/compactions/:compactionId` | 摘要元数据与正文；不属于该会话时 404 |
 | `GET /sessions/:id/runs` | 可选 `status=active`、`parentNodeId`（根用 `root`） |
 | `GET /sessions/:id/runs/by-key/:key` | 按已接受幂等键只读查询 |
-| `POST /sessions/:id/runs` | `{ parentNodeId, input, images?: [{ assetId }], files?: [{ snapshotId }], idempotencyKey, modelId? }`；显式父节点 ID 或 `null`；文本/图片/文件至少一项非空，附件由 Session 校验和原子保留 |
+| `POST /sessions/:id/runs` | `{ parentNodeId, input, images?: [{ assetId }], files?: [{ snapshotId }], idempotencyKey, modelId?, questions?: boolean }`；显式父节点 ID 或 `null`；文本/图片/文件至少一项非空，附件由 Session 校验和原子保留。`questions: true` 表示提交方能回答[向用户提问](../execution/run.md#向用户提问)，只在服务声明 `user-questions.v1` 时发送 |
 | `POST /sessions/:id/images` | 单图二进制流；返回 201 与受信 `ImageRef`，不接受远端 URL 或本地路径 |
 | `GET /sessions/:id/images/:assetId/content` | 核对会话归属后读取原字节，返回真实 MIME，拒绝跨 origin / cross-site 请求 |
 | `POST /sessions/:id/images/renew` | `{ assetIds }`（最多 8 项）；返回 `{ valid, invalid }`，不复活已过期图片 |
@@ -63,7 +63,10 @@ Effect 停止新业务，取消并等待受管资源请求和 SSE、释放目录
 | `GET /runs/:id/events` | 可选非负安全整数 `afterSeq`，默认 0。多工作区工具轨迹包括原工具名、Run 固定的工作区名称及目录 |
 | `GET /runs/:id/wait` | 可选 `timeoutMs`（0..25000，默认 25000）；返回 `{ done, timedOut, run }` |
 | `POST /runs/:id/cancel` | `{}`；请求取消并返回当前状态，实际结束由 wait/查询确认 |
+| `POST /runs/:id/questions/:requestId/answer` | `{ answer }`，去掉首尾空白后 1..16384 UTF-8 字节；回答正在等待的 `ask_user` 调用，`requestId` 为 `tool-started` 事件中的调用 ID。回答成为该调用的耐久结果后返回 `{ requestId, answer }`；同一文本重复提交返回同一结果，不同文本返回 409 `question-answered`，没有在等待的调用返回 409 `question-not-pending`，Run 不存在返回 404 `run-not-found` |
 | `GET /changes` | 重复 `sessionId` 参数，订阅 1..4 个不同会话的 SSE；除 `run-changed` 和协议视图外，还发送压缩状态提示 `compaction-changed` |
+
+能够转交回答的装配在 `/instance` 的能力中声明 `user-questions.v1`。没有这项能力时，Run 请求里的 `questions` 不生效，也不开放回答路由。
 
 目录浏览公开 DTO、分页上限、错误码与生命周期见[项目目录选择](../../project-directory-picker.md)。API v1 的 projects.browse 能力由实际 Projects 配置决定；浏览会话绑定认证令牌，目录操作不写项目表。旧无认证测试宿主保留的原生 pick 路由不属于生产浏览流程。
 

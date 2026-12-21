@@ -196,6 +196,7 @@ function createCommands(agentIds: readonly Readonly<{ id: string }>[], deps: Com
     getRunEnvironmentAccess: id => deps[sessionServiceKey].getRunEnvironmentAccess(id),
     getRunEvents: (id, afterSeq) => deps[sessionServiceKey].getRunEvents(id, afterSeq),
     cancelRun: id => deps[runServiceKey].cancelRun(id),
+    answerQuestion: (runId, requestId, answer) => deps[runServiceKey].answerQuestion(runId, requestId, answer),
     startContextCompaction: (sessionId, nodeId) => deps[contextCompactionServiceKey].start(sessionId, nodeId),
     getContextCompactionStatus: (sessionId, nodeId) => deps[contextCompactionServiceKey].status(sessionId, nodeId),
     cancelContextCompaction: (sessionId, nodeId) => deps[contextCompactionServiceKey].cancel(sessionId, nodeId),
