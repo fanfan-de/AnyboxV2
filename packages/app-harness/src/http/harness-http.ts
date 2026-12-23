@@ -1,3 +1,4 @@
+import { forwardCommands } from '../core/commands.js'
 import { environmentManagerKey } from '../core/tool-environments/access.js'
 import { createEnvironmentManagement, targetKey } from '@anybox/execution-environments/management'
 import type { ExecutionEnvironmentManager } from '@anybox/execution-environments'
@@ -29,7 +30,8 @@ import { runChangedEvent, runViewEvent } from '../core/run/notifications.js'
 import { compactionChangedEvent, contextCompactionServiceKey } from '../core/compaction/port.js'
 import type { ContextCompactionPort } from '../core/compaction/port.js'
 import { decodeProtocolView } from '../core/view/decode.js'
-import { projectProtocolRecords } from '../core/protocol-agents/projection.js'
+import { boundProtocolView, projectProtocolRecords } from '../core/protocol-agents/projection.js'
+import { projectHistoryPage, projectHistoryPart } from '../core/protocol-agents/history.js'
 import { listTools } from '../core/tool/catalog.js'
 import { unitAttachmentsServiceKey } from '../core/unit/port.js'
 import type { UnitAttachmentsPort } from '../core/unit/port.js'
@@ -67,6 +69,7 @@ function createCommands(agentIds: readonly Readonly<{ id: string }>[], deps: Com
   const mcp = deps[mcpEnvironmentServiceKey]
   const skills = deps[skillsServiceKey]
   return {
+    ...forwardCommands(() => deps[projectServiceKey], () => deps[sessionServiceKey], () => deps[runServiceKey]),
     mcpConnections: mcp,
     skills: skills?.configured ? skills : undefined,
     listAgents: () => agentIds,
@@ -111,17 +114,10 @@ function createCommands(agentIds: readonly Readonly<{ id: string }>[], deps: Com
     listLocalComputerAttachments: () => deps[localComputerWorkerControlServiceKey].listAttachments(),
     attachLocalComputer: input => deps[localComputerWorkerControlServiceKey].consumeAttachCode(input),
     revokeLocalComputerAttachment: id => deps[localComputerWorkerControlServiceKey].revokeAttachment(id),
-    getAgentTools: agentId => deps[sessionServiceKey].getAgentTools(agentId),
-    setAgentTools: (agentId, input) => deps[sessionServiceKey].setAgentTools(agentId, input),
     directoryPickerSupported: () => deps[projectServiceKey].localDirectorySelectionSupported && (deps[directoryPickerServiceKey]?.supported ?? false),
     directoryBrowsingSupported: () => deps[projectServiceKey].directoryBrowsingSupported,
     directoryCreationSupported: () => deps[projectServiceKey].directoryCreationSupported,
     localDirectorySelectionSupported: () => deps[projectServiceKey].localDirectorySelectionSupported,
-    openDirectoryBrowse: (...args) => deps[projectServiceKey].openDirectoryBrowse(...args),
-    readDirectoryPage: (...args) => deps[projectServiceKey].readDirectoryPage(...args),
-    createDirectory: (...args) => deps[projectServiceKey].createDirectory(...args),
-    closeDirectoryBrowse: (...args) => deps[projectServiceKey].closeDirectoryBrowse(...args),
-    onDirectoryBrowseRetired: listener => deps[projectServiceKey].onDirectoryBrowseRetired(listener),
     async pickProject(signal) {
       if (!deps[projectServiceKey].localDirectorySelectionSupported) throw failure(503, 'picker-unsupported')
       const picker = deps[directoryPickerServiceKey]
@@ -130,17 +126,10 @@ function createCommands(agentIds: readonly Readonly<{ id: string }>[], deps: Com
       if (!path || signal.aborted) return null
       return deps[projectServiceKey].openProject(path)
     },
-    listProjectWorkspaces: id => deps[projectServiceKey].listProjectWorkspaces(id),
-    addProjectWorkspace: (id, input) => deps[projectServiceKey].addProjectWorkspace(id, input),
-    renameProjectWorkspace: (id, member, input) => deps[projectServiceKey].renameProjectWorkspace(id, member, input),
-    removeProjectWorkspace: (id, member, input) => deps[projectServiceKey].removeProjectWorkspace(id, member, input),
-    openProject: (path, options) => deps[projectServiceKey].openProject(path, options),
-    listProjects: () => deps[projectServiceKey].listProjects(),
     createSession(projectId, agentId, modelId, workspaces) {
       if (modelId !== undefined && !deps[modelsServiceKey].get(modelId)) throw modelsError('not-found')
       return deps[sessionServiceKey].createSession(projectId, agentId, modelId, workspaces)
     },
-    getSessionDefaults: agentId => deps[sessionServiceKey].getSessionDefaults(agentId),
     setSessionDefaults(agentId, modelId, expectedRevision) {
       if (modelId !== null) {
         const model = deps[modelsServiceKey].get(modelId)
@@ -154,53 +143,39 @@ function createCommands(agentIds: readonly Readonly<{ id: string }>[], deps: Com
       if (!model) throw modelsError('not-found')
       return deps[sessionServiceKey].selectSessionModel(sessionId, modelId)
     },
-    getSession: id => deps[sessionServiceKey].getSession(id),
-    archiveSession: id => deps[sessionServiceKey].archiveSession(id),
-    restoreSession: id => deps[sessionServiceKey].restoreSession(id),
-    listArchivedSessions: () => deps[sessionServiceKey].listArchivedSessions(),
-    listSessions: id => deps[sessionServiceKey].listSessions(id),
-    getNode: (sessionId, id) => deps[sessionServiceKey].getNode(sessionId, id),
-    getNodePath: (sessionId, id) => deps[sessionServiceKey].getNodePath(sessionId, id),
-    listNodes: (sessionId, parentId, query) => deps[sessionServiceKey].listNodes(sessionId, parentId, query),
-    getRunByKey: (id, key) => deps[sessionServiceKey].getRunByKey(id, key),
-    waitRun: (id, signal) => deps[runServiceKey].waitRun(id, signal),
-    startRun: input => deps[runServiceKey].startRun(input),
-    openProjectFileTree: (...args) => deps[sessionServiceKey].openProjectFileTree(...args),
-    readProjectFileTreePage: (...args) => deps[sessionServiceKey].readProjectFileTreePage(...args),
-    closeProjectFileTree: (...args) => deps[sessionServiceKey].closeProjectFileTree(...args),
-    onProjectFileTreeRetired: listener => deps[sessionServiceKey].onProjectFileTreeRetired(listener),
-    searchProjectFiles: (...args) => deps[sessionServiceKey].searchProjectFiles(...args),
-    previewProjectFile: (...args) => deps[sessionServiceKey].previewProjectFile(...args),
-    prepareProjectFiles: (...args) => deps[sessionServiceKey].prepareProjectFiles(...args),
-    getFileSnapshot: (...args) => deps[sessionServiceKey].getFileSnapshot(...args),
-    renewProjectFiles: (...args) => deps[sessionServiceKey].renewProjectFiles(...args),
-    importImage: (sessionId, bytes, signal) => deps[sessionServiceKey].importImage(sessionId, bytes, signal),
-    getImage: (sessionId, assetId, signal) => deps[sessionServiceKey].getImage(sessionId, assetId, signal),
-    renewImages: (sessionId, assetIds) => deps[sessionServiceKey].renewImages(sessionId, assetIds),
-    getRun: id => deps[sessionServiceKey].getRun(id),
-    async getRunView(id) {
+    async getRunView(id, signal) {
       const run = await deps[sessionServiceKey].getRun(id)
       if (!run?.protocolBinding) return undefined
       const active = run.status === 'running' || run.status === 'cancelling'
       const live = active ? decodeProtocolView(deps[runServiceKey].getView(id)) : undefined
       if (live && live.sessionId === run.sessionId && live.runId === id && live.protocolId === run.protocolBinding.protocolId) return live
-      const records = await deps[sessionServiceKey].getRunRecords(id)
+      const { records, more } = await deps[sessionServiceKey].getRunDisplayRecords(id, { kind: 'latest' }, signal)
+      const exchanges = projectProtocolRecords(run.protocolBinding.protocolId, records, more ? undefined : run.promptSnapshots)
       return {
         envelopeVersion: 1, protocolId: run.protocolBinding.protocolId, viewSchemaVersion: 2,
         sessionId: run.sessionId, runId: id, viewRevision: active ? 0 : run.revision,
         status: active ? 'provisional' : 'committed',
-        exchanges: projectProtocolRecords(run.protocolBinding.protocolId, records, run.promptSnapshots),
+        exchanges: more && exchanges[0]?.id !== 'display-limit'
+          ? boundProtocolView([{ id: 'display-limit', blocks: [] }, ...exchanges]) : exchanges,
       }
     },
-    listRuns: (id, query) => deps[sessionServiceKey].listRuns(id, query),
-    getRunEnvironmentAccess: id => deps[sessionServiceKey].getRunEnvironmentAccess(id),
-    getRunEvents: (id, afterSeq) => deps[sessionServiceKey].getRunEvents(id, afterSeq),
-    cancelRun: id => deps[runServiceKey].cancelRun(id),
-    answerQuestion: (runId, requestId, answer) => deps[runServiceKey].answerQuestion(runId, requestId, answer),
+    async getRunHistory(id, query, signal) {
+      const sessions = deps[sessionServiceKey]
+      const run = await sessions.getRun(id)
+      if (!run?.protocolBinding) return undefined
+      if ('record' in query) {
+        const { records } = await sessions.getRunDisplayRecords(id, { kind: 'record', seq: query.record }, signal)
+        return records[0] && projectHistoryPart(run, records[0], query.block, query.part, query.offset)
+      }
+      const { records, more } = await sessions.getRunDisplayRecords(id, {
+        kind: 'history', before: query.before, inclusive: query.end !== undefined,
+      }, signal)
+      if (query.end !== undefined && records[0]?.seq !== query.before) return undefined
+      return projectHistoryPage(run, records, more, query.end, query.sub)
+    },
     startContextCompaction: (sessionId, nodeId) => deps[contextCompactionServiceKey].start(sessionId, nodeId),
     getContextCompactionStatus: (sessionId, nodeId) => deps[contextCompactionServiceKey].status(sessionId, nodeId),
     cancelContextCompaction: (sessionId, nodeId) => deps[contextCompactionServiceKey].cancel(sessionId, nodeId),
-    getContextCompaction: (sessionId, id) => deps[sessionServiceKey].getContextCompaction(sessionId, id),
     get modelsSettings() { return deps[modelsSettingsServiceKey] },
     get modelsCatalog() { return deps[modelsCatalogServiceKey] },
     listModels: () => deps[modelsServiceKey].list(),

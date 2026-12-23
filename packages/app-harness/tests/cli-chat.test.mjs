@@ -5,7 +5,7 @@ import { readFile, readdir, mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { runApplicationCli } from '@anybox/application-api/cli'
 import { harnessCliRegistration } from '../dist/cli/registration.js'
-import { positions } from '../dist/cli/conversations.js'
+import { conversationClient, positions } from '../dist/cli/conversations.js'
 import { responseText, toolSummary } from '../dist/tui/run.js'
 import { fixture, successfulModel } from './cli-fixture.mjs'
 import { manageLocalServer } from '../dist/cli/managed.js'
@@ -54,6 +54,57 @@ test('both entry points support print, piped input, project-scoped continuation 
   const dir = join(f.directory, 'cli')
   const bookmark = (await readdir(dir)).find(name => name.startsWith('recent-'))
   assert.match(await readFile(join(dir, bookmark), 'utf8'), /^[a-f0-9]{64} [a-f0-9]{64}$/)
+})
+
+test('continue finds a bookmarked branch beyond the first summary page when full Runs exceed the CLI limit', posix, async t => {
+  let wide = true, calls = 0
+  const output = 'x'.repeat(60_000), input = 'y'.repeat(25_000)
+  const f = await fixture(t, async () => {
+    calls++
+    const response = await successfulModel()
+    return wide ? new Response((await response.text()).replace('CLI answer', output), { headers: response.headers }) : response
+  })
+  const session = await f.server.api.createSession(f.project.id, 'assistant')
+  for (let i = 0; i < 101; i++) {
+    const run = await f.server.api.startRun({ sessionId: session.id, parentNodeId: null, input: input + i, idempotencyKey: 'sibling-' + i })
+    const saved = await f.server.api.waitRun(run.id)
+    assert.equal(saved.output?.length, output.length, saved.error)
+  }
+  assert.ok((output.length + input.length) * 101 > 8 * 1024 * 1024)
+  const base = '/sessions/' + session.id + '/runs?summary=1'
+  const first = await f.request(base), last = await f.request(base + '&cursor=' + encodeURIComponent(first.nextCursor))
+  const size = Buffer.byteLength(JSON.stringify(first)) + Buffer.byteLength(JSON.stringify(last))
+  assert.equal(first.runs.length, 100)
+  assert.equal(last.runs.length, 1)
+  assert.ok(size < 128 * 1024)
+  t.diagnostic(`101 sibling inputs and outputs occupy at least ${101 * (output.length + input.length)} bytes, two JSON summary pages occupy ${size} bytes`)
+  wide = false
+  const bookmark = await f.call(['--resume', session.id, '--parent', 'root', '-p', 'selected'])
+  assert.equal(bookmark.code, 0, bookmark.stderr)
+  const next = await f.call(['--project', f.project.id, '--continue', '-p', 'continue here'])
+  assert.equal(next.code, 0, next.stderr)
+  assert.equal(next.rows.at(-1).data.history.parentNodeId, bookmark.rows.at(-1).data.resultNodeId)
+  const ambiguous = await f.call(['--resume', session.id, '-p', 'do not guess'])
+  assert.equal(ambiguous.code, 2)
+  assert.match(ambiguous.stderr, /--parent/)
+  assert.equal(calls, 103)
+})
+
+test('conversation reads page backwards, validate identities and accept the former full responses', async () => {
+  const run = { id: 'r', sessionId: 's', revision: 1, status: 'completed', resultNodeId: 'child', history: { kind: 'tree', parentNodeId: null } }
+  const root = { id: 'first', input: '1', output: 'a', parentId: null, sessionId: 's' }
+  const child = { id: 'child', input: '2', output: 'b', parentId: 'first', sessionId: 's' }
+  const client = request => conversationClient({ request })
+  for (const legacy of [false, true]) {
+    const api = client(async path => path.includes('/runs') ? legacy ? [{ ...run, input: 'original' }] : { runs: [{ ...run, inputPreview: 'original' }] }
+      : legacy ? [root, child] : path.includes('/first/') ? [root] : [child])
+    assert.deepEqual(await api.positions('s'), [{ parent: 'child', label: 'original', source: 'r' }])
+    assert.deepEqual(await api.history('s', 'child'), [{ input: '1', output: 'a' }, { input: '2', output: 'b' }])
+  }
+  for (const wrong of [[], [root], [{ ...child, sessionId: 'other' }], [{ ...child, parentId: 'child' }]]) {
+    await assert.rejects(client(async () => wrong).history('s', 'child'), { code: 'invalid-response' })
+  }
+  await assert.rejects(client(async () => ({ runs: [run], nextCursor: 'r' })).positions('s'), { code: 'invalid-response' })
 })
 
 test('saved targets never use cwd, and bad combinations cannot create sessions', posix, async t => {

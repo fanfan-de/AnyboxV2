@@ -260,3 +260,53 @@ test('Gemini summary identity survives more than 128 streamed parts and final pr
   const final = boundProtocolView([{ id: 'e', blocks: projectNativeResponse('gemini-interactions', { steps: [{ type: 'thought', summary: Array.from({ length: 140 }, (_, at) => ({ text: String(at) })) }] }) }]).find(exchange => exchange.id === 'e').blocks[0]
   assert.deepEqual(final.summary, streamed.summary)
 })
+
+test('history positions reconstruct nested summary parts across page boundaries without exposing native fields', async () => {
+  const { projectHistoryPage, projectHistoryPart } = await import('../packages/app-harness/dist/core/protocol-agents/history.js')
+  const protocolId = 'gemini-interactions'
+  const run = { sessionId: 's', id: 'r', status: 'completed', revision: 3, protocolBinding: { protocolId } }
+  const summary = Array.from({ length: 300 }, (_, at) => ({ text: String(at) + '语'.repeat(at % 2 ? 300 : 10) }))
+  const record = { seq: 1, id: 'r1', kind: 'response', payload: { steps: [
+    { type: 'thought', summary, signature: 'private-signature' },
+    { type: 'model_output', content: [{ type: 'text', text: 'answer' }] },
+  ] } }
+  let cursor, pages = 0
+  const actual = []
+  do {
+    const page = projectHistoryPage(run, [record], false, cursor?.end, cursor?.sub)
+    assert.ok(++pages <= 3)
+    assert.ok(decodeProtocolView(page.snapshot))
+    assert.ok(Buffer.byteLength(JSON.stringify(page)) <= 128 * 1024)
+    safe(page)
+    const blocks = page.snapshot.exchanges[0].blocks
+    for (const field of page.fields) {
+      const part = projectHistoryPart(run, record, field.block, field.part, 0)
+      safe(part)
+      const [row, col, sub] = field.at
+      assert.equal(row, 0)
+      assert.ok(part.text.startsWith(blocks[col].summary[sub].text))
+      blocks[col].summary[sub].text = part.text
+    }
+    actual.unshift(...blocks[0].summary.map(part => part.text))
+    cursor = page.older
+  } while (cursor)
+  assert.deepEqual(actual, summary.map(part => part.text))
+  assert.equal(projectHistoryPart(run, { ...record, kind: 'request' }, 0, 0, 0), undefined)
+  assert.equal(projectHistoryPart(run, record, 0, 300, 0), undefined)
+})
+
+test('bounded history retains safe sources in order, discloses omissions and never attaches a range to a clipped text', async () => {
+  const { projectHistoryPage } = await import('../packages/app-harness/dist/core/protocol-agents/history.js')
+  const run = { sessionId: 's', id: 'r', status: 'completed', revision: 3, protocolBinding: { protocolId: 'responses' } }
+  const urls = Array.from({ length: 8 }, (_, at) => ({ url: 'https://example.org/' + at + '/' + 'x'.repeat(4000) }))
+  const result = projectHistoryPage(run, [{ seq: 1, id: 'r1', kind: 'response', payload: { output: [
+    { type: 'web_search_call', action: { sources: [...urls, { url: 'javascript:private-link' }] } },
+    { type: 'message', content: [{ type: 'output_text', text: 'a'.repeat(80_000), annotations: [{ url: 'https://example.org/', start_index: 0, end_index: 1 }] }] },
+  ] } }], false)
+  const [search, message] = result.snapshot.exchanges[0].blocks
+  assert.equal(result.referencesOmitted, true)
+  assert.deepEqual(search.sources, urls.slice(0, 4))
+  assert.deepEqual(message.content[0].citations, [])
+  safe(result)
+  assert.ok(decodeProtocolView(result.snapshot))
+})

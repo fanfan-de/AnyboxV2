@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { spawn } from 'node:child_process'
+import { execFile, spawn } from 'node:child_process'
+import { promisify } from 'node:util'
 import { createServer } from 'node:http'
-import { mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises'
+import { cp, mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -15,6 +16,50 @@ import { getToolById } from '../packages/app-harness/dist/core/tool/catalog.js'
 
 const repository = fileURLToPath(new URL('..', import.meta.url))
 const owner = { runId: 'runtime-run', runOwnerEpoch: 1, attachmentId: 'local:computer' }
+
+test('the worker build tracks execution and wire code, not Session queries or stale output', async t => {
+  const stage = await mkdtemp(join(tmpdir(), 'anybox-worker-build-'))
+  t.after(() => rm(stage, { recursive: true, force: true }))
+  const app = join(stage, 'app')
+  await symlink(join(repository, 'node_modules'), join(stage, 'node_modules'), 'junction')
+  for (const path of ['package.json', 'scripts/build-worker-identity.mjs', 'dist/core', 'dist/entrypoints/computer-worker-main.js']) {
+    await cp(join(repository, 'packages/app-harness', path), join(app, path), { recursive: true })
+  }
+  const receipt = () => readFile(join(app, 'dist/core/computer/worker-build.json'), 'utf8').then(JSON.parse)
+  const build = async () => {
+    await promisify(execFile)(process.execPath, ['scripts/build-worker-identity.mjs'], { cwd: app })
+    return (await receipt()).buildId
+  }
+  assert.equal(await build(), workerBuildId, 'the checkout path is immaterial')
+  assert.deepEqual(await receipt(), { formatVersion: 1, buildId: workerBuildId })
+  const core = join(app, 'dist/core')
+  await writeFile(join(core, 'session/sqlite-records.js'), 'export const changed = true')
+  await writeFile(join(core, 'retired.js'), 'export const unused = true')
+  assert.equal(await build(), workerBuildId)
+  for (const path of ['computer/worker-component.js', 'computer/worker-client.js', 'computer/operations-component.js',
+    'computer/worker-router.js', 'image/validation.js', '../entrypoints/computer-worker-main.js']) {
+    const file = join(core, path), bytes = await readFile(file)
+    await writeFile(file, Buffer.concat([bytes, Buffer.from('\n// changed\n')]))
+    assert.notEqual(await build(), workerBuildId, path)
+    await writeFile(file, bytes)
+  }
+  const extra = join(app, 'node_modules/test-worker-dependency')
+  await mkdir(extra, { recursive: true })
+  await writeFile(join(extra, 'package.json'), JSON.stringify({ name: 'test-worker-dependency' }))
+  await writeFile(join(extra, 'index.js'), 'export const v = 1')
+  const target = join(core, 'computer/worker-server.js')
+  await writeFile(target, "\nawait import('../retired.js')\nimport 'test-worker-dependency'\n", { flag: 'a' })
+  const extended = await build()
+  await writeFile(join(core, 'retired.js'), 'export const used = true')
+  const changed = await build()
+  assert.notEqual(changed, extended, 'literal dynamic imports enter the graph')
+  await writeFile(join(extra, 'index.js'), 'export const v = 2')
+  const updated = await build()
+  assert.notEqual(updated, changed, 'new external packages contribute their installed bytes')
+  await writeFile(target, '\nawait import(process.env.UNKNOWN_MODULE)\n', { flag: 'a' })
+  await assert.rejects(build(), /dynamic import/i)
+  assert.equal((await receipt()).buildId, updated, 'a failed build does not replace the receipt')
+})
 
 async function stub(t, report) {
   const directory = await realpath(await mkdtemp(join(tmpdir(), 'anybox-worker-health-client-')))

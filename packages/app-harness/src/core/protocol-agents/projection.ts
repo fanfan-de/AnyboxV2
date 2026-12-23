@@ -140,25 +140,34 @@ function clipBlock(block: ProtocolViewBlock, budget: number): ProtocolViewBlock 
   let remaining = budget
   const clip = (text: string): string => {
     const length = Math.max(0, Math.min(remaining, 16_000))
-    const value = length ? text.slice(-length) : ''
+    let start = Math.max(0, text.length - length)
+    if (start && start < text.length && /[\uDC00-\uDFFF]/u.test(text[start])) start++
+    const value = text.slice(start)
     remaining -= value.length
     return value
+  }
+  const retained = (part: { text: string; textOffset?: number }, text: string) => {
+    const textOffset = (part.textOffset ?? 0) + part.text.length - text.length
+    return textOffset ? { textOffset } : {}
   }
   const id = identity(block.id)
   if ('text' in block) {
     const text = clip(block.text)
-    return { ...block, id, text, ...(block.type === 'anthropic.text' && text !== block.text ? { citations: [] } : {}) }
+    return { ...block, id, text, ...retained(block, text), ...(block.type === 'anthropic.text' && text !== block.text ? { citations: [] } : {}) }
   }
   if ('arguments' in block) return { ...block, id, name: block.name.slice(0, 256), arguments: clip(block.arguments), ...(block.requestId ? { requestId: identity(block.requestId) } : {}) }
   if (block.type === 'responses.message') return { ...block, id, content: block.content.slice(-128).reverse().map(part => {
     const text = clip(part.text)
-    return { ...part, id: identity(part.id), text, ...(part.type === 'output_text' && text !== part.text ? { citations: [] } : {}) }
+    return { ...part, id: identity(part.id), text, ...retained(part, text), ...(part.type === 'output_text' && text !== part.text ? { citations: [] } : {}) }
   }).reverse() }
   if (block.type === 'gemini.model_output') return { ...block, id, content: block.content.slice(-128).reverse().map(part => {
     const text = clip(part.text)
-    return { ...part, id: identity(part.id), text, ...(text !== part.text ? { citations: [] } : {}) }
+    return { ...part, id: identity(part.id), text, ...retained(part, text), ...(text !== part.text ? { citations: [] } : {}) }
   }).reverse() }
-  if ('summary' in block) return { ...block, id, summary: block.summary.slice(-128).reverse().map(part => ({ id: identity(part.id), text: clip(part.text) })).reverse() }
+  if ('summary' in block) return { ...block, id, summary: block.summary.slice(-128).reverse().map(part => {
+    const text = clip(part.text)
+    return { id: identity(part.id), text, ...retained(part, text) }
+  }).reverse() }
   if (block.type === 'responses.web_search_call') return { ...block, id, ...(block.query !== undefined ? { query: clip(block.query) } : {}) }
   if (block.type === 'anthropic.web_search_tool_result') return { ...block, id, ...(block.requestId ? { requestId: identity(block.requestId) } : {}) }
   return { ...block, id }
@@ -215,7 +224,7 @@ export function boundProtocolView(exchanges: readonly ProtocolViewExchange[]): r
       result[exchangeIndex] = { ...exchange, inputs: input.text.length > 256 ? [{ ...input, text: input.text.slice(0, Math.floor(input.text.length / 2)) }, ...exchange.inputs.slice(1)] : exchange.inputs.slice(1) }
     } else result.shift()
   }
-  if (clipped) result.unshift({ id: 'display-limit', blocks: [{ id: 'display-limit', type: 'harness.display_limit', text: 'Some display content is truncated; complete native history is retained.' }] })
+  if (clipped) result.unshift({ id: 'display-limit', blocks: [{ id: 'display-limit', type: 'harness.display_limit', text: '当前仅显示部分内容。' }] })
   return result
 }
 

@@ -36,7 +36,7 @@ export const harnessAssets: readonly ApplicationAsset[] = [
   { path: '/applications/harness/web/vendor/computer-tool-identities.js', file: fileURLToPath(new URL('./web/vendor/computer-tool-identities.js', import.meta.url)), type: 'text/javascript; charset=utf-8' },
   { path: '/applications/harness/web/protocols/view.js', file: fileURLToPath(new URL('./web/protocols/view.js', import.meta.url)), type: 'text/javascript; charset=utf-8' },
   { path: '/applications/harness/web/protocols/modules.js', file: fileURLToPath(new URL('./web/protocols/modules.js', import.meta.url)), type: 'text/javascript; charset=utf-8' },
-  ...['primitives', 'responses', 'anthropic', 'chat', 'gemini'].map(name => ({
+  ...['primitives', 'history', 'history-fields', 'responses', 'anthropic', 'chat', 'gemini'].map(name => ({
     path: `/applications/harness/web/protocols/${name}.js`, file: fileURLToPath(new URL(`./web/protocols/${name}.js`, import.meta.url)), type: 'text/javascript; charset=utf-8',
   })),
   { path: '/applications/harness/web/tool-call-view.js', file: fileURLToPath(new URL('./web/tool-call-view.js', import.meta.url)), type: 'text/javascript; charset=utf-8' },

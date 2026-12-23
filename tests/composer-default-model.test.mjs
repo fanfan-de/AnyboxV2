@@ -32,7 +32,7 @@ function fixture(t, { scoped = false, session: initialSession = {}, defaults: in
       }
       if (path === sessionPath) return { ...session }
       if (path === `${sessionPath}/model`) { session = { ...session, modelId: body.modelId }; return { ...session } }
-      if (path === `${sessionPath}/runs`) return []
+      if (path === `${sessionPath}/runs?summary=1`) return []
       if (path.startsWith(`${sessionPath}/nodes?`)) return { nodes: [] }
       if (path.endsWith('/path')) return []
       if (path === defaultsPath) {

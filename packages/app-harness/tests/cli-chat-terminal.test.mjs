@@ -172,26 +172,42 @@ interactive('terminal /exit leaves the original run live and --resume observes i
 const stream = events => new Response(events.map(event => 'data: ' + JSON.stringify(event) + '\n\n').join('') + 'data: [DONE]\n\n',
   { headers: { 'Content-Type': 'text/event-stream' } })
 
-interactive('terminal chat shows an ask_user question and sends the chosen option as the answer', async t => {
+interactive('terminal chat answers two ask_user calls with the same model ID by option and by text', async t => {
   const requests = []
   const f = await fixture(t, async (_, init) => {
     const body = JSON.parse(init.body); requests.push(body)
-    const result = body.messages.find(message => message.role === 'tool')
-    if (result) return stream([{ choices: [{ index: 0, delta: { role: 'assistant', content: 'Using ' + JSON.parse(result.content).answer }, finish_reason: null }] },
+    const answers = body.messages.filter(message => message.role === 'tool').map(message => JSON.parse(message.content).answer)
+    if (answers.length === 2) return stream([{ choices: [{ index: 0, delta: { role: 'assistant', content: 'Using ' + answers.join(' in ') }, finish_reason: null }] },
       { choices: [{ index: 0, delta: {}, finish_reason: 'stop' }] }])
     if (!(body.tools ?? []).some(tool => tool.function.name === 'ask_user')) return successfulModel()
+    const question = answers.length ? { question: 'Which region?' } : { question: 'Which database?', options: ['SQLite', 'PostgreSQL'] }
     return stream([{ choices: [{ index: 0, delta: { role: 'assistant', tool_calls: [{ index: 0, id: 'ask-1', type: 'function',
-      function: { name: 'ask_user', arguments: JSON.stringify({ question: 'Which database?', options: ['SQLite', 'PostgreSQL'] }) } }] }, finish_reason: null }] },
+      function: { name: 'ask_user', arguments: JSON.stringify(question) } }] }, finish_reason: null }] },
     { choices: [{ index: 0, delta: {}, finish_reason: 'tool_calls' }] }])
+  })
+  // Hold the first receipt until the next question is visible. Both lines were typed at the first prompt.
+  const release = Promise.withResolvers(), fetchHttp = globalThis.fetch, posts = []
+  t.mock.method(globalThis, 'fetch', async (...args) => {
+    const response = await fetchHttp(...args)
+    if (String(args[0]).endsWith('/questions/answer')) {
+      posts.push(JSON.parse(args[1].body))
+      if (posts.length === 1) await release.promise
+    }
+    return response
   })
   await dialog(f, [], async (prompt, shown) => {
     await prompt()
     await prompt('pick a database with me', active)
     await shown('? Which database?')
-    const transcript = await prompt('2')
+    const next = prompt('2\rPostgreSQL', active)
+    try { await shown('? Which region?') } finally { release.resolve() }
+    const transcript = await next
     assert.match(transcript, /\? Which database\?\n {2}1\. SQLite\n {2}2\. PostgreSQL/)
-    assert.match(transcript, /Using PostgreSQL/)
+    assert.equal(posts.length, 1)
+    assert.match(await prompt('东京'), /Using PostgreSQL in 东京/)
   })
+  assert.deepEqual(posts.map(post => post.answer), ['PostgreSQL', '东京'])
+  assert.notEqual(posts[0].operationId, posts[1].operationId)
   assert.ok(requests[0].tools.some(tool => tool.function.name === 'ask_user'))
   assert.deepEqual(JSON.parse(requests[1].messages.find(message => message.role === 'tool').content), { answer: 'PostgreSQL' })
   // A scripted one-shot response cannot answer, so it never offers the tool.

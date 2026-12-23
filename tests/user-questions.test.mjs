@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { pendingQuestion, isQuestionTool } from '../packages/app-harness/dist/web/user-questions.js'
+import { toolTrace } from '../packages/app-harness/dist/web/tool-trace.js'
+import { conversationClient } from '../packages/app-harness/dist/cli/conversations.js'
 import { allowedProxyPath } from '../packages/app-harness/dist/client/gateway.js'
 import { chosenAnswer, questionPrompt, questionText } from '../packages/app-harness/dist/tui/run.js'
 import { prepareRunQuestions, validateQuestionAnswer, withQuestionTools } from '../packages/app-harness/dist/core/run/questions.js'
@@ -22,11 +24,49 @@ test('the waiting question comes only from a running built-in ask_user call', ()
   assert.equal(isQuestionTool({ name: 'ask_user', environmentTool: {} }), false)
 })
 
-test('the client gateway forwards only the exact answer route', () => {
+test('late observations and failures cannot resolve a different question with the same model ID', () => {
+  const first = asked('reused', { question: 'Database?' }, { operationId: 'op-1' })
+  const observed = { kind: 'tool-observed', requestId: 'reused', name: 'ask_user', operationId: 'op-1', result: { answer: 'SQLite' } }
+  const second = asked('reused', { question: 'Region?' }, { operationId: 'op-2' })
+  const events = [first, observed, second, observed, { ...observed, kind: 'tool-failed', category: 'tool-cancelled' }]
+  const current = items => pendingQuestion([run('r')], new Map([['r', items]]))
+  assert.deepEqual(current(events), { runId: 'r', requestId: 'reused', operationId: 'op-2', question: 'Region?', options: [] })
+  assert.deepEqual(toolTrace(run('r'), events).map(call => [call.operationId, call.state]), [['op-1', 'completed'], ['op-2', 'running']])
+  assert.equal(current([...events, { ...observed, operationId: 'op-2' }]), undefined)
+  const legacy = asked('reused', { question: 'Database?' })
+  assert.equal(current([legacy, observed]), undefined, 'an old start may be settled after an upgrade')
+  const old = current([legacy, { ...observed, operationId: undefined }, asked('reused', { question: 'Region?' })])
+  assert.equal(old.legacyAmbiguous, true)
+})
+
+test('the client gateway forwards only the exact answer routes', () => {
+  assert.equal(allowedProxyPath('POST', '/runs/run-1/questions/answer'), true)
+  assert.equal(allowedProxyPath('GET', '/runs/run-1/questions/answer'), false)
+  assert.equal(allowedProxyPath('POST', '/runs/run-1/questions/answer/extra'), false)
+  assert.equal(allowedProxyPath('POST', '/runs/run-1/questions/%2F/answer'), false)
+  assert.equal(allowedProxyPath('POST', '/runs/run-1/questions/%5C/answer'), false)
   assert.equal(allowedProxyPath('POST', '/runs/run-1/questions/call-1/answer'), true)
   assert.equal(allowedProxyPath('GET', '/runs/run-1/questions/call-1/answer'), false)
   assert.equal(allowedProxyPath('POST', '/runs/run-1/questions/call-1/answer/extra'), false)
   assert.equal(allowedProxyPath('POST', '/runs/run-1/questions/%2e%2e/answer'), false)
+})
+
+test('CLI chooses the answer route from the question and verifies the operation in the receipt', async () => {
+  const requests = []
+  const client = conversationClient({ async request(path, body) {
+    requests.push([path, body])
+    return { ...body, requestId: body.operationId ? '../地区' : 'legacy', operationId: body.operationId && 'op/2' }
+  } })
+  const legacy = questionPrompt(asked('legacy', { question: 'Database?' }))
+  const current = questionPrompt(asked('../地区', { question: 'Region?' }, { operationId: 'op/2' }))
+  assert.equal(await client.answer(run('r'), legacy, 'SQLite'), 'SQLite')
+  assert.equal(await client.answer(run('r'), current, '东京'), '东京')
+  assert.deepEqual(requests, [
+    ['/api/v1/apps/agent/runs/r/questions/legacy/answer', { answer: 'SQLite' }],
+    ['/api/v1/apps/agent/runs/r/questions/answer', { operationId: 'op/2', answer: '东京' }],
+  ])
+  await assert.rejects(client.answer(run('r'), { ...current, operationId: 'other' }, '东京'), { code: 'invalid-response' })
+  assert.equal(requests.length, 3, 'an inconsistent reply is never retried on the legacy route')
 })
 
 test('the terminal prints a waiting question and maps option numbers to their text', () => {

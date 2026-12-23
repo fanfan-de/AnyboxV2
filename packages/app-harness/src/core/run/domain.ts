@@ -23,6 +23,15 @@ export type RunHistory =
 
 export interface RunQuery { readonly active?: boolean; readonly parentNodeId?: string | null }
 
+export interface RunSummaryQuery extends RunQuery { readonly limit?: number; readonly cursor?: string }
+export interface RunSummary extends Pick<Run, 'id' | 'sessionId' | 'status' | 'history' | 'revision' | 'createdAt' | 'updatedAt' |
+  'resultNodeId' | 'modelId' | 'requestedModelId' | 'estimatedInputTokens' | 'compactionId' | 'errorCategory'> {
+  /** A branch label only. Execution and editing always use the original input. */
+  readonly inputPreview: string
+  readonly protocolBinding?: Pick<ProtocolBindingSnapshot, 'protocolId' | 'viewSchemaVersion'>
+}
+export interface RunSummaryPage { readonly runs: readonly RunSummary[]; readonly nextCursor?: string }
+
 export type RunStatus = 'running' | 'cancelling' | 'completed' | 'cancelled' | 'failed' | 'interrupted'
 
 export type RunFailureCategory = ModelFailureCategory |

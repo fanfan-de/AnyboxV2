@@ -130,6 +130,29 @@ test('legacy Session titles come from the first root node and preserve historica
   assert.deepEqual(await f.db.read(reader => reader.all('SELECT id, input, model_snapshot_json FROM harness_runs ORDER BY id')), saved)
 })
 
+test('path pages count escaped UTF-8 bytes and preserve even a single oversized legacy node', async t => {
+  const turns = [
+    { input: 'root', output: '\\'.repeat(1_600_000) },
+    { input: 'middle', output: '汉'.repeat(1_080_000) },
+    { input: 'last', output: '\u0001'.repeat(1_050_000) },
+  ]
+  const f = await legacyFixture(t, turns)
+  await installComputerServices(f.root, f.inputs)
+  await f.root.installComponent(createSessionComponent(f.inputs, agents))
+  const sessions = f.root.get(sessionServiceKey)
+  const leaf = await f.db.read(reader => reader.get('SELECT id FROM harness_nodes WHERE session_id = ? ORDER BY seq DESC LIMIT 1', ['legacy']))
+  const page = id => sessions.getNodePath('legacy', id, 50)
+  const last = await page(leaf.id)
+  assert.equal(last.length, 1)
+  assert.ok(Buffer.byteLength(JSON.stringify(last)) > 6 * 1024 * 1024)
+  const middle = await page(last[0].parentId)
+  assert.equal(middle.length, 1)
+  const root = await page(middle[0].parentId)
+  assert.equal(root.length, 1)
+  assert.equal(root[0].parentId, null)
+  assert.deepEqual([...root, ...middle, ...last].map(({ input, output }) => ({ input, output })), turns)
+})
+
 test('legacy turns migrate in array order; ambiguous Run associations remain explicitly unknown', async t => {
   const f = await legacyFixture(t)
   await installComputerServices(f.root, f.inputs)
@@ -141,6 +164,12 @@ test('legacy turns migrate in array order; ambiguous Run associations remain exp
   const path = await sessions.getNodePath('legacy', third.id)
   assert.deepEqual(path.map(({ input, output }) => ({ input, output })), sample.turns)
   assert.ok(path.every(node => node.sourceRunId === null && node.id.startsWith('legacy:')))
+  assert.equal((await sessions.listRuns('legacy')).length, sample.runs.length)
+  assert.deepEqual(await sessions.listRuns('legacy', { parentNodeId: null }), [])
+  const summaries = await sessions.listRunSummaries('legacy')
+  assert.equal(summaries.runs.length, sample.runs.length)
+  assert.ok(summaries.runs.every(run => run.history.kind === 'legacy-unknown'))
+  assert.deepEqual(await sessions.listRunSummaries('legacy', { parentNodeId: null }), { runs: [] })
   assert.deepEqual(await sessions.getNodePath('empty', null), [])
   for (const old of sample.runs) {
     const run = await state.getRun(old.id)

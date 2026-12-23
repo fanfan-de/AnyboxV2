@@ -7,7 +7,7 @@
 ## 收录与维护规则
 
 - 每一项都能在现有设计、阶段计划或组件手册中找到“待实施”“后续阶段”“另行验收”一类的明确表述，并附依据链接。
-- 待决定事项、评估稿中未采纳的建议，以及没有写入任何设计的想法不收录，单独列在[未列入](#未列入尚未确定的候选)。用户确认要做并补上设计或计划后再移入。
+- 待决定事项、评估稿中未采纳的建议，以及没有写入任何设计的想法单独列在[未列入](#未列入尚未确定的候选)，其中包括[暂缓的审查建议](#暂缓的审查建议)。用户确认要做并补上设计或计划后再移入正式清单。
 - 完成一项即从本清单删除，并更新它所依据的设计文档状态；实施过程按约定另建 [Agent Note](../.agents/notes/README.md)。
 - “就绪度”说明动手前还缺什么：
   - **有实施计划**：分步方案和验收已写好，可以直接开工。
@@ -110,8 +110,22 @@ H-02 依赖 H-01。命名计划写的是在 `run-state` 账本新增 v9，而该
 
 - **Run 内部的中途压缩与提供方服务端压缩**：Run 之间的应用层压缩已在 2026-12-16 实施，见[上下文压缩设计与实施](context-compaction-design.md)。长工具循环在一轮之内超窗的处理，以及 Anthropic、Responses 的服务端压缩，在[上下文压缩计划](context-compaction-design.md#范围)中写明不在范围内，没有设计。
 - **Anthropic 提示缓存**：Anthropic 驱动不发送缓存标记，长工具循环每次按全价计入完整历史；没有设计。
-- **加载项目指令文件**（`AGENTS.md`、`CLAUDE.md` 等）：没有设计；现在的指令来自 Prompt 管理中的绑定。
+- **加载项目指令文件**（`AGENTS.md`、`CLAUDE.md` 等）：尚无设计。关于 `AGENTS.md` 的建议见[暂缓的审查建议](#暂缓的审查建议)。
 - **PTY、独立后台作业、PDF、notebook、客户端联网搜索、子 Agent**：[工具库](tools-library-design.md#内置工具契约)只写“尚未接入”，[架构评估](https://github.com/fanfan-de/AnyboxV2/blob/5e3abcd7c980d8ed1d099e071c75a967e8120d16/docs/harness-architecture-review-2026-10-15.md#待决定事项)把是否转向这些产品能力列为待决定事项。
 - **Git 集成与 commit、PR 文本生成**：[内容生成设计](content-generation-design.md)只说在这些功能实际实现时接入，Git 和 PR 功能本身没有计划。
 - **架构评估的七条建议**：Run 持久化拆出 Session、Run 生命周期显式状态机、栅栏标识显式化、门面合并与路由表、`computer` 目录按进程侧拆分、读兼容清理、固定 NyaCore 版本。[评估](https://github.com/fanfan-de/AnyboxV2/blob/5e3abcd7c980d8ed1d099e071c75a967e8120d16/docs/harness-architecture-review-2026-10-15.md)是评估稿，未采纳为计划，2026-12-17 已从文档树移除，链接指向最后一版。
 - **把两个应用的相同代码下沉为共享包**：与“应用间不设共享业务层”的现行约定相反，需要用户决定。
+
+### 暂缓的审查建议
+
+2026-12-23 决定暂缓以下七项，仅保留问题和后续评估方向。P1、P2 沿用本次架构审查的建议优先级，均未排期。
+
+| 原优先级 | 事项 | 后续评估重点 |
+| --- | --- | --- |
+| P1 | [失败 Run 的显式续接](modules/sessions/session.md#接受分支与成功结算) | 让用户从失败处继续，带入已确认的工作和未决事项。保留原 Run 的失败状态，结果未知的外部操作只按原身份查回。 |
+| P1 | [长命令与输出首尾](modules/tools/processes.md)、[搜索忽略规则](modules/tools/files.md) | 让模型知道命令时限，支持长时间验证任务。输出截断时保留开头和末尾的报错，搜索默认遵守 `.gitignore` 并允许显式覆盖。 |
+| P1 | [默认 Prompt](modules/prompts/agent-prompts.md) 与项目 `AGENTS.md` | 补充默认工作方法，明确项目和目录指令的发现范围、优先级及与用户绑定 Prompt 的关系，保留已有会话快照。 |
+| P1 | [模型协议兼容性](modules/models/chat-completions.md)与[输出截断处理](modules/models/anthropic-messages.md) | 评估 Chat Completions 的 `tool_calls: null` 和缺少 `[DONE]` 的响应，区分完整结束与意外断流。评估 Anthropic 输出上限和截断后的续接。 |
+| P2 | [流式传输](modules/web/harness-http.md#sse-与原生视图) | [主对话分段回看](modules/web/harness-http.md#长任务回看)和[流式合并](modules/execution/protocol-agent-registry.md)已实施。是否继续改成增量传输，留待真实负载下测量。 |
+| P2 | [接口声明收敛](modules/web/client-gateway.md)、[文档整理](modules/README.md)与历史冗余清理 | 减少路由、白名单和转发层的重复声明，核对手册版本。清理旧实现和文档前查明引用及旧数据兼容需求。 |
+| P2 | [SQLite](modules/infrastructure/local-sqlite.md) 与[工具账本](modules/computers/computer-operations.md)性能审查 | 分别测量事务、强制写盘和结果副本的成本，评估能合并的写入。保留撤权保护、故障恢复和资源实际退出的保证。 |

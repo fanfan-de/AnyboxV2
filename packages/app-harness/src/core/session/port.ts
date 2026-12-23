@@ -4,7 +4,7 @@ import type { EnvironmentSelection, SelectionInput, AdoptionInput, RunEnvironmen
 import type { FileSelection, FileContent, FileRef, FileSearch, FilePreview, FileRenewal, FileTreePage } from '../project-files/domain.js'
 import type { Session, SessionDefaults, AgentToolsSelection, AgentToolsInput, ConversationNode, NodePage, NodeQuery, ContextCompaction } from './domain.js'
 import type { PortableHistoryEvent } from './portable-history.js'
-import type { Run, RunInput, RunOutcome, RunQuery } from '../run/domain.js'
+import type { Run, RunInput, RunOutcome, RunQuery, RunSummaryPage, RunSummaryQuery } from '../run/domain.js'
 import type { RunEvent, RunExecution } from '../run/execution.js'
 import type { NativeModelSnapshot, JsonValue } from '@anybox/models'
 import type { ApplicationHistory, ProtocolBindingSnapshot, NativeInitialization, NativeRunInput, NativeHistory, StoredProtocolRecord, ProtocolRecord, RunResumeRecord, RunResumePatch, RunResumeState } from '../run/program.js'
@@ -16,6 +16,16 @@ import type { RunUnitBindings } from '../unit/domain.js'
 
 export const sessionServiceKey = 'harness.sessions'
 export const sessionRunServiceKey = 'harness.session-runs'
+
+/** Immutable row positions used for reading a bounded window, never for continuing execution. */
+export type RunDisplayQuery =
+  | { readonly kind: 'latest' }
+  | { readonly kind: 'history'; readonly before?: number; readonly inclusive?: boolean }
+  | { readonly kind: 'record'; readonly seq: number }
+export interface RunDisplayPage {
+  readonly records: readonly (Pick<ProtocolRecord, 'id' | 'exchangeId' | 'kind' | 'payload'> & { readonly seq: number })[]
+  readonly more: boolean
+}
 
 /** Public session facts. Run commands and in-flight resources belong to the execution components. */
 export interface SessionPort {
@@ -48,13 +58,15 @@ export interface SessionPort {
   getSession(id: string): Promise<Session | undefined>
   listSessions(projectId: string): Promise<readonly Session[]>
   getNode(sessionId: string, id: string): Promise<ConversationNode | undefined>
-  getNodePath(sessionId: string, id: string | null): Promise<readonly ConversationNode[]>
+  getNodePath(sessionId: string, id: string | null, limit?: number): Promise<readonly ConversationNode[]>
   listNodes(sessionId: string, parentId: string | null, query?: NodeQuery): Promise<NodePage>
   getRun(id: string): Promise<Run | undefined>
   getRunByKey(sessionId: string, key: string): Promise<Run | undefined>
   listRuns(sessionId: string, query?: RunQuery): Promise<readonly Run[]>
+  listRunSummaries(sessionId: string, query?: RunSummaryQuery): Promise<RunSummaryPage>
   getRunEvents(id: string, afterSeq?: number): Promise<readonly RunEvent[] | undefined>
   getRunRecords(id: string): Promise<readonly StoredProtocolRecord[]>
+  getRunDisplayRecords(id: string, query: RunDisplayQuery, signal?: AbortSignal): Promise<RunDisplayPage>
   /** The completed summary covering a node, if one exists. */
   findContextCompaction(sessionId: string, nodeId: string): Promise<ContextCompaction | undefined>
   getContextCompaction(sessionId: string, id: string): Promise<ContextCompaction | undefined>
@@ -64,6 +76,12 @@ export interface SessionPort {
 export interface RunContext {
   readonly run: Run
   readonly projectId: string
+}
+
+/** Enumeration grants no authority. Only a successful claim returns the execution history. */
+export interface RunResumeCandidate {
+  readonly id: string
+  readonly runOwnerEpoch: number
 }
 
 /** Trusted execution-facing operations on the same Session owner, not an access boundary. */
@@ -88,10 +106,12 @@ export interface SessionRunPort {
   getCompletedContextRef(sessionId: string, nodeId: string, runId?: string): Promise<string | undefined>
   loadRunResume(id: string): Promise<RunResumeRecord | undefined>
   loadRunResumeState(id: string): Promise<RunResumeState | undefined>
-  listRunResumes(): Promise<readonly RunResumeRecord[]>
+  listRunResumes(): Promise<readonly RunResumeCandidate[]>
   claimRunResume(id: string, expectedEpoch: number, at: string): Promise<RunResumeRecord>
   saveRunResume(id: string, ownerEpoch: number, patch: RunResumePatch, at: string): Promise<void>
   getRunOperation(runId: string, id: string): Promise<SavedRunOperation | undefined>
+  /** Resolve a legacy model call ID only when exactly one operation used it and that operation is still open. */
+  resolvePendingTool(runId: string, requestId: string): Promise<{ readonly operationId: string } | 'ambiguous' | undefined>
   startOperation(runId: string, operation: RunOperationStart, at: string, ownerEpoch?: number): Promise<boolean>
   observeOperation(runId: string, operationId: string, observation: RunOperationObservation, at: string, ownerEpoch?: number): Promise<void>
   getRun(id: string): Promise<Run | undefined>

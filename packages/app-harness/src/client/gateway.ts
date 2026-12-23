@@ -27,7 +27,7 @@ const paths: Record<string, readonly RegExp[]> = {
     new RegExp(`^/skills(/${id}/(enabled|remove))?$`),
     /^\/projects\/directories\/(browse|close|create)$/, new RegExp(`^/projects/${id}/workspaces(/${id}/(rename|remove))?$`),
     new RegExp(`^/agents/${id}/(prompts|session-defaults|tools)$`), new RegExp(`^/agents/${id}/environment-access/(grants|preferences)$`), new RegExp(`^/prompts/${id}(/publish)?$`),
-    new RegExp(`^/sessions/${id}/(model|archive|restore|runs|nodes/${id}/compaction(/cancel)?|images(/renew)?|project-files/(preview|prepare|renew|tree/(open|page|close)))$`), new RegExp(`^/runs/${id}/(cancel|questions/${id}/answer)$`),
+    new RegExp(`^/sessions/${id}/(model|archive|restore|runs|nodes/${id}/compaction(/cancel)?|images(/renew)?|project-files/(preview|prepare|renew|tree/(open|page|close)))$`), new RegExp(`^/runs/${id}/(cancel|questions(?:/${id})?/answer)$`),
     /^\/models\/catalog\/refresh$/, new RegExp(`^/models/(providers|definitions|provider-settings|settings)(/${id}(/(retry|key|key/delete|delete|discover|check))?)?$`),
     // Owner-side unit attachment control; unit-side `/units/unit/*` is never proxied, units dial the harness server directly.
     /^\/units\/(attach-codes|local-computer\/attachments)$/, new RegExp(`^/units/(attachments|local-computer/attachments)/${id}/revoke$`) ],

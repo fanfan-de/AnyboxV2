@@ -30,7 +30,8 @@ export function reduceChat(previous: readonly ProtocolViewBlock[], event: unknow
     const append = (suffix: string, type: 'chat.content' | 'chat.reasoning_content' | 'chat.refusal', value: unknown) => {
       if (typeof value !== 'string' || !value && type !== 'chat.content') return
       const blockId = id + suffix, old = result.find(block => block.id === blockId)
-      result = replaceBlock(result, { id: blockId, type, text: (old && 'text' in old ? old.text : '') + value })
+      result = replaceBlock(result, { id: blockId, type, text: (old && 'text' in old ? old.text : '') + value,
+        ...(old && 'text' in old && old.textOffset ? { textOffset: old.textOffset } : {}) })
     }
     append(':reasoning', 'chat.reasoning_content', delta.reasoning_content)
     if (typeof delta.content === 'string') append(':content-0', 'chat.content', delta.content)

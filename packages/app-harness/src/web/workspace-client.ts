@@ -103,7 +103,7 @@ export function setupWorkspace(api: Api, messageFor: (error: unknown) => string,
     renderNavigation()
   })
   const changes = multi.changes ? multi.changes({
-    refresh(id) { bundles.get(id)?.controller.notifyChange() },
+    refresh(id, hint) { bundles.get(id)?.controller.notifyChange(hint) },
     view(snapshot) { bundles.get(snapshot.sessionId)?.controller.protocolView(snapshot) },
     incompatibleView(sessionId, runId) { bundles.get(sessionId)?.controller.incompatibleView(runId) },
     compaction(sessionId, nodeId, state) { bundles.get(sessionId)?.controller.notifyCompaction(nodeId, state) },
@@ -118,7 +118,7 @@ export function setupWorkspace(api: Api, messageFor: (error: unknown) => string,
       source.addEventListener('error', () => handlers.error())
       return { close: () => source.close() }
     },
-    refresh(id) { bundles.get(id)?.controller.notifyChange() },
+    refresh(id, hint) { bundles.get(id)?.controller.notifyChange(hint) },
     view(snapshot) { bundles.get(snapshot.sessionId)?.controller.protocolView(snapshot) },
     incompatibleView(sessionId, runId) { bundles.get(sessionId)?.controller.incompatibleView(runId) },
     compaction(sessionId, nodeId, state) { bundles.get(sessionId)?.controller.notifyCompaction(nodeId, state) },

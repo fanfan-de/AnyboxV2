@@ -117,8 +117,8 @@ export function treeError(code: 'session-archived' | 'session-has-active-runs' |
   return Object.assign(new Error(code === 'idempotency-conflict' ? 'idempotency key already used with different input or history' : code), { code })
 }
 
-/** Input is leaf-to-root; validate before exposing a root-to-leaf history. */
-export function assemblePath(sessionId: string, parentId: string | null, ancestors: readonly ConversationNode[]): readonly ConversationNode[] {
+/** The storage reader verifies the omitted prefix before exposing a suffix in conversation order. */
+export function assemblePath(sessionId: string, parentId: string | null, ancestors: readonly ConversationNode[], before: string | null = null): readonly ConversationNode[] {
   const seen = new Set<string>()
   let expected = parentId
   for (const node of ancestors) {
@@ -126,7 +126,7 @@ export function assemblePath(sessionId: string, parentId: string | null, ancesto
     seen.add(node.id)
     expected = node.parentId
   }
-  if (expected !== null) throw treeError('invalid-history')
+  if (expected !== before || (before !== null && seen.has(before))) throw treeError('invalid-history')
   return Object.freeze([...ancestors].reverse())
 }
 

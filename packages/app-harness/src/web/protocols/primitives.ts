@@ -7,15 +7,50 @@ import { formatTraceDuration } from '../run-trace.js'
 import type { NativeBlockContext, MountedNativeBlock } from './view.js'
 import { isLibraryToolTrace } from '../client-types.js'
 
-export interface TextPart { readonly id: string; readonly text: string; readonly citations?: readonly ProtocolCitation[] }
-export interface TextMount { readonly element: HTMLElement; update(part: TextPart): void; dispose(): void }
-export function mountText(initial: TextPart): TextMount {
-  const element = document.createElement('div'); element.className = 'native-text'
-  let content = ''
-  const update = (part: TextPart) => {
-    const value = JSON.stringify([part.text, part.citations])
-    if (value === content) return
-    content = value
+export interface TextPart { readonly id: string; readonly textOffset?: number; readonly text: string; readonly citations?: readonly ProtocolCitation[] }
+export interface TextMount { readonly element: HTMLElement; update(part: TextPart, live?: boolean): void; dispose(): void }
+export function mountText(initial: TextPart, streaming = false): TextMount {
+  const element = document.createElement('div'); element.className = 'native-text native-field'
+  let previous: TextPart | undefined, plain: HTMLElement | undefined
+  // Keep a small number of complete text nodes. Matching offsets protect repeated text and skipped frames.
+  let pieces: { start: number; node: Text }[] = []
+  const update = (part: TextPart, live = false) => {
+    const start = part.textOffset ?? 0, end = start + part.text.length
+    const raw = live && (Boolean(start) || part.text.length > 2048) && !part.citations?.length
+    const last = previous, from = last?.textOffset ?? 0, to = from + (last?.text.length ?? 0)
+    previous = part
+    if (last && from === start && part.text === last.text && raw === Boolean(plain) &&
+      (part.citations === last.citations || JSON.stringify(part.citations) === JSON.stringify(last.citations))) return
+    if (raw) {
+      if (!plain) {
+        plain = document.createElement('div')
+        plain.className = 'message-content markdown-content markdown-plain'
+        element.replaceChildren(plain)
+      }
+      // Whole-field corrections or a gap invalidate any prefix accumulated on the client.
+      const contiguous = pieces.length && last && from <= start && start < to && to <= end &&
+        last.text.slice(start - from) === part.text.slice(0, to - start)
+      if (!contiguous) { plain.replaceChildren(); pieces = [] }
+      let at = contiguous ? to : start
+      while (at < end) {
+        const tail = pieces.at(-1)
+        if (tail && at - tail.start < 4096 && typeof tail.node.appendData === 'function') {
+          const extra = part.text.slice(at - start, at - start + 4096 - (at - tail.start))
+          tail.node.appendData(extra)
+          at += extra.length
+        } else {
+          const value = part.text.slice(at - start, at - start + 4096)
+          const node = document.createTextNode(value)
+          pieces.push({ start: at, node })
+          plain.append(node)
+          at += value.length
+        }
+      }
+      while (pieces.length > 1 && end - pieces[0].start > 65_536) pieces.shift()!.node.remove()
+      return
+    }
+    plain = undefined
+    pieces = []
     element.replaceChildren(renderMarkdown(part.text, part.citations))
     if (part.citations?.length) {
       const sources = document.createElement('ol'); sources.className = 'native-sources'; sources.setAttribute('aria-label', '引用来源')
@@ -30,20 +65,20 @@ export function mountText(initial: TextPart): TextMount {
       element.append(sources)
     }
   }
-  update(initial)
+  update(initial, streaming)
   return { element, update, dispose() { element.remove() } }
 }
 
 export function mountParts(container: HTMLElement) {
   const mounted = new Map<string, TextMount>()
   return {
-    update(parts: readonly TextPart[]) {
+    update(parts: readonly TextPart[], live = false) {
       const retained = new Set<string>(); let cursor: ChildNode | null = container.firstChild
       for (const part of parts) {
         retained.add(part.id)
         let view = mounted.get(part.id)
-        if (!view) { view = mountText(part); view.element.dataset.partId = part.id; mounted.set(part.id, view) }
-        else view.update(part)
+        if (!view) { view = mountText(part, live); view.element.dataset.partId = part.id; mounted.set(part.id, view) }
+        else view.update(part, live)
         if (view.element === cursor) cursor = cursor.nextSibling
         else container.insertBefore(view.element, cursor)
       }
@@ -59,6 +94,10 @@ export function nativeElement(type: string, className = ''): HTMLElement {
   element.className = `protocol-block native-${type.replace(/[._]/g, '-')} ${className}`.trim()
   element.dataset.nativeType = type
   return element
+}
+
+export function completionLabel(presentation: NativeBlockContext['presentation']): string {
+  return presentation === 'detail' ? '模型响应已完成' : ''
 }
 
 function generationLabel(state: ProtocolNativeState | undefined, status: NativeBlockContext['snapshotStatus']): string {
@@ -86,18 +125,38 @@ export function mountReasoning(type: string, title: string, parts: readonly Text
   body.className = 'native-reasoning-body'; body.hidden = true; body.inert = true
   element.append(toggle, body)
   const children = mountParts(body), listeners = new AbortController()
+  let latest = parts, live = false
   toggle.addEventListener('click', () => {
     body.hidden = !body.hidden; body.inert = body.hidden; toggle.setAttribute('aria-expanded', String(!body.hidden))
+    if (body.hidden) children.dispose()
+    else children.update(latest, live)
   }, { signal: listeners.signal })
   const update = (next: readonly TextPart[], ctx: NativeBlockContext) => {
-    state.textContent = ' · ' + generationLabel(ctx.exchange.nativeState, ctx.snapshotStatus)
-    children.update(next)
+    const status = generationLabel(ctx.exchange.nativeState, ctx.snapshotStatus)
+    if (state.textContent !== ' · ' + status) state.textContent = ' · ' + status
+    latest = next
+    live = status === '生成中'
+    if (!body.hidden) children.update(next, live)
   }
   update(parts, context)
   return { element, update, dispose() { listeners.abort(); children.dispose(); element.remove() } }
 }
 
 export type FunctionRequest = ToolRequestView
+
+/** A saved field may have a scrollable body mounted in place of its preview. */
+export function mountLiteralField(tag: 'span' | 'pre') {
+  const element = document.createElement(tag)
+  element.className = 'native-field'
+  let previous: string | undefined
+  const update = (value: string) => {
+    if (value === previous) return false
+    previous = value
+    element.textContent = value
+    return true
+  }
+  return { element, update }
+}
 
 let disclosureId = 0
 /** Stable disclosure UI. Protocol adapters own the meaning of its summary. */
@@ -135,7 +194,7 @@ export function mountToolDisclosure(type: string, initial: ToolSummary, context:
     applyFold()
   }
   update(initial, context)
-  return { element, body, update, isExpanded: () => expanded, dispose() { if (disposed) return; disposed = true; listeners.abort(); element.remove() } }
+  return { element, body, toggle, update, isExpanded: () => expanded, dispose() { if (disposed) return; disposed = true; listeners.abort(); element.remove() } }
 }
 
 export function mountFunctionRequest(type: string, initial: FunctionRequest, context: NativeBlockContext) {
@@ -144,34 +203,48 @@ export function mountFunctionRequest(type: string, initial: FunctionRequest, con
   const { element, body } = disclosure, heading = document.createElement('strong'), request = document.createElement('code')
   const requestField = document.createElement('div'), requestBar = document.createElement('div'), requestLabel = document.createElement('span')
   const outcome = document.createElement('div'), note = document.createElement('p')
-  const raw = document.createElement('details'), rawLabel = document.createElement('summary'), args = document.createElement('pre')
+  const raw = document.createElement('details'), rawLabel = document.createElement('summary'), rawField = mountLiteralField('pre')
+  const args = rawField.element
   const argsSource = document.createElement('small'); argsSource.className = 'trace-empty'
   const listeners = new AbortController()
   let requestedValue = ''
   heading.className = 'native-function-heading'; request.className = 'native-request-input'
   requestField.className = 'tool-detail-field'; requestBar.className = 'tool-detail-toolbar'; requestLabel.className = 'tool-output-label'
   outcome.className = 'native-tool-observation'; note.className = 'native-tool-pending'
-  raw.className = 'native-tool-raw'; rawLabel.textContent = '原始参数'; args.className = 'native-tool-arguments'
+  raw.className = 'native-tool-raw'; rawLabel.textContent = '原始参数'; args.classList.add('native-tool-arguments')
   const rawCopy = createToolCopyButton('原始参数', 'arguments', () => args.textContent ?? '', listeners.signal)
   const requestCopy = createToolCopyButton('请求内容', 'request', () => requestedValue, listeners.signal)
   requestBar.append(requestLabel, requestCopy); requestField.append(requestBar, request)
   raw.append(rawLabel, argsSource, args, rawCopy)
   body.append(heading, requestField, note, outcome, raw)
-  let details: MountedToolCallDetails | undefined, outcomeKey = '', disposed = false
+  let details: MountedToolCallDetails | undefined, disposed = false
+  let latestFact: ReturnType<typeof findProtocolToolFact>, renderedFact: typeof latestFact
+  const sessionId = context.sessionId
+  const renderOutcome = () => {
+    if (body.hidden || !latestFact || renderedFact === latestFact) return
+    if (!details) {
+      details = mountToolCallDetails(latestFact, sessionId, { showArguments: false })
+      outcome.append(details.element)
+    } else details.update(latestFact)
+    renderedFact = latestFact
+  }
+  disclosure.toggle.addEventListener('click', renderOutcome, { signal: listeners.signal })
   const update = (value: FunctionRequest, ctx: NativeBlockContext) => {
     if (disposed) return
     heading.textContent = `工具请求 · ${value.name}`
     heading.hidden = ctx.presentation === 'compact'
     const fact = value.requestId ? findProtocolToolFact(ctx.toolContext, ctx.exchange.id, value.requestId, value.name, ctx.toolOccurrence) : undefined
-    const parsed = parseToolArguments(value.arguments)
-    const useExecutionArguments = !parsed && isLibraryToolTrace(fact)
+    const parsed = ctx.partialArguments ? undefined : parseToolArguments(value.arguments)
+    const useExecutionArguments = !ctx.partialArguments && !parsed && isLibraryToolTrace(fact)
     const displayedArguments = useExecutionArguments ? JSON.stringify(fact.arguments, null, 2) : value.arguments
-    argsSource.hidden = !useExecutionArguments
-    argsSource.textContent = useExecutionArguments ? '模型请求的参数展示不完整，以下参数来自执行记录。' : ''
-    if (args.textContent !== displayedArguments) {
-      args.textContent = displayedArguments; rawCopy.textContent = '复制'; rawCopy.title = ''; requestCopy.textContent = '复制'; requestCopy.title = ''
+    argsSource.hidden = !useExecutionArguments && !ctx.partialArguments
+    argsSource.textContent = ctx.partialArguments ? '仅显示模型原始参数，长内容会随滚动加载。' : useExecutionArguments ? '模型请求的参数展示不完整，以下参数来自执行记录。' : ''
+    if (!ctx.partialArguments) rawCopy.hidden = false
+    if (rawField.update(displayedArguments)) {
+      rawCopy.textContent = '复制'; rawCopy.title = ''; requestCopy.textContent = '复制'; requestCopy.title = ''
     }
-    summary = summarizeToolRequest(value, fact, ctx.toolContext?.readiness, ctx.toolContext?.runStatus)
+    summary = summarizeToolRequest(ctx.partialArguments ? { ...value, arguments: '' } : value, fact, ctx.toolContext?.readiness, ctx.toolContext?.runStatus)
+    if (ctx.partialArguments && summary.preview === '参数生成中') summary = { ...summary, preview: '部分参数' }
     disclosure.update(summary, ctx)
     requestedValue = value.name === 'bash' && typeof parsed?.command === 'string' ? parsed.command :
       value.name === 'apply_patch' && typeof parsed?.patch === 'string' ? parsed.patch :
@@ -186,23 +259,19 @@ export function mountFunctionRequest(type: string, initial: FunctionRequest, con
       value.name === 'apply_patch' ? '补丁请求' : '请求内容'
     note.hidden = Boolean(fact); note.textContent = fact ? '' : summary.statusLabel
     outcome.hidden = !fact; outcome.inert = !fact
-    const nextKey = JSON.stringify(fact)
-    if (nextKey !== outcomeKey) {
-      outcomeKey = nextKey ?? ''
-      if (fact) {
-        if (!details) { details = mountToolCallDetails(fact, ctx.sessionId, { showArguments: false }); outcome.append(details.element) }
-        else details.update(fact)
-      }
-    }
+    latestFact = fact
+    renderOutcome()
   }
   update(initial, context)
   return { element, update, localTool: { summary: () => summary, isExpanded: disclosure.isExpanded },
     dispose() { if (disposed) return; disposed = true; listeners.abort(); details?.dispose(); disclosure.dispose() } }
 }
 
-export function mountNotice(type: string, text: string) {
+export function mountNotice(type: string, text: string, prefix = '') {
   const element = nativeElement(type, 'native-notice')
-  const update = (next: string) => { element.textContent = next }
+  const { element: field, update } = mountLiteralField('span')
+  if (prefix) element.append(document.createTextNode(prefix))
+  element.append(field)
   update(text)
   return { element, update, dispose() { element.remove() } }
 }

@@ -3,10 +3,11 @@ import { PassThrough, Readable } from 'node:stream'
 import { cliExit, cliFailure, type CliContext } from '@anybox/application-api/cli'
 import { graphemes, markdown, overlay, plain } from './display.js'
 
+type InputLine = { text: string; version: symbol }
 type Prompt = {
   text: string
-  promise: Promise<string | null>
-  resolve: (line: string | null) => void
+  promise: Promise<InputLine | null>
+  resolve: (line: InputLine | null) => void
   reject: (error: unknown) => void
 }
 
@@ -22,7 +23,8 @@ export function createTerminal(context: CliContext) {
   const controller = new AbortController()
   const signal = AbortSignal.any([context.signal, controller.signal])
   const keys = new PassThrough()
-  const history: string[] = [], queued: string[] = []
+  const history: string[] = [], queued: InputLine[] = []
+  let version = Symbol(), draftVersion = version
   let draft = '', cursor = 0, previous = '', index = 0, paste = false, carriage = false
   let ended = input.readableEnded || input.destroyed, closed = false, prompt: Prompt | undefined
   let live = '', erase = '', writes = Promise.resolve(), failure: unknown
@@ -52,6 +54,7 @@ export function createTerminal(context: CliContext) {
     void paint()
   }
   function finish(line: string) {
+    const inputLine = { text: line, version: draftVersion }
     if (line.trim() && line !== history.at(-1)) {
       history.push(line)
       if (history.length > 100) history.shift()
@@ -61,8 +64,8 @@ export function createTerminal(context: CliContext) {
       const current = prompt
       prompt = undefined
       void paint(ansi ? current.text + plain(line) + '\n' : '')
-      current.resolve(line)
-    } else queued.push(line)
+      current.resolve(inputLine)
+    } else queued.push(inputLine)
   }
   function end() {
     ended = true
@@ -87,6 +90,7 @@ export function createTerminal(context: CliContext) {
     const crlf = carriage && key.name === 'enter'
     carriage = key.name === 'return'
     if (crlf) return
+    if (!draft) draftVersion = version
     if (key.name === 'paste-start') { paste = true; return }
     if (key.name === 'paste-end') { paste = false; return }
     if (key.ctrl && key.name === 'c') return interrupt()
@@ -151,23 +155,27 @@ export function createTerminal(context: CliContext) {
   input.once('end', end).once('close', end).once('error', inputError).on('data', data)
   input.resume() // A preceding hidden credential prompt can leave stdin explicitly paused.
 
+  async function readLine(label = '❯ '): Promise<InputLine | null> {
+    signal.throwIfAborted()
+    if (closed) return null
+    if (queued.length) return queued.shift()!
+    if (ended) return null
+    if (!prompt) {
+      let resolve!: Prompt['resolve'], reject!: Prompt['reject']
+      const promise = new Promise<InputLine | null>((yes, no) => { resolve = yes; reject = no })
+      prompt = { text: '', promise, resolve, reject }
+    }
+    prompt.text = plain(label)
+    if (ansi) void paint()
+    else void output(prompt.text)
+    return prompt.promise
+  }
   return {
     signal,
-    async read(label = '❯ '): Promise<string | null> {
-      signal.throwIfAborted()
-      if (closed) return null
-      if (queued.length) return queued.shift()!
-      if (ended) return null
-      if (!prompt) {
-        let resolve!: Prompt['resolve'], reject!: Prompt['reject']
-        const promise = new Promise<string | null>((yes, no) => { resolve = yes; reject = no })
-        prompt = { text: '', promise, resolve, reject }
-      }
-      prompt.text = plain(label)
-      if (ansi) void paint()
-      else void output(prompt.text)
-      return prompt.promise
-    },
+    // A new prompt may arrive while a line is being edited or queued behind an earlier write.
+    beginInput() { return version = Symbol() },
+    readLine,
+    async read(label?: string) { return (await readLine(label))?.text ?? null },
     cancelRead,
     async write(text: string) {
       if (!closed) await paint(markdown(text, color) + '\n')

@@ -74,13 +74,15 @@ Anybox 是 NyaCore 应用的宿主产品，Anybox Harness 是其中的 Agent 产
 
 ## 阶段与验证
 
+Anybox Harness 本轮 01–08 项审查已完成。当前行为见 [Run 与恢复](modules/execution/run.md)、[会话账本](modules/sessions/session.md)、[HTTP 分页](modules/web/harness-http.md#会话历史分页)、[Web 会话工作区](modules/web/web-frontend.md#项目与会话工作区)、[CLI](cli.md) 和 [worker 构建身份](modules/computers/worker-executor.md#构建身份与运行条件)。
+
 [harness server 计划](./harness-server-plan.md) 保留阶段进度与验收边界。当前行为以源码、对应行为测试和组件手册为依据；发现差异应同步修正文档。
 
 [Anybox Harness 待办清单](./harness-todo.md) 汇总各设计与计划中已写明、但尚未实现或尚未验收的事项及其依据入口；尚未确定的候选单独列出。完成一项即从清单删除并更新所依据的设计。
 
 [决策记录（Agent Notes）](../.agents/notes/README.md) 按状态和类别保存有决策的变更的问题、方向、理由、代价与验证入口；沿目录或文件日期查找。当前用法和接口仍在本文档树维护。
 
-验证从根 `npm run check` 开始。应用宿主、模型目录及三栏工作区的隔离浏览器复验入口分别见 [应用开发者接入](application-development.md#验证)、[Web 客户端设计](web-client-design.md#验收) 与 [三栏工作区](harness-three-column-workspace.md#验证)。
+验证从根 `npm run check` 开始。文档检查通过后，`npm test` 按依赖顺序构建全部工作区及测试提供方一次，在构建中完成 TypeScript 检查和 Web 资源校验，再运行测试。单独检查当前平台的工作区可用 `npm run typecheck`。应用宿主、模型目录及三栏工作区的隔离浏览器复验入口分别见 [应用开发者接入](application-development.md#验证)、[Web 客户端设计](web-client-design.md#验收) 与 [三栏工作区](harness-three-column-workspace.md#验证)。
 
 ## 外部参考
 

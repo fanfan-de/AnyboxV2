@@ -169,6 +169,12 @@
 .pane-notice button { margin-left: 8px; padding: 2px 0; border: 0; background: transparent; color: inherit; font: inherit; text-decoration: underline; text-underline-offset: 3px; }
 .transcript { flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain; scrollbar-gutter: stable both-edges; padding: 24px var(--gutter) 32px; display: flex; flex-direction: column; gap: 20px; width: 100%; }
 .transcript>* { flex-shrink: 0; width: 100%; max-width: var(--reading-width); margin-left: auto; margin-right: auto; }
+.transcript-navigation { position: relative; flex: 0 0 0; align-self: center; z-index: 1; }
+.follow-latest { position: absolute; bottom: 10px; left: 50%; transform: translateX(-50%); width: 34px; height: 34px; padding: 0; color: var(--secondary); background: var(--panel); border: 1px solid var(--line-strong); border-radius: 50%; box-shadow: 0 2px 6px #00000012; }
+.follow-latest:not([hidden]) { display: grid; place-items: center; }
+.follow-latest.has-activity::after { content: ""; position: absolute; top: -1px; right: -1px; width: 7px; height: 7px; border: 2px solid var(--panel); border-radius: 50%; background: #3879d9; box-sizing: content-box; }
+.follow-latest:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.follow-latest:hover { background: var(--selected); color: var(--text); }
 .run-history-empty { display: flex; align-items: center; justify-content: center; flex: 1; min-height: 120px; padding: 24px; text-align: center; color: var(--secondary); font-size: 12px; line-height: 1.7; overflow-wrap: anywhere; }
 .message { font-size: 14px; line-height: 1.8; white-space: pre-wrap; overflow-wrap: anywhere; }
 .message.user { width: fit-content; max-width: min(80%, var(--reading-width)); align-self: flex-end; margin-left: max(0px, calc((100% - var(--reading-width)) / 2)); margin-right: max(0px, calc((100% - var(--reading-width)) / 2)); padding: 10px 15px; border: 1px solid var(--line); border-radius: 6px; background: #eaeaea; }
@@ -177,6 +183,8 @@
 .message-label { display: block; margin-bottom: 7px; font-size: 10px; line-height: 1.4; color: var(--muted); letter-spacing: .04em; }
 .message.user .message-label { display: none; }
 .node-actions { display: flex; flex-wrap: wrap; gap: 12px; margin-top: -8px; }
+.transcript [data-more-path] { align-self: center; padding: 6px 12px; border: 0; background: transparent; color: var(--muted); font-size: 12px; }
+.transcript [data-more-path]:hover { color: var(--text); text-decoration: underline; text-underline-offset: 3px; }
 .node-actions button { border: 0; background: transparent; color: var(--muted); font-size: 11px; padding: 3px 0; }
 .node-actions button:hover { color: var(--text); text-decoration: underline; text-underline-offset: 3px; }
 .empty-state { display: flex; flex-direction: column; align-items: center; justify-content: center; min-height: 0; flex: 1; text-align: center; padding: 24px; overflow: auto; }
@@ -814,6 +822,15 @@ details[open] > .environment-summary > .environment-chevron { transform: rotate(
 }
 @media (prefers-reduced-motion: reduce) { .native-disclosure-chevron { transition: none; } }
 .native-notice, .native-exchange-state, .native-tool-pending { color: var(--secondary); font-size: 12px; }
+.native-history { display: flex; flex-wrap: wrap; gap: 4px 12px; align-items: center; font-size: 12px; color: var(--secondary); }
+.native-history:empty, .native-history[hidden] { display: none; }
+.native-history button { padding: 4px 0; font: inherit; background: transparent; color: inherit; border: 0; cursor: pointer; }
+.native-history button:hover { color: var(--text); text-decoration: underline; }
+.native-history-page { display: flow-root; min-height: 1px; }
+.native-history.native-history-edge:empty { display: block; height: 1px; }
+.native-history-segment { display: block; min-height: 1px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.native-history-segment[aria-busy="true"]:empty::before { content: "正在加载…"; position: sticky; top: 0; color: var(--secondary); font-size: 12px; }
+.native-history-segment:has(> .markdown-content) { white-space: normal; }
 .native-message-phase { display: inline-block; margin-bottom: 6px; color: var(--muted); font-size: 11px; }
 .native-server-tool a { display: block; margin-top: 4px; overflow-wrap: anywhere; }
 .native-text + .native-text { margin-top: 8px; }

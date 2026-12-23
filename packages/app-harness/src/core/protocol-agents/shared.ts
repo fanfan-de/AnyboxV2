@@ -2,9 +2,11 @@ import { nativeImageResourceUri, type JsonValue, type NativeExecution, type Nati
 import type { NativeInitialization, ProtocolConclusion, ProtocolRecord, RunHost } from '../run/program.js'
 import { modelFailure } from '../run/model.js'
 import { RunFailure, validateToolBatch } from '../run/domain.js'
+import { askUserTool, validateQuestionText, type RunQuestions } from '../run/questions.js'
 import type { ToolObservation, ValidatedToolRequest } from '../run/domain.js'
 import type { ProtocolViewExchange, ProtocolViewSnapshot } from '../view/types.js'
-import { boundProtocolView, projectNativeRequest, projectNativeExchange, reduceNativeExchange } from './projection.js'
+import { boundProtocolView, projectNativeRequest, projectNativeExchange } from './projection.js'
+import { createStreamBatch } from './stream-batch.js'
 import type { PromptSnapshot } from '../prompt/domain.js'
 import type { ToolDefinition } from '@anybox/tool-api'
 import { validateImageBatch } from '../image/limits.js'
@@ -59,11 +61,18 @@ export interface ExchangeRunner {
   tools(calls: readonly NativeToolCall[]): Promise<readonly ProtocolToolObservation[]>
 }
 
+interface ExchangeTools {
+  readonly allowedTools?: readonly ToolDefinition[]
+  readonly aliases?: ReadonlyMap<string, string>
+  readonly questions?: RunQuestions
+  readonly admittedBatchId?: string
+}
+
 /** Common resource plumbing contains no protocol flow decisions. */
 export function createExchangeRunner(execution: NativeExecution, host: RunHost, identity: { sessionId: string; runId: string },
   initialResources: readonly NativeImageResourceRef[] = [], prompts?: readonly PromptSnapshot[],
-  acceptResources?: (refs: readonly NativeImageResourceRef[]) => void, allowedTools?: readonly ToolDefinition[], replay?: NativeReply,
-  toolRequestCorrections = 0, aliases?: ReadonlyMap<string, string>): ExchangeRunner {
+  acceptResources?: (refs: readonly NativeImageResourceRef[]) => void, { allowedTools, aliases, questions, admittedBatchId }: ExchangeTools = {},
+  replay?: NativeReply, toolRequestCorrections = 0): ExchangeRunner {
   let initial = replay === undefined, replayReply = replay, latestExchangeId: string | undefined
   let nextResources: readonly NativeImageResourceRef[] = []
   let exchanges: readonly ProtocolViewExchange[] = []
@@ -97,14 +106,22 @@ export function createExchangeRunner(execution: NativeExecution, host: RunHost, 
       initial = false
       update({ id: prepared.exchangeId, ...(inputs.length ? { inputs } : {}), blocks: [] })
       publish(prepared.exchangeId)
-      const reply = await host.perform({ id: prepared.exchangeId, kind: 'model', intent: serializable(prepared.request),
-        records: [toProtocolRecord(prepared.record)], observe: reply => ({ records: reply.records.map(toProtocolRecord),
-          protocolCursor: { schemaVersion: 1, protocolId: execution.snapshot.protocolId, exchangeId: reply.exchangeId, toolRequestCorrections } }) },
-      () => prepared.start(event => {
-        const previous = exchanges.find(item => item.id === prepared.exchangeId) ?? { id: prepared.exchangeId, blocks: [] }
-        update(reduceNativeExchange(execution.snapshot.protocolId, previous, event))
-        publish(prepared.exchangeId)
-      }))
+      const batch = createStreamBatch(execution.snapshot.protocolId, host.signal,
+        () => exchanges.find(item => item.id === prepared.exchangeId) ?? { id: prepared.exchangeId, blocks: [] },
+        exchange => { update(exchange); publish(prepared.exchangeId) })
+      let reply: NativeReply
+      try {
+        reply = await host.perform({ id: prepared.exchangeId, kind: 'model', intent: serializable(prepared.request),
+          records: [toProtocolRecord(prepared.record)], observe: reply => ({ records: reply.records.map(toProtocolRecord),
+            protocolCursor: { schemaVersion: 1, protocolId: execution.snapshot.protocolId, exchangeId: reply.exchangeId, toolRequestCorrections } }) },
+        () => prepared.start(batch.push))
+      } catch (error) {
+        batch.flush()
+        throw error
+      } finally {
+        // A complete response supersedes unpublished deltas, including protocol corrections.
+        batch.close()
+      }
       update({ id: prepared.exchangeId, ...projectNativeExchange(execution.snapshot.protocolId, reply.response) })
       publish(prepared.exchangeId)
       latestExchangeId = reply.exchangeId
@@ -121,8 +138,17 @@ export function createExchangeRunner(execution: NativeExecution, host: RunHost, 
         ids.add(call.id)
         return false
       })) throw new RunFailure('invalid-tool-request')
+      // An already admitted batch may have executed other calls. Only Runtime can recover their actual observations.
+      const checkQuestions = questions?.version === 1 && (admittedBatchId === undefined || admittedBatchId !== latestExchangeId)
+      const preflight = (requests: readonly NativeToolCall[]) => {
+        const batch = validateToolBatch(requests, allowedTools, aliases)
+        if (checkQuestions) for (const call of batch) {
+          if (call.name === askUserTool.name) validateQuestionText(call.arguments.question)
+        }
+        return batch
+      }
       let validated: readonly ValidatedToolRequest[]
-      try { validated = validateToolBatch(calls, allowedTools, aliases) }
+      try { validated = preflight(calls) }
       catch (error) {
         if (!(error instanceof RunFailure) || error.category !== 'invalid-tool-request') throw error
         host.signal.throwIfAborted()
@@ -134,13 +160,15 @@ export function createExchangeRunner(execution: NativeExecution, host: RunHost, 
           const selected = allowedTools?.find(tool => tool.name === call.name)
           let reason: 'unknown-tool' | 'invalid-arguments' | 'batch-rejected' = 'unknown-tool'
           if (selected) {
-            try { validateToolBatch([call], allowedTools, aliases); reason = 'batch-rejected' }
+            try { preflight([call]); reason = 'batch-rejected' }
             catch (error) {
               if (!(error instanceof RunFailure) || error.category !== 'invalid-tool-request') throw error
               reason = 'invalid-arguments'
             }
           }
           const message = reason === 'unknown-tool' ? 'Unknown or unselected tool. Use an exact name from availableTools.'
+            : reason === 'invalid-arguments' && checkQuestions && call.name === askUserTool.name
+              ? 'Check the declared schema and include non-whitespace text in question. Submit a corrected call.'
             : reason === 'invalid-arguments' ? 'Tool arguments do not match the declared schema. Correct the arguments and submit a new call.'
               : 'No calls in this batch were executed because another call was invalid. Submit a corrected batch.'
           return { name: call.name, rejected: true as const, result: { error: { code: 'invalid-tool-request', reason, message,

@@ -82,11 +82,15 @@ worker 异常重启将可能开始的 starting/running 操作转为 outcome-unkn
 
 ## 构建身份与运行条件
 
-构建在 `dist/core/computer/worker-build.json` 保存确定性身份，覆盖随包发布的 worker 代码及生产依赖字节（含工具包、Nya 与原生辅助程序），在模块加载时固定。外部自定义工具模块由设备所有者单独部署。`info()` 的 `runtime` 每次核对当前构建回执，随包工具还会核对进程 helper 与搜索二进制的平台、普通文件及可执行条件，分别报告 `build-changed`、`process-unavailable` 或 `search-unavailable`。检查不启动工具进程，也不保证未来执行成功。绕过应用构建单独替换依赖内容，不保证由回执检查发现。
+Anybox Harness 构建在 `dist/core/computer/worker-build.json` 保存格式 v1 的确定性身份。构建脚本从独立入口、Computer Operations 和 Worker 路由跟随编译后的静态导入与字面量动态导入，对应用清单、实际引用的应用代码和安装的生产依赖文件计算身份，包含工具包、Nya 与原生辅助程序。未引用的 Session、Web 或残留编译文件不参与。设备所有者通过 `--tools` 提供的外部模块单独部署，其他无法解析的动态导入使构建失败。新旧计算规则的身份不同，切换版本后本地新工具调用需先受控重启已有 worker，见[本机客户端](local-worker-client.md)。
+
+加载模块时固定身份。`info()` 的 `runtime` 每次核对当前构建回执，随包工具还会核对进程 helper 与搜索二进制的平台、普通文件及可执行条件，分别报告 `build-changed`、`process-unavailable` 或 `search-unavailable`。检查不启动工具进程，也不保证未来执行成功。绕过应用构建单独替换依赖内容，不保证由回执检查发现。
 
 新工具在原 boot、声明及授权检查后、持久接纳前检查健康；已有 operation 的幂等事实与控制清理继续可用。远端 worker 只检查其自身运行条件，不与 harness server 的本机构建身份比较。实现位于 [构建身份](../../../packages/app-harness/src/core/computer/worker-build.ts)、[运行条件](../../../packages/app-harness/src/core/computer/worker-runtime.ts)及[身份生成脚本](../../../packages/app-harness/scripts/build-worker-identity.mjs)。
 
 ## 验证
+
+[构建和运行时测试](../../../tests/computer-worker-runtime.test.mjs)隔离修改入口、执行器、客户端、通信适配、跨目录依赖、无关模块及依赖包，验证回执只在构建成功后更新。另在独立安装的真实 worker 上检查构建替换、辅助程序缺失、已接受操作查回及正常清理。
 
 [分平台构建与独立安装](../../../tests/computer-platform-builds.test.mjs)、[本机清单](../../../tests/computer-tool-support.test.mjs)及[逐项授权到模型调用](../../../tests/native-tool-library.test.mjs)覆盖两款应用的目录选择和 Harness 请求链路。系统专项测试见 [macOS](../../../packages/computer-macos/tests/macos-tools.test.mjs)、[Linux](../../../packages/computer-linux/tests/linux-tools.test.mjs)、[Windows](../../../packages/computer-windows/tests/windows-tools.test.mjs) 和[查询取消与资源退出](../../../packages/computer-shared/tests/platform-query.test.mjs)。
 

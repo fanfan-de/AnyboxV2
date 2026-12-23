@@ -3,7 +3,7 @@ export { requestJSON } from '@anybox/application-api/web'
 import type { Api, ImageRef, ProjectView } from './client-types.js'
 import type { ProtocolViewSnapshot } from '../core/view/types.js'
 import type { ComputerEnvironment, ComputerEnvironments } from '../core/computer/environments.js'
-import { createRunChangeClient } from './run-change-client.js'
+import { createRunChangeClient, type RunHint } from './run-change-client.js'
 import { openChangeStream } from './event-stream.js'
 export interface HarnessConnection { readonly id: string; readonly name: string; readonly endpoint: string; readonly instanceId: string; readonly revision: number; readonly credentialConfigured: boolean }
 const identityKeys = new Set(['id', 'agentId', 'viewNodeId', 'focusedRunId', 'activePaneId', 'sidebarProjectId', 'projectId', 'sessionId', 'runId', 'parentId', 'parentNodeId', 'nodeId', 'sourceRunId', 'resultNodeId', 'modelId', 'fallbackModelId', 'effectiveModelId', 'requestedModelId', 'assetId', 'snapshotId', 'connectionId', 'providerId', 'modelDefinitionId', 'assetIds', 'snapshotIds', 'workspaceIds', 'invalid'])
@@ -45,7 +45,7 @@ export function connectionResourceURL(sessionId: string, path: string): string {
   return resourceURL(connection, clean, resourceProducts.get(ref.instanceId) ?? 'agent')
 }
 export interface HarnessChangeHandlers {
-  refresh(id: string): void
+  refresh(id: string, hint?: RunHint): void
   view(snapshot: ProtocolViewSnapshot): void
   incompatibleView?(sessionId: string, runId: string): void
   compaction?(sessionId: string, nodeId: string, state: string): void
@@ -206,7 +206,7 @@ export function createHarnessClient(inputConnections: readonly HarnessConnection
           open(url, callbacks) {
             return openChangeStream(`/api/connections/${connection.id}/v1${url.slice('/api/v1'.length)}`, connectionHeaders(connection, productId), callbacks)
           },
-          refresh: id => handlers.refresh(qualify(id)),
+          refresh: (id, hint) => handlers.refresh(qualify(id), hint && { ...hint, runId: qualify(hint.runId) }),
           view: snapshot => handlers.view(mapResourceIds(snapshot, qualify) as ProtocolViewSnapshot),
           incompatibleView: (sessionId, runId) => handlers.incompatibleView?.(qualify(sessionId), qualify(runId)),
           compaction: (sessionId, nodeId, state) => handlers.compaction?.(qualify(sessionId), qualify(nodeId), state),

@@ -40,7 +40,7 @@ Effect 停止接收请求，取消网络、上传和流读取并等待实际关�
 
 白名单显式接纳上下文压缩的四条拥有者侧路径：`GET` / `POST /sessions/:id/nodes/:nodeId/compaction`、`POST /sessions/:id/nodes/:nodeId/compaction/cancel` 和 `GET /sessions/:id/compactions/:compactionId`。它们与其他会话路由一样固定连接版本与 instanceId，使用同样的上游别名；启动和取消是写请求，不重试。
 
-白名单显式接纳回答提问的 `POST /runs/:id/questions/:requestId/answer`，复用固定连接的请求绑定；同一路径的 GET 和更深的子路径不转发，见[回答接口](harness-http.md#api项目会话与-run)。
+回答只转发 `POST /runs/:id/questions/answer` 和旧版 `POST /runs/:id/questions/:requestId/answer`，复用固定连接的请求绑定。新接口把操作编号放在 JSON 请求体里。旧路径段解码后不能是点段，不能含斜杠、反斜杠或 NUL。同一路径的 GET 和更深的子路径不转发。见[回答接口](harness-http.md#api项目会话与-run)和[路径测试](../../../tests/user-questions.test.mjs)。
 
 白名单显式接纳会话文件树的 `tree/open`、`tree/page` 和 `tree/close` POST 路径，复用固定连接版本与 instanceId 的请求绑定。游标 ID 不决定设备，不跨连接或应用重试；取消网络观察仍等待实际退出。浏览器按活动 thread 读取所属项目，不受设置中所选设备影响。详情见[三栏工作区](../../harness-three-column-workspace.md)。
 

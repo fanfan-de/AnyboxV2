@@ -1,11 +1,16 @@
 import type { JsonValue } from '@anybox/tool-api'
 import type { RunEnvironmentAccess } from '@anybox/execution-environments/bindings'
 import type { RunOperationStart, SavedRunOperation, SessionRunPort } from '../session/port.js'
+import type { NativeInitialization } from '../run/program.js'
 import { legacyToolSelection } from '../tool/catalog.js'
 import type { ToolSelectionSnapshot } from '../tool/catalog.js'
 import { computerToolEnvironmentId, computerToolEnvironmentVersion } from './computer.js'
 import { parseToolEnvironmentSnapshot } from './domain.js'
 import type { ToolEnvironmentSnapshot } from './domain.js'
+
+export function usesComputer(initialization: NativeInitialization): boolean {
+  return initialization.schemaVersion !== 3 || initialization.toolEnvironments.environments.some(environment => environment.environmentId === computerToolEnvironmentId)
+}
 
 /** Old initialization formats keep their exact declarations, including retired plan tools. */
 export function legacyToolEnvironmentSnapshot(initialization: { readonly schemaVersion: number; readonly toolSelection?: ToolSelectionSnapshot }): ToolEnvironmentSnapshot {

@@ -43,16 +43,17 @@ export function toolSummary(event: CliJson): string | undefined {
   return lines.join('\n  ')
 }
 
-export interface TerminalQuestion { readonly requestId: string; readonly question: string; readonly options: readonly string[] }
+export interface TerminalQuestion { readonly requestId: string; readonly operationId?: string; readonly question: string; readonly options: readonly string[] }
 /** Only the built-in ask_user call is answered here; an environment tool of the same name carries a binding. */
 export function questionPrompt(event: CliJson): TerminalQuestion | undefined {
   if (!isCliObject(event) || event.kind !== 'tool-started' || event.name !== 'ask_user' || event.environmentTool !== undefined ||
-    typeof event.requestId !== 'string' || !event.requestId) return
+    typeof event.requestId !== 'string' || !event.requestId ||
+    event.operationId !== undefined && (typeof event.operationId !== 'string' || !event.operationId.trim())) return
   const args = isCliObject(event.arguments) ? event.arguments : {}
   const question = typeof args.question === 'string' ? args.question.trim() : ''
   if (!question) return
   const options = Array.isArray(args.options) ? args.options.filter((value): value is string => typeof value === 'string' && value.trim() !== '').slice(0, 8) : []
-  return { requestId: event.requestId, question, options }
+  return { requestId: event.requestId, ...(event.operationId === undefined ? {} : { operationId: event.operationId }), question, options }
 }
 export function questionText(prompt: TerminalQuestion): string {
   return ['? ' + prompt.question, ...prompt.options.map((option, index) => `  ${index + 1}. ${option}`),
@@ -72,7 +73,8 @@ export async function observeRun(initial: Run, target: HarnessCliTarget, context
   const http = createHarnessCliHttp(target, signal)
   const base = applicationBase + '/runs/' + segment(initial.id)
   let seq = 0, current = initial, cancelling = false
-  let question: TerminalQuestion | undefined
+  let question: (TerminalQuestion & { inputVersion: symbol }) | undefined
+  const seenCalls = new Set<string>()
   const redact = (text: string) => text.replaceAll(target.token, '[REDACTED]')
   async function render(run: Run) {
     current = run
@@ -90,8 +92,23 @@ export async function observeRun(initial: Run, target: HarnessCliTarget, context
         seq = item.seq
         const event = redactCliData(item, target.token)
         const asked = questionPrompt(event)
-        if (asked) { question = asked; await ui.write(questionText(asked)); continue }
-        if (question && isCliObject(event) && (event.kind === 'tool-observed' || event.kind === 'tool-failed') && event.requestId === question.requestId) question = undefined
+        if (isCliObject(event) && event.kind === 'tool-started' && typeof event.requestId === 'string') {
+          const reused = seenCalls.has(event.requestId)
+          seenCalls.add(event.requestId)
+          if (asked) {
+            if (asked.operationId === undefined && reused) {
+              question = undefined
+              await ui.write('✗ This server reused a question ID. Upgrade the server to answer safely.')
+            } else {
+              question = { ...asked, inputVersion: ui.beginInput() }
+              await ui.write(questionText(asked))
+            }
+            continue
+          }
+        }
+        if (question && isCliObject(event) && (event.kind === 'tool-observed' || event.kind === 'tool-failed') &&
+          event.name === 'ask_user' && event.requestId === question.requestId &&
+          (question.operationId === undefined || question.operationId === event.operationId)) question = undefined
         const summary = toolSummary(event)
         if (summary) await ui.write(summary)
       }
@@ -119,18 +136,24 @@ export async function observeRun(initial: Run, target: HarnessCliTarget, context
   const observer = observe()
   try {
     for (;;) {
-      const result = await Promise.race([observer, ui.read('› ')])
-      if (result === null || typeof result === 'string' && result.trim() === '/exit') return
-      if (typeof result !== 'string') return result
+      const input = await Promise.race([observer, ui.readLine('› ')])
+      if (input === null) return
+      if ('status' in input) return input
+      const result = input.text
+      if (result.trim() === '/exit') return
       if (result.trim() === '/cancel') {
         if (!cancelling && !terminal(current)) {
           cancelling = true
           await conversationClient(http).cancel(current)
           await ui.write('◐ Cancellation requested. Waiting for actual exit…')
         }
-      } else if (result.trim() && question && !terminal(current)) {
+      } else if (result.trim() && question && current.status === 'running' && !cancelling) {
         const asked = question
-        try { await conversationClient(http).answer(current, asked.requestId, chosenAnswer(result, asked.options)) }
+        if (input.version !== asked.inputVersion) {
+          await ui.write('The question changed. Please enter your answer to the current question.')
+          continue
+        }
+        try { await conversationClient(http).answer(current, asked, chosenAnswer(result, asked.options)) }
         catch (error) {
           if (!isCliFailure(error) || signal.aborted) throw error
           await ui.write(error.exitCode === cliExit.conflict ? '✗ This question is no longer waiting or was answered elsewhere.' : '✗ ' + error.message)

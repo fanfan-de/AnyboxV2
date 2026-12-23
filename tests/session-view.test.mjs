@@ -73,11 +73,16 @@ function documentFixture() {
       closest(selector) { return match(this, selector) ? this : this.parentElement?.closest(selector) },
       querySelectorAll(selector) { return this.children.flatMap(child => [...(match(child, selector) ? [child] : []), ...child.querySelectorAll(selector)]) },
       querySelector(selector) { return this.querySelectorAll(selector)[0] ?? null },
-      addEventListener(type, callback, options) { const list = this.listeners.get(type) ?? []; list.push({ callback, signal: options?.signal }); this.listeners.set(type, list) },
+      addEventListener(type, callback, options) { const list = this.listeners.get(type) ?? []; list.push({ callback, signal: options?.signal, capture: Boolean(options?.capture) }); this.listeners.set(type, list) },
       dispatch(type, extra = {}) {
         let stopped = false
         const event = { type, target: this, defaultPrevented: false, preventDefault() { this.defaultPrevented = true }, stopPropagation() { stopped = true }, ...extra }
-        for (let current = this; current && !stopped; current = current.parentElement) for (const listener of current.listeners.get(type) ?? []) if (!listener.signal?.aborted) listener.callback(event)
+        const path = []
+        for (let current = this; current; current = current.parentElement) path.push(current)
+        for (const capture of [true, false]) for (const current of path.reverse()) {
+          if (stopped) break
+          for (const listener of current.listeners.get(type) ?? []) if (listener.capture === capture && !listener.signal?.aborted) listener.callback(event)
+        }
         return event
       },
       dispatchEvent(event) { this.dispatch(event.type, { key: event.key }); return true },
@@ -95,7 +100,7 @@ function documentFixture() {
       isConnected: { get: () => node === document.body || Boolean(node.parentElement?.isConnected) },
       clientWidth: { get: () => visible() ? ownWidth : 0, set(value) { ownWidth = value } },
       clientHeight: { get: () => visible() ? ownHeight : 0, set(value) { ownHeight = value } },
-      scrollHeight: { get: () => visible() ? ownScrollHeight : 0, set(value) { ownScrollHeight = value } },
+      scrollHeight: { get: () => visible() ? node.measureScroll?.() ?? ownScrollHeight : 0, set(value) { ownScrollHeight = value } },
       offsetTop: { get: () => (node.parentElement?.children.indexOf(node) ?? 0) * 96 },
       textContent: { get: () => ownText + node.children.map(child => child.textContent).join(''), set(value) { ownText = String(value); for (const child of node.children) child.parentElement = undefined; node.children = [] } },
       innerHTML: { set(value) {
@@ -142,7 +147,7 @@ const traceRun = (id, status = 'completed', extra = {}) => ({ ...run(id, status)
 const modelStarted = (id, seconds) => ({ kind: 'operation-started', operationId: id, operationKind: 'model', at: traceAt(seconds) })
 const operationObserved = (id, seconds) => ({ kind: 'operation-observed', operationId: id, at: traceAt(seconds) })
 
-function fixture(t, { runs = [run('first')], position = {}, initialScroll = { dialogue: 0 }, path, models, personal = false } = {}) {
+function fixture(t, { runs = [run('first')], position = {}, initialScroll = { dialogue: 0 }, path, models, readHistory, personal = false } = {}) {
   const previous = globalThis.document, document = documentFixture(), calls = []
   globalThis.document = document
   const state = { session: { id: 'session', projectId: 'project', agentId: 'assistant', protocolId: 'chat-completions', historyMode: 'native-local-v1' },
@@ -152,6 +157,7 @@ function fixture(t, { runs = [run('first')], position = {}, initialScroll = { di
   let panel
   const changed = () => panel?.render()
   const controller = {
+    readHistory,
     snapshot: () => ({ ...state, run: state.runs.find(item => item.id === state.position.focusedRunId) }),
     setViewMode(mode) { calls.push(['mode', mode]); state.position = { ...state.position, viewMode: mode }; changed() },
     navigate(id) { calls.push(['navigate', id]); state.position = { viewNodeId: id, viewMode: 'dialogue' }; changed(); return Promise.resolve() },
@@ -161,6 +167,7 @@ function fixture(t, { runs = [run('first')], position = {}, initialScroll = { di
     cancel(id) { calls.push(['cancel', id]); return Promise.resolve() },
     setDraft(value) { state.draft = value; changed() }, setFiles(value) { state.files = value; changed() },
     submit() { calls.push(['submit']); return Promise.resolve() }, moreChildren() { return Promise.resolve() },
+    morePath() { calls.push(['morePath']); return Promise.resolve() },
     answerQuestion(value) { calls.push(['answer', value]); return Promise.resolve() },
     setModel(id) { calls.push(['model', id]); state.session.modelId = id; state.busy = true; changed(); return Promise.resolve() },
     refreshDefaultModel() { calls.push(['read-default']); return Promise.resolve() },
@@ -168,8 +175,8 @@ function fixture(t, { runs = [run('first')], position = {}, initialScroll = { di
     compactContext() { calls.push(['compact']); return Promise.resolve() },
     cancelCompaction() { calls.push(['cancel-compaction']); return Promise.resolve() },
   }
-  const mount = scroll => {
-    const pane = { id: 'session', sessionId: 'session', projectId: 'project' }
+  const mount = (scroll, id = 'session') => {
+    const pane = { id, sessionId: 'session', projectId: 'project' }
     panel = personal ? createPersonalSessionPanel({ ...pane, continuous: true }, controller, () => {}, scroll, models)
       : createSessionPanel(pane, 'Project', controller, () => {}, () => {}, scroll, models)
     document.body.append(panel.element); panel.render()
@@ -180,6 +187,48 @@ function fixture(t, { runs = [run('first')], position = {}, initialScroll = { di
   const find = selector => { const found = panel.element.querySelector(selector); assert.ok(found, `missing ${selector}`); return found }
   return { panel, state, calls, document, find, mount, dialogue: () => find('[data-view-mode="dialogue"]'), history: () => find('[data-view-mode="runs"]') }
 }
+
+test('the earlier dialogue control preserves mounted turns and distinguishes a suffix from the full depth', t => {
+  const f = fixture(t), turn = f.find('.protocol-turn')
+  f.state.morePath = true
+  f.panel.render()
+  assert.equal(f.find('.branch-position').textContent, '最近 1 轮')
+  const earlier = f.find('[data-more-path]')
+  earlier.click(); earlier.click()
+  assert.deepEqual(f.calls.filter(call => call[0] === 'morePath'), [['morePath']])
+  f.state.path = [{ id: 'earlier', parentId: null, input: 'Earlier input', output: 'Earlier output', sourceRunId: null }, ...f.state.path]
+  f.state.morePath = false
+  f.panel.render()
+  assert.equal(f.find('.branch-position').textContent, '第 2 轮')
+  assert.equal(f.find('.transcript').querySelector('[data-more-path]'), null)
+  assert.equal(f.find('.protocol-turn'), turn)
+})
+
+test('earlier answers replacing placeholders keep the current user message at the same offset', t => {
+  const f = fixture(t, { runs: [run('before'), run('first', 'completed', 'node-before')], initialScroll: { dialogue: 200 },
+    path: [{ id: 'node-first', parentId: 'node-before', input: 'Read here', sourceRunId: 'first' }] })
+  const transcript = f.find('.transcript'), message = f.find('.message.user')
+  f.state.path = [{ id: 'node-before', sessionId: 'session', parentId: null, input: 'Earlier', sourceRunId: 'before' }, ...f.state.path]
+  f.panel.render()
+  const anchor = transcript.querySelectorAll('.message.user')[1]
+  f.document.elementFromPoint = () => anchor
+  anchor.getBoundingClientRect = () => ({ top: (transcript.querySelector('[data-run-id="before"]') ? 530 : 220) - transcript.scrollTop })
+  f.state.views.set('before', projection('before', 'An earlier response that has now arrived'))
+  f.panel.render()
+  assert.equal(transcript.scrollTop, 510)
+  assert.equal(transcript.querySelectorAll('.message.user')[1], message)
+  f.panel.render()
+  assert.equal(transcript.scrollTop, 510)
+  let offset = 510
+  Object.defineProperty(transcript, 'scrollTop', { get: () => offset, set: top => { offset = Math.round(top) } })
+  anchor.getBoundingClientRect = () => ({ top: 530 + 2.4 * f.find('[data-run-id="before"] .native-text').textContent.length - offset })
+  for (let i = 0; i < 20; i++) {
+    const prior = f.state.views.get('before').exchanges[0].blocks[0].text
+    f.state.views.set('before', projection('before', prior + 'x', 'committed', 2 + i))
+    f.panel.render()
+  }
+  assert.equal(transcript.scrollTop, 558, 'fractional heights do not accumulate a drift across 20 updates')
+})
 
 const pickerCatalog = () => ({ snapshot: () => ({ models: [
   { id: 'first', name: 'First', providerId: 'provider', available: true, parameters: { protocolId: 'chat-completions' } },
@@ -419,7 +468,7 @@ test('clearing follow removes completed transition output without another run or
   assert.equal(f.find('.transcript').hidden, false)
   assert.equal(f.find('.transcript').querySelector('.protocol-turn[data-run-id="live"]'), null)
   assert.equal(turn.isConnected, false)
-  assert.equal(f.find('.protocol-turn[data-run-id="first"]').textContent, 'Chat CompletionsThread answer')
+  assert.equal(f.find('.protocol-turn[data-run-id="first"]').textContent, 'Thread answer')
 })
 
 test('protocol updates retain unchanged Markdown controls across block reorder and remove obsolete blocks', t => {
@@ -493,9 +542,11 @@ test('protocol reasoning uses Markdown but status and tool details keep literal 
     { id: 'status', type: 'harness.unsupported', text: '**Waiting**' },
     { id: 'tool', type: 'chat.tool_call', name: '**Bash**', arguments: detail },
   ] }] }); f.panel.render()
-  assert.equal(f.find('.native-reasoning h2').textContent, 'Reasoning')
   assert.equal(f.find('.native-reasoning-toggle').getAttribute('aria-expanded'), 'false')
   assert.equal(f.find('.native-reasoning-body').hidden, true)
+  assert.equal(f.find('.native-reasoning-body').querySelector('.markdown-content'), null)
+  f.find('.native-reasoning-toggle').click()
+  assert.equal(f.find('.native-reasoning h2').textContent, 'Reasoning')
   assert.equal(f.find('.native-notice').textContent, '**Waiting**')
   assert.equal(f.find('.native-notice').querySelectorAll('.markdown-content, strong').length, 0)
   assert.equal(f.find('.native-function-request pre').textContent, detail)
@@ -602,6 +653,27 @@ test('legacy navigation expands the selected ancestors after the new path finish
   assert.equal(f.find('[data-tree-navigate="node:node-second"]').getAttribute('aria-current'), 'location')
 })
 
+test('a paged legacy overview starts at its known parent and expands to the root when earlier turns arrive', t => {
+  const path = ['one', 'two', 'three'].map((id, i, ids) => ({ id, parentId: ids[i - 1] ?? null, input: id, output: id, sourceRunId: null }))
+  const f = fixture(t, { runs: [], path, position: { viewNodeId: 'three' } })
+  const complete = f.state.path
+  f.state.session = { ...f.state.session, historyMode: 'dialogue-v1' }
+  f.state.path = complete.slice(1)
+  f.state.morePath = true
+  f.panel.render()
+  f.find('[data-toggle-tree]').click()
+  assert.equal(f.find('[data-tree-navigate="node:three"]').getAttribute('aria-current'), 'location')
+  assert.match(f.find('[data-tree-navigate="root"]').textContent, /更早/)
+  assert.match(f.find('[data-tree-navigate="node:two"]').title, /本段/)
+  assert.equal(f.panel.element.querySelector('[data-tree-navigate="node:one"]'), null)
+  f.state.path = complete
+  f.state.morePath = false
+  f.panel.render()
+  assert.match(f.find('[data-tree-navigate="root"]').textContent, /会话起点/)
+  assert.equal(f.find('[data-tree-navigate="node:three"]').getAttribute('aria-current'), 'location')
+  assert.match(f.find('[data-tree-navigate="node:one"]').title, /第 1 轮/)
+})
+
 test('long single-child segments fold without hiding forks, current nodes or active attempts', t => {
   const path = Array.from({ length: 7 }, (_, index) => ({ id: `node-chain-${index + 1}`, sessionId: 'session',
     parentId: index ? `node-chain-${index}` : null, input: `Round ${index + 1}`, output: 'Answer', sourceRunId: `chain-${index + 1}` }))
@@ -693,10 +765,42 @@ test('switching modes preserves native turn elements and updates provisional tex
   const savedTurn = f.find('.transcript [data-run-id="first"]'), liveTurn = f.find('.transcript [data-run-id="live"]')
   f.history().click()
   f.state.views.set('live', projection('live', 'Partial answer grows', 'provisional', 2)); f.panel.render()
+  assert.doesNotMatch(liveTurn.textContent, /grows/, 'defer work on the hidden dialogue until it becomes visible')
   f.dialogue().click()
   assert.equal(f.find('.transcript [data-run-id="first"]'), savedTurn)
   assert.equal(f.find('.transcript [data-run-id="live"]'), liveTurn)
   assert.match(liveTurn.textContent, /Partial answer grows/)
+})
+
+test('streaming a new reply leaves older messages intact and never serializes the conversation or renders hidden rows', t => {
+  const f = fixture(t, { runs: [run('first'), run('live', 'running', 'node-first')] })
+  f.state.views.set('live', projection('live', 'Part', 'provisional')); f.panel.render()
+  const first = f.find('.message.user'), action = f.find('.node-actions')
+  assert.equal(f.find('.trajectory-ledger').children.length, 0)
+  const forbidden = () => { throw Error('serialized older content') }
+  f.state.views.get('first').toJSON = forbidden
+  f.state.path[0].toJSON = forbidden
+  f.state.runs[0].toJSON = forbidden
+  f.state.views.set('live', projection('live', 'Part two', 'provisional', 2)); f.panel.render()
+  assert.equal(f.find('.message.user'), first)
+  assert.equal(f.find('.node-actions'), action)
+  assert.equal(f.find('.trajectory-ledger').children.length, 0)
+  assert.match(f.find('.transcript').textContent, /Part two/)
+})
+
+test('a hidden pane renders only the latest frame when the workspace restores it', t => {
+  const f = fixture(t, { initialScroll: { dialogue: 275 } })
+  const turn = f.find('.transcript [data-run-id="first"]')
+  f.panel.element.hidden = true
+  for (let at = 2; at <= 5; at++) {
+    f.state.views.set('first', projection('first', 'Revised ' + at, 'committed', at))
+    f.panel.render()
+    assert.equal(turn.textContent, 'Thread answer')
+  }
+  f.panel.element.hidden = false
+  f.panel.restoreScroll({ dialogue: 275 })
+  assert.equal(turn.textContent, 'Revised 5')
+  assert.equal(f.find('.transcript').scrollTop, 275)
 })
 
 test('dialogue reasoning choices survive branch navigation and update on revisit until the panel closes', t => {
@@ -734,10 +838,11 @@ test('a text-only trajectory shows model timing and opens safe output and reason
   assert.equal(group.querySelectorAll('[data-role="tool"]').length, 0)
   rows[3].click()
   const inspector = f.find('.trajectory-inspector')
-  assert.equal(inspector.hidden, false); assert.match(inspector.textContent, /Read the manifest/); assert.match(inspector.textContent, /This is AnyboxV2/)
+  assert.equal(inspector.hidden, false); assert.doesNotMatch(inspector.textContent, /Read the manifest/); assert.match(inspector.textContent, /This is AnyboxV2/)
   const nativeTurn = inspector.querySelector('.protocol-turn'), fold = inspector.querySelector('.native-reasoning-toggle')
   assert.equal(fold.getAttribute('aria-expanded'), 'false')
   fold.click(); assert.equal(fold.getAttribute('aria-expanded'), 'true')
+  assert.match(inspector.textContent, /Read the manifest/)
   const selected = f.find('.trajectory-row[aria-selected="true"]').dataset.rowId
   f.state.views.set('first', { ...f.state.views.get('first'), viewRevision: 2, exchanges: [{ id: 'exchange', blocks: [{ id: 'text', type: 'chat.content', text: 'Updated output.' }] }] })
   f.panel.render()
@@ -1141,6 +1246,28 @@ for (const status of ['failed', 'cancelled', 'interrupted']) test(`${status} run
   assert.equal(f.state.position.viewNodeId, 'node-first'); assert.equal(f.state.draft, 'Unsent draft')
 })
 
+test('a cancelled long input keeps the Run status and clipping notice when there is no saved response', async t => {
+  const { projectProtocolRecords } = await import('../packages/app-harness/dist/core/protocol-agents/projection.js')
+  const { projectHistoryPage } = await import('../packages/app-harness/dist/core/protocol-agents/history.js')
+  const item = traceRun('long', 'cancelled', { input: 'x'.repeat(17_500) })
+  const reads = []
+  const f = fixture(t, { runs: [item], path: [], position: { viewNodeId: null }, readHistory: async (id, query) => {
+    reads.push([id, query.toString()])
+    return projectHistoryPage(item, [], false)
+  } })
+  const exchanges = projectProtocolRecords('chat-completions', [{ id: 'request', kind: 'request',
+    payload: { messages: [{ role: 'user', content: item.input }] } }])
+  f.state.views.set(item.id, { ...projection(item.id, ''), exchanges })
+  f.panel.render()
+  await new Promise(resolve => setImmediate(resolve))
+  const transcript = f.find('.transcript')
+  assert.equal(transcript.hidden, false)
+  assert.match(transcript.textContent, /已取消 · 已保留未完成内容/)
+  assert.equal(f.find('.protocol-turn').textContent, '当前仅显示部分内容。')
+  assert.equal(transcript.querySelector('.node-actions'), null)
+  assert.deepEqual(reads, [[item.id, 'history=1']])
+})
+
 for (const status of ['failed', 'cancelled', 'interrupted']) for (const parentNodeId of [null, 'node-first'])
   test(`${status} partial output remains visible at ${parentNodeId ?? 'the root'} without becoming a successful conversation node`, t => {
     const item = run('partial', 'running', parentNodeId), unrelated = run('unrelated', status, 'another-parent')
@@ -1172,6 +1299,203 @@ for (const status of ['failed', 'cancelled', 'interrupted']) for (const parentNo
     assert.match(f.find('.transcript').textContent, /Received \[redacted\]/)
     assert.match(f.find('.transcript').textContent, /已保留未完成内容/)
   })
+
+test('a slight upward scroll pauses follow without showing a shortcut until the bottom is farther away', t => {
+  const f = fixture(t)
+  const transcript = f.find('.transcript'), latest = f.find('.follow-latest')
+  transcript.scrollTop = transcript.scrollHeight - transcript.clientHeight - 16
+  const pause = transcript.scrollTop
+  transcript.dispatch('scroll')
+  assert.equal(latest.hidden, true)
+  transcript.scrollHeight += 200
+  f.state.views.set('first', projection('first', 'More output', 'committed', 2)); f.panel.render()
+  assert.equal(transcript.scrollTop, pause)
+  assert.equal(latest.hidden, false)
+  assert.equal(latest.getAttribute('aria-label'), '回到底部')
+  assert.equal(latest.classList.contains('has-activity'), false, 'reloading committed history is not fresh activity')
+  f.history().click(); assert.equal(latest.hidden, true)
+  f.dialogue().click(); assert.equal(latest.hidden, false)
+  latest.click()
+  assert.equal(transcript.scrollTop, transcript.scrollHeight)
+  assert.equal(latest.hidden, true); assert.equal(f.document.activeElement, transcript)
+  transcript.scrollTop = 13; transcript.dispatch('scroll')
+  assert.equal(latest.hidden, false)
+  transcript.scrollTop = transcript.scrollHeight - transcript.clientHeight; transcript.dispatch('scroll')
+  assert.equal(latest.hidden, true)
+  f.state.views.set('first', projection('first', 'Even more output', 'committed', 3)); f.panel.render()
+  assert.equal(transcript.scrollTop, transcript.scrollHeight)
+})
+
+test('opening a tall reasoning block pauses follow even before the next frame or scroll event', t => {
+  const f = fixture(t), transcript = f.find('.transcript')
+  const view = { ...projection('first', '', 'committed', 2), exchanges: [{ id: 'exchange', blocks: [
+    { id: 'thinking', type: 'chat.reasoning_content', text: 'A long thought' },
+  ] }] }
+  f.state.views.set('first', view); f.panel.render()
+  const toggle = f.find('.native-reasoning-toggle'), jump = f.find('.follow-latest')
+  toggle.addEventListener('click', () => { transcript.scrollHeight = toggle.getAttribute('aria-expanded') === 'true' ? 4000 : 1800 })
+  toggle.click()
+  assert.equal(jump.hidden, false)
+  assert.equal(jump.title, '回到底部')
+  assert.equal(jump.classList.contains('has-activity'), false)
+  toggle.click()
+  assert.equal(jump.hidden, true)
+})
+
+test('an expanded preview stays in place when a long saved reasoning field arrives asynchronously', async t => {
+  const { projectHistoryPage, projectHistoryPart } = await import('../packages/app-harness/dist/core/protocol-agents/history.js')
+  const { projectProtocolRecords } = await import('../packages/app-harness/dist/core/protocol-agents/projection.js')
+  const item = traceRun('first'), thought = 'thought '.repeat(5000)
+  const record = { id: 'response', seq: 10, kind: 'response', exchangeId: 'e',
+    payload: { choices: [{ message: { reasoning_content: thought, content: 'Final' }, finish_reason: 'stop' }] } }
+  const f = fixture(t, { runs: [item], readHistory: async (_id, params) => params.has('record')
+    ? projectHistoryPart(item, record, Number(params.get('block')), Number(params.get('part')), Number(params.get('offset')))
+    : projectHistoryPage(item, [record], false) })
+  f.state.views.set('first', { ...projection('first', '', 'committed', 2), exchanges: projectProtocolRecords('chat-completions', [record]) })
+  f.panel.render()
+  await new Promise(resolve => setImmediate(resolve))
+  const transcript = f.find('.transcript'), body = f.find('.native-reasoning-body'), jump = f.find('.follow-latest')
+  transcript.measureScroll = () => body.textContent.length >= thought.trim().length ? 5000 : 1800
+  const position = transcript.scrollTop
+  f.find('.native-reasoning-toggle').click()
+  assert.equal(jump.hidden, true)
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(transcript.scrollHeight, 5000)
+  assert.equal(transcript.scrollTop, position)
+  assert.equal(jump.hidden, false)
+  assert.equal(jump.classList.contains('has-activity'), false)
+  f.panel.render()
+  assert.equal(transcript.scrollTop, position)
+})
+
+test('a disclosure compensates for a shifted control and resizing to fit hides the arrow without a model event', t => {
+  const previous = globalThis.ResizeObserver
+  const observers = new Map()
+  globalThis.ResizeObserver = class {
+    constructor(callback) { this.callback = callback }
+    observe(element) { this.target = element; observers.set(element, this.callback) }
+    disconnect() { observers.delete(this.target) }
+  }
+  t.after(() => { if (previous) globalThis.ResizeObserver = previous; else delete globalThis.ResizeObserver })
+  const f = fixture(t, { initialScroll: { dialogue: 400 } })
+  const transcript = f.find('.transcript'), jump = f.find('.follow-latest')
+  f.state.views.set('first', { ...projection('first', '', 'committed', 2), exchanges: [{ id: 'exchange', blocks: [
+    { id: 'tool', type: 'chat.tool_call', name: 'bash', requestId: 'call', arguments: '{}' },
+  ] }] })
+  f.panel.render()
+  const toggle = f.find('.native-function-request .native-tool-summary')
+  toggle.getBoundingClientRect = () => ({ top: (toggle.getAttribute('aria-expanded') === 'true' ? 572 : 486) - transcript.scrollTop })
+  toggle.click()
+  assert.equal(transcript.scrollTop, 486)
+  assert.equal(toggle.getBoundingClientRect().top, 86)
+  assert.equal(jump.hidden, false)
+  assert.equal(jump.getAttribute('aria-label'), '回到底部')
+  transcript.clientHeight = 1314
+  observers.get(transcript)()
+  assert.equal(jump.hidden, true)
+  transcript.clientHeight = 400
+  observers.get(transcript)()
+  assert.equal(jump.hidden, false)
+  toggle.click()
+  assert.equal(transcript.scrollTop, 400)
+  f.panel.dispose()
+  assert.equal(observers.has(transcript), false)
+})
+
+test('the shortcut distinguishes live activity from layout changes and resets after returning to the bottom', t => {
+  const f = fixture(t, { runs: [run('live', 'running')], path: [], position: { viewNodeId: null } })
+  const transcript = f.find('.transcript'), jump = f.find('.follow-latest')
+  f.state.views.set('live', projection('live', 'One', 'provisional'))
+  f.panel.render()
+  transcript.scrollTop = 200
+  transcript.dispatch('scroll')
+  assert.equal(jump.hidden, false)
+  assert.equal(jump.classList.contains('has-activity'), false)
+  f.state.runs = [...f.state.runs]
+  f.state.views.set('live', { ...f.state.views.get('live') })
+  f.panel.render()
+  assert.equal(jump.classList.contains('has-activity'), false, 'same revision after relayout')
+  f.state.views.set('live', projection('live', 'One two', 'provisional', 2))
+  f.panel.render()
+  assert.equal(jump.classList.contains('has-activity'), true)
+  assert.equal(jump.getAttribute('aria-label'), '有新动态，回到底部')
+  assert.equal(jump.title, jump.getAttribute('aria-label'))
+  f.history().click()
+  assert.equal(jump.hidden, true)
+  f.dialogue().click()
+  assert.equal(jump.classList.contains('has-activity'), true)
+  jump.click()
+  assert.equal(jump.hidden, true)
+  assert.equal(jump.classList.contains('has-activity'), false)
+  transcript.scrollTop = 200
+  transcript.dispatch('scroll')
+  assert.equal(jump.getAttribute('aria-label'), '回到底部')
+  f.state.runs = [{ ...run('live', 'running'), revision: 2 }]
+  f.panel.render()
+  assert.equal(jump.classList.contains('has-activity'), true)
+  transcript.scrollTop = 1400
+  transcript.dispatch('scroll')
+  assert.equal(jump.classList.contains('has-activity'), false)
+})
+
+test('an expanded clipped reasoning block retains the reading frame until either way of returning to the bottom', t => {
+  const f = fixture(t, { runs: [run('live', 'running')], path: [], position: { viewNodeId: null } })
+  const frame = revision => {
+    const view = projection('live', '', 'provisional', revision)
+    view.exchanges[0].blocks = [{ id: 'thinking', type: 'chat.reasoning_content', text: 'Reasoning ' + revision }]
+    if (revision > 1) view.exchanges.unshift({ id: 'display-limit', blocks: [{ id: 'limit', type: 'harness.display_limit', text: '早期内容' }] })
+    f.state.views.set('live', view)
+    f.panel.render()
+  }
+  frame(1)
+  const transcript = f.find('.transcript'), fold = f.find('.native-reasoning-toggle'), body = f.find('.native-reasoning-body')
+  fold.click()
+  transcript.scrollTop = 300; transcript.dispatch('scroll')
+  frame(2); frame(3)
+  assert.equal(body.textContent, 'Reasoning 1')
+  f.find('.follow-latest').click()
+  assert.equal(body.textContent, 'Reasoning 3')
+  transcript.scrollTop = 400; transcript.dispatch('scroll')
+  frame(4)
+  assert.equal(body.textContent, 'Reasoning 3')
+  transcript.scrollTop = 1400; transcript.dispatch('scroll')
+  assert.equal(body.textContent, 'Reasoning 4')
+  assert.equal(fold.getAttribute('aria-expanded'), 'true')
+})
+
+test('a retained visible line stays in place when a preceding turn grows while reading', t => {
+  const f = fixture(t, { runs: [run('first'), run('live', 'running', 'node-first')], initialScroll: { dialogue: 250 } })
+  f.state.views.set('live', projection('live', 'Retained line', 'provisional')); f.panel.render()
+  const transcript = f.find('.transcript'), line = f.find('[data-run-id="live"] .native-text p')
+  const previous = f.find('[data-run-id="first"] .native-text')
+  f.document.caretPositionFromPoint = () => ({
+    offsetNode: line.firstChild,
+    getClientRect: () => ({ top: (previous.textContent.includes('expanded') ? 380 : 280) - transcript.scrollTop }),
+  })
+  f.state.views.set('first', projection('first', 'Previous turn expanded', 'committed', 2)); f.panel.render()
+  assert.equal(transcript.scrollTop, 350)
+  f.panel.render()
+  assert.equal(transcript.scrollTop, 350, 'the previous adjustment is applied only once')
+})
+
+test('four panes keep independent following and reading positions, and disposal removes the jump listener', t => {
+  const f = fixture(t)
+  const panels = [f.panel, ...[150, 420, 620].map((dialogue, index) => f.mount({ dialogue }, 'pane-' + index))]
+  const transcripts = panels.map(panel => panel.element.querySelector('.transcript'))
+  const jumps = panels.map(panel => panel.element.querySelector('.follow-latest'))
+  f.state.views.set('first', projection('first', 'Another frame', 'committed', 2))
+  for (const panel of panels) panel.render()
+  assert.deepEqual(jumps.map(button => button.hidden), [true, false, false, false])
+  jumps[1].click()
+  assert.deepEqual(transcripts.map(value => value.scrollTop), [1800, 1800, 420, 620])
+  assert.equal(panels[2].dispose().dialogue, 420)
+  jumps[2].click()
+  assert.equal(transcripts[2].scrollTop, 420, 'the disposed pane no longer jumps')
+  transcripts[3].scrollTop = 1400
+  transcripts[3].dispatch('scroll')
+  assert.equal(jumps[3].hidden, true)
+  panels[0].dispose(); panels[1].dispose()
+})
 
 test('each view retains its own scroll and ignores hidden or zero-size measurements', t => {
   const f = fixture(t, { initialScroll: { dialogue: 120 } })
@@ -1355,4 +1679,44 @@ test('a waiting ask_user question shows its options above the composer and a cho
   assert.equal(panel.hidden, true)
   assert.equal(input.getAttribute('placeholder'), '随心输入，或输入 / 选择 Skill')
   assert.equal(send.getAttribute('aria-label'), '发送消息')
+})
+
+test('a click or submit before the panel redraws cannot answer a newer question or start a Run', t => {
+  const f = fixture(t)
+  const first = { runId: 'first', operationId: 'op-1', requestId: 'reused', question: 'Choose?', options: ['Yes', 'No'] }
+  f.state.question = first
+  f.panel.render()
+  // Another device answered. Events arrived, but the controller is still awaiting the matching view.
+  f.state.question = { ...first, operationId: 'op-2' }
+  const old = f.find('.question-options button')
+  old.click()
+  assert.equal(f.calls.some(call => call[0] === 'answer'), false)
+  assert.notEqual(f.find('.question-options button'), old)
+  f.state.question = { ...first, operationId: 'op-3' }
+  f.find('.composer').dispatch('submit')
+  delete f.state.question
+  f.find('.composer').dispatch('submit')
+  assert.equal(f.calls.some(call => call[0] === 'submit'), false)
+  assert.equal(f.find('.composer textarea').value, 'Unsent draft')
+  assert.equal(f.find('.question-panel').hidden, true)
+})
+
+test('even a small scroll pause exposes a held live frame when actual new output arrives', t => {
+  const f = fixture(t, { runs: [run('live', 'running')], path: [], position: { viewNodeId: null } })
+  const transcript = f.find('.transcript'), jump = f.find('.follow-latest')
+  f.state.views.set('live', projection('live', 'Initial text', 'provisional'))
+  f.panel.render()
+  transcript.scrollTop = transcript.scrollHeight - transcript.clientHeight - 12
+  transcript.dispatch('scroll')
+  assert.equal(jump.hidden, true)
+  const next = projection('live', 'New text', 'provisional', 2)
+  next.exchanges.unshift({ id: 'display-limit', blocks: [{ id: 'limit', type: 'harness.display_limit', text: 'limit' }] })
+  f.state.views.set('live', next)
+  f.panel.render()
+  assert.match(transcript.textContent, /Initial text/)
+  assert.equal(jump.hidden, false)
+  assert.equal(jump.classList.contains('has-activity'), true)
+  jump.click()
+  assert.equal(jump.hidden, true)
+  assert.match(transcript.textContent, /New text/)
 })

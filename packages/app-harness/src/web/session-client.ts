@@ -3,7 +3,7 @@ import type { FileRef, FileSelection, FileSearch, FilePreview, FileContent, File
 import { pendingFilesValid, pendingFileDrafts } from './file-client.js'
 import type { RunnableModelSummary } from '@anybox/models'
 import { canUseModel } from './models-client.js'
-import type { Api, ApiError, PendingSubmission, RunEventView, RunView, SessionView, NodeView, NodePage, SessionPosition, SessionViewMode,
+import type { Api, ApiError, PendingSubmission, RunEventView, RunView, RunSummaryPage, SessionView, NodeView, NodePage, SessionPosition, SessionViewMode,
   ContextCompactionStatusView, ContextCompactionView } from './client-types.js'
 import type { SessionRef } from './workspace-layout.js'
 import type { ProtocolViewSnapshot } from '../core/view/types.js'
@@ -15,8 +15,12 @@ import type { DraftImage, DraftStore, DraftFile, MessageDraft } from './draft-cl
 import type { ImageRenewal } from './image-client.js'
 import { validateImageBatch } from '../core/image/limits.js'
 import type { SessionDefaults } from '../core/session/domain.js'
+import type { QuestionAnswer } from '../core/run/questions.js'
+import { splitScopedId } from './harness-client.js'
 import { runFailureNotice } from './client-errors.js'
 import { pendingQuestion, type PendingQuestion } from './user-questions.js'
+import type { RunHint } from './run-change-client.js'
+import { branchNode } from './conversation-tree.js'
 
 export interface BrowserStorage { getItem(key: string): string | null; setItem(key: string, value: string): void }
 export const pendingKey = 'anybox.web.v3.pending'
@@ -63,6 +67,12 @@ export function isActive(run: RunView | undefined): boolean { return run?.status
 export function isUnsuccessful(run: RunView): boolean { return run.status === 'failed' || run.status === 'cancelled' || run.status === 'interrupted' }
 export function isApiError(error: unknown): error is ApiError { return error instanceof Error && 'status' in error && 'code' in error }
 const protocolViewIncompatibilityNotice = '协议展示版本不兼容，请将执行设备与 Anybox Harness 客户端一起升级。'
+const questionUpgradeNotice = '无法安全识别这个提问，请升级执行设备上的 Anybox Harness 并刷新会话。'
+
+/** A legacy ID must survive both URL normalization and the gateway's resource routing unchanged. */
+function safeLegacyQuestionId(id: string): boolean {
+  return typeof id === 'string' && Boolean(id.trim()) && id !== '.' && id !== '..' && !/[\\/\0]/.test(id) && !splitScopedId(id)
+}
 
 export type TraceLoadState = 'unloaded' | 'loading' | 'loaded' | 'failed'
 export interface TraceLoading {
@@ -79,6 +89,7 @@ export interface SessionSnapshot {
   readonly run?: RunView
   readonly position: SessionPosition
   readonly path: readonly NodeView[]
+  readonly morePath: boolean
   readonly children: readonly NodeView[]
   readonly moreChildren: boolean
   readonly pending?: PendingSubmission
@@ -118,12 +129,15 @@ export interface FileReferenceInput {
 export function sameFileReference(a: DraftFile | undefined, b: DraftFile): boolean {
   return Boolean(a && a.id === b.id && JSON.stringify(a.selection) === JSON.stringify(b.selection) && a.file?.snapshotId === b.file?.snapshotId)
 }
+export type HistoryReader = (runId: string, query: URLSearchParams, signal: AbortSignal) => Promise<unknown>
 export interface SessionController {
+  readonly readHistory: HistoryReader
   snapshot(): SessionSnapshot
   attach(listener: () => void): void
   detach(): void
   refresh(): Promise<void>
-  notifyChange(): void
+  notifyChange(hint?: RunHint): void
+  morePath(): Promise<void>
   setLive(connected: boolean): void
   setViewMode(mode: SessionViewMode): void
   setTraceViewport(ids: readonly string[]): void
@@ -180,11 +194,27 @@ export interface SessionEnvironment {
 
 /** One controller per Session. A view may detach while its already-issued write still settles. */
 export function createSessionController(ref: SessionRef, env: SessionEnvironment): SessionController {
-  let session: SessionView | undefined, runs: readonly RunView[] = []
+  type ListedRun = RunView & { readonly summary?: true }
+  let session: SessionView | undefined, runs: readonly ListedRun[] = []
+  const runsById = new Map<string, ListedRun>()
+  const hints = new Map<string, number>()
+  let paged = false, reconcile = false, childrenDirty = true
   const initialPosition = env.position ?? { viewNodeId: null }
   let position: SessionPosition = { ...initialPosition, viewMode: initialPosition.viewMode === 'runs' ? 'runs' : 'dialogue' }
   let pathNodes: readonly NodeView[] = [], children: readonly NodeView[] = [], childCursor: string | undefined
-  let notice = '', busy = false, loading = true, locationVersion = 0
+  let pathRuns = new Set<string | null>()
+  const sameNodes = (a: readonly NodeView[], b: readonly NodeView[]) =>
+    a === b || (a.length === b.length && a.every((node, index) => node.id === b[index]?.id))
+  const setPath = (nodes: readonly NodeView[]) => {
+    if (sameNodes(nodes, pathNodes)) return
+    pathNodes = nodes
+    pathRuns = new Set(nodes.map(node => node.sourceRunId))
+  }
+  let notice = '', busy = false, loading = true, locationScope = new AbortController()
+  const leaveLocation = () => {
+    locationScope.abort()
+    locationScope = new AbortController()
+  }
   let defaultModelId: string | null | undefined, savingDefaultModel = false, defaultRead = 0
   let modelSelection: { readonly modelId: string; readonly promise: Promise<void> } | undefined
   let listener: (() => void) | undefined, generation = 0, timer: unknown, refreshJob: Promise<void> | undefined
@@ -200,7 +230,7 @@ export function createSessionController(ref: SessionRef, env: SessionEnvironment
   const events = new Map<string, readonly RunEventView[]>(), expanded = new Set<string>()
   const eventRevisions = new Map<string, number>(), traceErrors = new Map<string, string>()
   const terminalTrace = new Set<string>()
-  let traceViewport: readonly string[] = [], traceSearch = '', traceActive = 0
+  let traceViewport = new Set<string>(), traceSearch = '', traceActive = 0
   // Compaction: the durable status of the viewed node, live hints for any node, and summaries read on demand.
   let compaction: ContextCompactionStatusView | undefined, compactionNode: string | null = null, compactionSupported = true
   let compactionRead = 0, contextLimit = false, submittingParent: string | null | undefined
@@ -256,12 +286,13 @@ export function createSessionController(ref: SessionRef, env: SessionEnvironment
     if (attached() && refreshAgain && !refreshJob) void controller.refresh()
     else { syncTraceReads(); schedule() }
   }
-  const read = async <T>(url: string, version: number): Promise<T> => {
+  const read = async <T>(url: string, version: number, scope?: AbortSignal): Promise<T> => {
     const abort = new AbortController()
+    const signal = scope ? AbortSignal.any([abort.signal, scope]) : abort.signal
     reads.add(abort)
     try {
-      const value = await env.api<T>(url, undefined, abort.signal)
-      if (generation !== version || !attached()) throw new DOMException('Stale view', 'AbortError')
+      const value = await env.api<T>(url, undefined, signal)
+      if (generation !== version || !attached() || signal.aborted) throw new DOMException('Stale view', 'AbortError')
       return value
     } finally { reads.delete(abort) }
   }
@@ -294,34 +325,79 @@ export function createSessionController(ref: SessionRef, env: SessionEnvironment
     if (!decoded) notice = '协议展示记录不兼容，无法显示此运行。'
     return decoded
   }
-  const adopt = (value: RunView) => {
-    if (value.sessionId !== ref.sessionId) return
-    const previous = runs.find(item => item.id === value.id)
-    if (previous && previous.revision > value.revision) return
-    if (!isActive(value)) {
-      if (isActive(previous) || views.get(value.id)?.status === 'provisional') terminalTrace.add(value.id)
-      const followedResult = value.status === 'completed' && value.resultNodeId && position.follow?.runId === value.id &&
-        position.viewNodeId === position.follow.parentNodeId
-      const unfinishedHere = isUnsuccessful(value) && value.history.kind === 'tree' && value.history.parentNodeId === position.viewNodeId
-      // Keep the visible frame until the durable result can replace it without an empty render.
-      if (views.get(value.id)?.status === 'provisional' && !followedResult && !unfinishedHere) views.delete(value.id)
+  const readListing = async (version: number): Promise<readonly ListedRun[]> => {
+    const values: ListedRun[] = [], cursors = new Set<string>()
+    let cursor: string | undefined
+    for (;;) {
+      const url = `${path}/runs?summary=1${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''}`
+      const page = await read<RunSummaryPage | RunView[]>(url, version)
+      // Older devices ignore the query and return complete Runs.
+      if (Array.isArray(page)) {
+        if (cursor) throw new Error('运行列表分页不一致。')
+        paged = false
+        return page
+      }
+      for (const row of page.runs) {
+        const { inputPreview, ...facts } = row
+        values.push({ ...facts, input: inputPreview, modelSnapshot: null, summary: true })
+      }
+      cursor = page.nextCursor
+      if (cursor === undefined) { paged = true; return values }
+      if (!cursor || !page.runs.length || cursors.has(cursor)) throw new Error('运行列表分页不一致。')
+      cursors.add(cursor)
     }
-    runs = [...runs.filter(item => item.id !== value.id), value]
-      .sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id))
   }
-  const traceReady = (run: RunView): boolean => (eventRevisions.get(run.id) ?? -1) >= run.revision &&
+  const readRun = async (id: string, version: number): Promise<RunView> => {
+    const run = await read<RunView>(`/runs/${encodeURIComponent(id)}`, version)
+    if (run.id !== id || run.sessionId !== ref.sessionId) throw new Error('运行与当前会话不匹配。')
+    return run
+  }
+  const adopt = (values: readonly ListedRun[]) => {
+    let changed = false, added = false
+    for (const value of values) {
+      if (value.sessionId !== ref.sessionId) continue
+      const previous = runsById.get(value.id)
+      if (previous && previous.revision > value.revision) continue
+      // Ownership changes can update the timestamp without advancing the event revision.
+      // Protocol frames have their own revision and are reduced separately.
+      if (previous && previous.revision === value.revision && (!previous.summary || value.summary) &&
+        previous.status === value.status && previous.updatedAt === value.updatedAt &&
+        previous.protocolBinding?.protocolId === value.protocolBinding?.protocolId &&
+        previous.protocolBinding?.viewSchemaVersion === value.protocolBinding?.viewSchemaVersion) continue
+      if (!isActive(value)) {
+        if (value.resultNodeId && value.resultNodeId !== previous?.resultNodeId && value.history.kind === 'tree' &&
+          value.history.parentNodeId === position.viewNodeId) childrenDirty = true
+        if (isActive(previous) || views.get(value.id)?.status === 'provisional') terminalTrace.add(value.id)
+        const followedResult = value.status === 'completed' && value.resultNodeId && position.follow?.runId === value.id &&
+          position.viewNodeId === position.follow.parentNodeId
+        // Keep the visible frame until the durable result can replace it without an empty render.
+        if (views.get(value.id)?.status === 'provisional' && !followedResult && !unfinishedAtPosition(value)) views.delete(value.id)
+      }
+      runsById.set(value.id, value)
+      changed = true
+      added ||= !previous
+    }
+    // Creation time and ID are fixed at admission. A status update preserves the order.
+    if (added) runs = [...runsById.values()].sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id))
+    else if (changed) runs = runs.map(run => runsById.get(run.id)!)
+  }
+  // The dialogue uses the original messages from the path. Branch labels alone never serve as editable input.
+  const needsDetail = (run: ListedRun): boolean => Boolean(run.summary && (isActive(run) || unfinishedAtPosition(run) ||
+    expanded.has(run.id) || position.follow?.runId === run.id || pathNodes.at(-1)?.sourceRunId === run.id ||
+    position.viewMode === 'runs' && (position.focusedRunId === run.id || traceViewport.has(run.id) || traceSearch.trim())))
+  const traceReady = (run: ListedRun): boolean => !needsDetail(run) && (eventRevisions.get(run.id) ?? -1) >= run.revision &&
     (!run.protocolBinding || Boolean(views.get(run.id) && (isActive(run) || views.get(run.id)?.status === 'committed')))
   const tracePriority = (id: string): number => {
-    if (isActive(runs.find(run => run.id === id))) return 0
+    if (isActive(runsById.get(id))) return 0
     if (position.focusedRunId === id) return 1
-    if (position.viewMode === 'runs' && traceViewport.includes(id)) return 2
-    if (pathNodes.some(node => node.sourceRunId === id) || expanded.has(id)) return 3
+    if (position.viewMode === 'runs' && traceViewport.has(id)) return 2
+    if (pathRuns.has(id) || expanded.has(id)) return 3
     return 4
   }
   const unfinishedAtPosition = (run: RunView): boolean => isUnsuccessful(run) && run.history.kind === 'tree' && run.history.parentNodeId === position.viewNodeId
-  const traceWanted = (): ReadonlySet<string> => new Set(runs.filter(run => isActive(run) || terminalTrace.has(run.id) || expanded.has(run.id) ||
-    unfinishedAtPosition(run) || pathNodes.some(node => node.sourceRunId === run.id) || (position.viewMode === 'runs' &&
-      (run.id === position.focusedRunId || traceViewport.includes(run.id) || Boolean(traceSearch.trim())))).map(run => run.id))
+  const traceWanted = (run: RunView): boolean => isActive(run) || terminalTrace.has(run.id) || expanded.has(run.id) ||
+    unfinishedAtPosition(run) || pathRuns.has(run.id) || (position.viewMode === 'runs' &&
+      (run.id === position.focusedRunId || traceViewport.has(run.id) || Boolean(traceSearch.trim())))
   const traceLoading = (): TraceLoading => {
     const states = new Map<string, TraceLoadState>()
     let loaded = 0, failed = 0
@@ -334,27 +410,36 @@ export function createSessionController(ref: SessionRef, env: SessionEnvironment
     return { total: runs.length, loaded, pending: runs.length - loaded - failed, failed, states, errors: new Map(traceErrors) }
   }
   const cancelQueuedTrace = () => {
-    const wanted = traceWanted()
     for (const [key, job] of traceJobs) {
-      if (job.started || (job.version === generation && attached() && !env.hidden() && (job.required || wanted.has(job.id)))) continue
+      if (job.started || (job.version === generation && attached() && !env.hidden() && (job.required || traceWanted(runsById.get(job.id)!)))) continue
       traceJobs.delete(key)
       job.reject(new DOMException('Stale trajectory read', 'AbortError'))
     }
   }
   const readTrace = async (job: TraceJob) => {
-    const run = runs.find(value => value.id === job.id)
+    let run = runsById.get(job.id)
     if (!run) return
+    if (needsDetail(run)) {
+      const detail = await readRun(run.id, job.version)
+      if (detail.revision < run.revision) throw new Error('运行详情尚未同步。')
+      adopt([detail])
+      run = runsById.get(job.id)!
+      if (env.hidden() || (!job.required && !traceWanted(run))) return
+    }
     if (isActive(run) || (eventRevisions.get(run.id) ?? -1) < run.revision) {
       const prior = events.get(run.id) ?? []
       const loaded = await read<readonly RunEventView[]>(`/runs/${encodeURIComponent(run.id)}/events?afterSeq=${prior.at(-1)?.seq ?? 0}`, job.version)
       // An overlapping poll/SSE refresh must not append an event twice.
-      const seen = new Set(prior.map(event => event.seq))
-      events.set(run.id, [...prior, ...loaded.filter(event => !seen.has(event.seq))].sort((a, b) => a.seq - b.seq))
+      if (loaded.length) {
+        const seen = new Set(prior.map(event => event.seq))
+        const extra = loaded.filter(event => !seen.has(event.seq))
+        if (extra.length) events.set(run.id, [...prior, ...extra].sort((a, b) => a.seq - b.seq))
+      } else if (!events.has(run.id)) events.set(run.id, prior)
       eventRevisions.set(run.id, run.revision)
     }
-    const current = runs.find(value => value.id === job.id)
+    const current = runsById.get(job.id)
     // Clearing search only stops work that has not started; do not begin its next read.
-    if (env.hidden() || (!job.required && !traceWanted().has(job.id))) return
+    if (env.hidden() || (!job.required && (!current || !traceWanted(current)))) return
     if (current?.protocolBinding && views.get(current.id)?.status !== 'committed') {
       const view = decodeView(current, await read<unknown>(`/runs/${encodeURIComponent(current.id)}/view`, job.version))
       if (!view) throw new Error(notice || '轨迹展示记录暂不可用。')
@@ -385,7 +470,7 @@ export function createSessionController(ref: SessionRef, env: SessionEnvironment
   }
   const loadTrace = (id: string, version: number, required = true): Promise<void> => {
     if (env.hidden()) return Promise.resolve()
-    const run = runs.find(value => value.id === id)
+    const run = runsById.get(id)
     if (!run) return Promise.resolve()
     if (!isActive(run) && traceReady(run)) {
       terminalTrace.delete(id)
@@ -408,11 +493,9 @@ export function createSessionController(ref: SessionRef, env: SessionEnvironment
     cancelQueuedTrace()
     syncSummaries()
     if (!attached() || busy || env.hidden()) return
-    for (const id of [...traceWanted()].sort((a, b) => tracePriority(a) - tracePriority(b))) {
-      const run = runs.find(value => value.id === id)
-      // Active reads are polled by refresh; viewport changes must not create a hot loop.
-      if (run && !traceReady(run)) void loadTrace(id, generation, false)
-    }
+    // Active reads are polled by refresh; viewport changes must not create a hot loop.
+    const missing = runs.filter(run => traceWanted(run) && !traceReady(run))
+    for (const run of missing.sort((a, b) => tracePriority(a.id) - tracePriority(b.id))) void loadTrace(run.id, generation, false)
     pumpTrace()
   }
   const compactionPath = (nodeId: string) => `${path}/nodes/${encodeURIComponent(nodeId)}/compaction`
@@ -436,12 +519,11 @@ export function createSessionController(ref: SessionRef, env: SessionEnvironment
   /** Summaries shown in the visible dialogue or the focused trajectory are read once each. */
   const syncSummaries = () => {
     if (!attached() || env.hidden()) return
-    const visible = new Set(pathNodes.map(node => node.sourceRunId))
     for (const run of runs) {
       const id = run.compactionId
       if (!id || summaries.has(id) || summaryReads.has(id)) continue
       const here = run.history.kind === 'tree' && run.history.parentNodeId === position.viewNodeId && (isActive(run) || isUnsuccessful(run))
-      if (!visible.has(run.id) && !here && !(position.viewMode === 'runs' && (run.id === position.focusedRunId || expanded.has(run.id) || traceViewport.includes(run.id)))) continue
+      if (!pathRuns.has(run.id) && !here && !(position.viewMode === 'runs' && (run.id === position.focusedRunId || expanded.has(run.id) || traceViewport.has(run.id)))) continue
       summaryReads.add(id)
       const version = generation
       void read<ContextCompactionView>(`${path}/compactions/${encodeURIComponent(id)}`, version)
@@ -450,29 +532,84 @@ export function createSessionController(ref: SessionRef, env: SessionEnvironment
         .finally(() => { summaryReads.delete(id); if (version === generation) emit() })
     }
   }
-  const readLocation = async (append = false): Promise<void> => {
-    const version = generation, location = locationVersion, nodeId = position.viewNodeId
-    const cursor = append ? childCursor : undefined
+  const readPath = async (nodeId: string | null, version: number, limit = 20): Promise<readonly NodeView[]> => {
+    if (paged && nodeId === null) return []
+    const url = `${path}/nodes/${encodeURIComponent(nodeId ?? 'root')}/path${paged ? `?limit=${limit}` : ''}`
+    const nodes = await read<readonly NodeView[]>(url, version, locationScope.signal)
+    if (paged) {
+      let expected = nodeId
+      const seen = new Set<string>()
+      for (let i = nodes.length - 1; i >= 0; i--) {
+        const node = nodes[i]!
+        if (node.sessionId !== ref.sessionId || node.id !== expected || seen.has(node.id)) throw new Error('会话路径不一致。')
+        seen.add(node.id)
+        expected = node.parentId
+      }
+      if (!nodes.length || (expected !== null && seen.has(expected))) throw new Error('会话路径不一致。')
+    }
+    return nodes
+  }
+  const readEarlier = async (nodeId: string) => {
+    const version = generation, location = locationScope.signal, current = pathNodes
     try {
-      const nodes = append ? pathNodes : await read<readonly NodeView[]>(`${path}/nodes/${encodeURIComponent(nodeId ?? 'root')}/path`, version)
-      const page = await read<NodePage>(`${path}/nodes?parentNodeId=${encodeURIComponent(nodeId ?? 'root')}${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''}`, version)
-      if (location !== locationVersion) return
-      pathNodes = nodes
-      children = append ? [...children, ...page.nodes] : page.nodes
+      const earlier = await readPath(nodeId, version)
+      if (location.aborted || current !== pathNodes) return
+      const known = new Set(current.map(node => node.id))
+      if (earlier.some(node => known.has(node.id)) || (earlier[0]?.parentId && known.has(earlier[0].parentId))) throw new Error('会话路径不一致。')
+      setPath([...earlier, ...current])
+      notice = ''
+      syncTraceReads()
+    } catch (error) {
+      if (version !== generation || location.aborted || !attached()) return
+      notice = env.messageFor(error)
+    }
+    emit()
+  }
+  const indexedBranches = () => paged && session?.historyMode === 'native-local-v1'
+  const readChildren = async (nodeId: string | null, version: number, cursor?: string, count = 50): Promise<NodePage> => {
+    if (!indexedBranches()) {
+      return read<NodePage>(`${path}/nodes?parentNodeId=${encodeURIComponent(nodeId ?? 'root')}${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''}`, version, locationScope.signal)
+    }
+    const nodes: NodeView[] = []
+    for (const run of runs) {
+      if (run.history.kind !== 'tree' || run.history.parentNodeId !== nodeId) continue
+      const node = branchNode(run)
+      if (!node) continue
+      if (nodes.length === count) return { nodes, nextCursor: nodes.at(-1)!.id }
+      nodes.push(node)
+    }
+    return { nodes }
+  }
+  const readLocation = async (append = false): Promise<void> => {
+    const version = generation, location = locationScope.signal, nodeId = position.viewNodeId
+    const retain = paged && !loading && (pathNodes.at(-1)?.id ?? null) === nodeId
+    // Immutable nodes can be retained until another Run produces a sibling here.
+    if (retain && !append && !childrenDirty) { void readCompaction(); return }
+    const cursor = indexedBranches() ? undefined : append ? childCursor : retain ? children.at(-1)?.id : undefined
+    try {
+      const nodes = append || retain ? pathNodes : await readPath(nodeId, version)
+      if (location.aborted) return
+      const page = await readChildren(nodeId, version, cursor, append ? children.length + 50 : retain ? Math.max(50, children.length) : 50)
+      if (version !== generation || location.aborted) return
+      setPath(nodes)
+      if (cursor) { if (page.nodes.length) children = [...children, ...page.nodes] }
+      else if (!sameNodes(children, page.nodes)) children = page.nodes
       childCursor = page.nextCursor
-      for (const node of nodes) {
-        const run = runs.find(value => value.id === node.sourceRunId)
+      childrenDirty = false
+      // Expose paged messages immediately. The same two-slot queue fills in their native views.
+      if (!paged) for (const node of nodes) {
+        const run = node.sourceRunId ? runsById.get(node.sourceRunId) : undefined
         if (run?.protocolBinding && views.get(run.id)?.status !== 'committed') await loadTrace(run.id, version)
       }
-      if (location !== locationVersion) return
+      if (location.aborted) return
       loading = false
       void readCompaction()
     } catch (error) {
-      if (version !== generation || location !== locationVersion || !attached()) return
+      if (version !== generation || location.aborted || !attached()) return
       if (isApiError(error) && error.status === 404 && nodeId !== null) {
         position = { viewNodeId: null, viewMode: position.viewMode }
         remember()
-        pathNodes = []; children = []; childCursor = undefined
+        setPath([]); children = []; childCursor = undefined
         notice = '原查看节点不存在，请从会话起点选择分支。'
       } else notice = env.messageFor(error)
       loading = false
@@ -482,26 +619,29 @@ export function createSessionController(ref: SessionRef, env: SessionEnvironment
   const followResult = async () => {
     const follow = position.follow
     if (!follow || position.viewNodeId !== follow.parentNodeId) return
-    const run = runs.find(item => item.id === follow.runId)
+    const run = runsById.get(follow.runId)
     if (!run || isActive(run)) return
     if (locationJob) { locationAgain = true; return }
     if (run.status === 'completed' && run.resultNodeId) {
-      const version = generation, location = locationVersion, nodeId = run.resultNodeId
-      const current = () => attached() && version === generation && location === locationVersion &&
+      const version = generation, location = locationScope.signal, nodeId = run.resultNodeId
+      const current = () => attached() && version === generation && !location.aborted &&
         position.follow === follow && position.viewNodeId === follow.parentNodeId
       const job = (async () => {
         try {
-          const nodes = await read<readonly NodeView[]>(`${path}/nodes/${encodeURIComponent(nodeId)}/path`, version)
+          const suffix = await readPath(nodeId, version, 1)
           if (!current()) return
-          const page = await read<NodePage>(`${path}/nodes?parentNodeId=${encodeURIComponent(nodeId)}`, version)
+          if (paged && suffix[0]?.parentId !== follow.parentNodeId) throw new Error('会话路径不一致。')
+          const nodes = paged ? [...pathNodes, ...suffix] : suffix
+          const page = await readChildren(nodeId, version)
           if (!current()) return
           // Position and content become visible together; user navigation or typing cancels this follow.
-          locationVersion++
+          leaveLocation()
           if (views.get(run.id)?.status === 'provisional') views.delete(run.id)
           position = { viewNodeId: nodeId, viewMode: position.viewMode }
-          pathNodes = nodes
+          setPath(nodes)
           children = page.nodes
           childCursor = page.nextCursor
+          childrenDirty = false
           loading = false
           notice = ''
           remember()
@@ -546,7 +686,7 @@ export function createSessionController(ref: SessionRef, env: SessionEnvironment
     if (pending()?.idempotencyKey === submission.idempotencyKey) save(undefined)
     return Boolean(current.text && current.text !== restored.text) || images.length > restored.images.length || files.length > restored.files.length
   }
-  const submitStored = async (submission: PendingSubmission, followVersion?: number) => {
+  const submitStored = async (submission: PendingSubmission, followLocation?: AbortSignal) => {
     if (busy) return
     if (session?.archivedAt) { notice = '会话已归档，请先恢复后再继续。'; emit(); return }
     if (submission.invalidFiles || !pendingFilesValid(submission)) { notice = '待提交文件引用无效，请移除后重新添加。'; emit(); return }
@@ -593,10 +733,10 @@ export function createSessionController(ref: SessionRef, env: SessionEnvironment
         ...(questionsSupported ? { questions: true } : {}),
       })
       if (accepted.sessionId !== ref.sessionId) throw new Error('session mismatch')
-      adopt(accepted)
+      adopt([accepted])
       refreshAgain = true
       expanded.add(accepted.id)
-      if (followVersion !== undefined && followVersion === locationVersion && position.viewNodeId === submission.parentNodeId) {
+      if (followLocation && !followLocation.aborted && position.viewNodeId === submission.parentNodeId) {
         position = { ...position, focusedRunId: accepted.id, follow: { runId: accepted.id, parentNodeId: submission.parentNodeId! } }
         remember()
       }
@@ -623,7 +763,7 @@ export function createSessionController(ref: SessionRef, env: SessionEnvironment
     let existing: RunView | undefined
     try { existing = await read<RunView>(`${path}/runs/by-key/${encodeURIComponent(submission.idempotencyKey)}`, version) }
     catch (error) { if (!isApiError(error) || error.status !== 404) throw error }
-    if (existing) { adopt(existing); save(undefined) }
+    if (existing) { adopt([existing]); save(undefined) }
     else if (session?.archivedAt) {
       restoreUnaccepted(submission)
       notice = '会话已归档，未接受的消息已保留为草稿。恢复后可继续。'
@@ -638,25 +778,152 @@ export function createSessionController(ref: SessionRef, env: SessionEnvironment
     } else await submitStored(submission)
   }
   /** The Run keeps waiting until the device saves the answer as the call's result. */
-  const answer = async (text: string): Promise<boolean> => {
-    const question = pendingQuestion(runs, events, position.focusedRunId), value = text.trim()
-    if (!question || !value || answering) return false
+  const answer = async (question: PendingQuestion | undefined, text: string, onConfirmed?: () => void): Promise<void> => {
+    const value = text.trim()
+    if (!question || !value || answering) return
+    const { requestId, operationId } = question
+    if (operationId === undefined ? question.legacyAmbiguous || !safeLegacyQuestionId(requestId)
+      : typeof operationId !== 'string' || !operationId.trim()) {
+      notice = questionUpgradeNotice; emit(); return
+    }
     answering = true; notice = ''; emit()
     try {
-      await env.api(`/runs/${encodeURIComponent(question.runId)}/questions/${encodeURIComponent(question.requestId)}/answer`, { answer: value })
-      return true
+      const base = `/runs/${encodeURIComponent(question.runId)}/questions`
+      const confirmed = operationId === undefined
+        ? await env.api<QuestionAnswer>(`${base}/${encodeURIComponent(requestId)}/answer`, { answer: value })
+        : await env.api<QuestionAnswer>(`${base}/answer`, { operationId, answer: value })
+      if (!confirmed || confirmed.operationId !== operationId || confirmed.requestId !== requestId || confirmed.answer !== value) {
+        notice = '回答确认与提交内容不符，请刷新会话查看提问状态。'; return
+      }
+      onConfirmed?.()
     } catch (error) {
-      notice = isApiError(error) && error.code === 'question-answered' ? '这个提问已在其他地方回答。'
-        : isApiError(error) && error.code === 'question-not-pending' ? '这个提问已经结束，无需再回答。' : env.messageFor(error)
-      return false
+      const code = isApiError(error) ? error.code : undefined
+      notice = code === 'question-answered' ? '这个提问已在其他地方回答。'
+        : code === 'question-ambiguous' ? questionUpgradeNotice
+        : code === 'question-not-pending' ? '这个提问已经结束，无需再回答。' : env.messageFor(error)
     } finally {
       answering = false; refreshAgain = true; emit()
       if (!env.hidden()) void controller.refresh()
     }
   }
+  // Limit simultaneous detail reads across every Turn in this panel, including queued automatic loads.
+  const historyQueue = new Set<() => void>()
+  let historyActive = 0
+  const readHistory: HistoryReader = async (id, query, signal) => {
+    const version = generation, abort = new AbortController()
+    const cancel = () => abort.abort()
+    if (!attached() || !views.has(id) || signal.aborted) throw new DOMException('Stale view', 'AbortError')
+    signal.addEventListener('abort', cancel, { once: true })
+    reads.add(abort)
+    let acquired = false
+    try {
+      if (historyActive >= 2) {
+        await new Promise<void>((resolve, reject) => {
+          const stop = () => { historyQueue.delete(start); reject(new DOMException('Stale view', 'AbortError')) }
+          const start = () => {
+            historyQueue.delete(start)
+            abort.signal.removeEventListener('abort', stop)
+            historyActive++
+            acquired = true
+            resolve()
+          }
+          historyQueue.add(start)
+          abort.signal.addEventListener('abort', stop, { once: true })
+        })
+      } else { historyActive++; acquired = true }
+      abort.signal.throwIfAborted()
+      const value = await env.api<unknown>(`/runs/${encodeURIComponent(id)}/view?${query}`, undefined, abort.signal)
+      if (version !== generation || !attached() || abort.signal.aborted) throw new DOMException('Stale view', 'AbortError')
+      return value
+    } finally {
+      reads.delete(abort)
+      signal.removeEventListener('abort', cancel)
+      if (acquired) { historyActive--; historyQueue.values().next().value?.() }
+    }
+  }
+  const readChanges = async (changes: readonly [string, number][], version: number): Promise<RunView[] | undefined> => {
+    const updated: RunView[] = []
+    for (const [id, revision] of changes) {
+      const previous = runsById.get(id)
+      if (previous && previous.revision >= revision && !isActive(previous)) continue
+      try {
+        const run = await readRun(id, version)
+        if (run.revision < revision) return
+        updated.push(run)
+      } catch (error) {
+        if (version !== generation || !attached()) throw error
+        return // A missing, stale or inconsistent hint requires a normal reconciliation.
+      }
+    }
+    return updated
+  }
+  const refresh = (hint?: RunHint): Promise<void> => {
+    if (!attached()) return Promise.resolve()
+    if (!hint) { clearTimer(); reconcile = true }
+    else hints.set(hint.runId, Math.max(hint.revision, hints.get(hint.runId) ?? 0))
+    pumpTrace()
+    if (busy) { refreshAgain = true; return Promise.resolve() }
+    if (refreshJob) { refreshAgain = true; return refreshJob }
+    refreshJob = Promise.resolve().then(async () => {
+      do {
+        refreshAgain = false
+        const version = generation
+        const targeted = !reconcile && session && !loading && !pending() && hints.size > 0 && hints.size <= 8 &&
+          !(session.title === null && runs.length === 0)
+        const changes = [...hints]
+        hints.clear()
+        reconcile = false
+        try {
+          const updated = targeted ? await readChanges(changes, version) : undefined
+          if (version !== generation || !attached()) continue
+          if (updated) adopt(updated)
+          else {
+            const currentSession = await read<SessionView>(path, version)
+            if (currentSession.projectId !== ref.projectId) { env.missing(ref); return }
+            const becameArchived = Boolean(session && !session.archivedAt && currentSession.archivedAt)
+            session = currentSession
+            if (becameArchived && env.archived) {
+              // Reconcile uncertainty before closing; a failed read leaves pending input intact.
+              try { await recover(version) }
+              finally { if (version === generation && attached()) env.archived(ref) }
+              return
+            }
+            const listing = await readListing(version)
+            if (version !== generation || !attached()) continue
+            adopt(listing)
+          }
+          // A display failure must not prevent pending reconciliation or following a successful result.
+          const affected = updated ? updated.map(run => runsById.get(run.id)!) : runs
+          await Promise.allSettled(affected.filter(run => isActive(run) || terminalTrace.has(run.id) || expanded.has(run.id) ||
+            unfinishedAtPosition(run)).map(run => loadTrace(run.id, version)))
+          if (version !== generation || !attached()) continue
+          if (!updated || childrenDirty) {
+            if (locationJob) locationAgain = true
+            else await readLocation()
+          }
+          if (version !== generation || !attached()) continue
+          syncTraceReads()
+          if (!updated) await recover(version)
+          if (version === generation && attached()) await followResult()
+        } catch (error) {
+          if (version === generation && attached()) {
+            if (isApiError(error) && error.status === 404 && !session) env.missing(ref)
+            else { loading = false; notice = env.messageFor(error) }
+          }
+        }
+      } while (refreshAgain && attached() && !busy)
+    }).finally(() => {
+      refreshJob = undefined
+      syncTraceReads()
+      emit()
+      if (timer === undefined) schedule()
+    })
+    return refreshJob
+  }
   const controller: SessionController = {
-    snapshot: () => ({ session, runs, run: runs.find(item => item.id === position.focusedRunId), position,
-      path: pathNodes, children, moreChildren: Boolean(childCursor), pending: pending(), busy, loading, notice, defaultModelId, savingDefaultModel,
+    readHistory,
+    snapshot: () => ({ session, runs, run: position.focusedRunId ? runsById.get(position.focusedRunId) : undefined, position,
+      path: pathNodes, morePath: Boolean(pathNodes[0]?.parentId), children, moreChildren: Boolean(childCursor), pending: pending(), busy, loading, notice, defaultModelId, savingDefaultModel,
       draft: draftAt(position.viewNodeId).text, images: draftAt(position.viewNodeId).images, files: draftAt(position.viewNodeId).files, events, expanded, views, traceLoading: traceLoading(),
       ...(compaction && compactionNode === position.viewNodeId ? { compaction } : {}), summaries,
       compacting: busy && typeof submittingParent === 'string' && compactionHints.get(submittingParent) === 'running', contextLimit,
@@ -667,17 +934,18 @@ export function createSessionController(ref: SessionRef, env: SessionEnvironment
       defaultRead++; compactionRead++
       compactionHints.clear(); summaryReads.clear()
       invalidate()
-      locationVersion++
+      leaveLocation()
       for (const [id, view] of views) if (view.status === 'provisional') views.delete(id)
       position = { ...position, follow: undefined }
       remember()
       refreshAgain = false
       locationAgain = false
+      hints.clear()
     },
-    notifyChange() {
+    notifyChange(hint) {
       if (!attached()) return
-      refreshAgain = true
-      if (!env.hidden()) void controller.refresh()
+      if (env.hidden()) { refreshAgain = true; return }
+      void refresh(hint)
     },
     setLive(connected) {
       if (!connected) { emit() }
@@ -691,8 +959,8 @@ export function createSessionController(ref: SessionRef, env: SessionEnvironment
       emit()
     },
     setTraceViewport(ids) {
-      const next = [...new Set(ids)]
-      if (next.length === traceViewport.length && next.every((id, index) => traceViewport[index] === id)) return
+      const next = new Set(ids)
+      if (next.size === traceViewport.size && ids.every(id => traceViewport.has(id))) return
       traceViewport = next
       syncTraceReads()
       emit()
@@ -704,7 +972,7 @@ export function createSessionController(ref: SessionRef, env: SessionEnvironment
       emit()
     },
     retryTrace(id) {
-      if (!runs.some(run => run.id === id)) return
+      if (!runsById.has(id)) return
       traceErrors.delete(id)
       void loadTrace(id, generation).catch(() => {})
       emit()
@@ -773,7 +1041,7 @@ export function createSessionController(ref: SessionRef, env: SessionEnvironment
     protocolView(snapshot) {
       if (!attached() || snapshot.sessionId !== ref.sessionId) return
       if (snapshot.viewSchemaVersion !== 2) { controller.incompatibleView(snapshot.runId); return }
-      const run = runs.find(value => value.id === snapshot.runId)
+      const run = runsById.get(snapshot.runId)
       if (run && !isActive(run) && snapshot.status === 'provisional') return
       if (run?.protocolBinding && run.protocolBinding.protocolId !== snapshot.protocolId) return
       const module = getProtocolWebModule(snapshot.protocolId)
@@ -790,9 +1058,11 @@ export function createSessionController(ref: SessionRef, env: SessionEnvironment
       }
       // Cached views outside the visible path can be queried again when needed.
       if (views.size > 64 && position.viewMode !== 'runs' && !traceSearch.trim()) {
-        const visible = new Set(pathNodes.map(node => node.sourceRunId))
-        for (const id of views.keys()) if (!visible.has(id) && id !== position.follow?.runId && !expanded.has(id) &&
-          !runs.some(value => value.id === id && (isActive(value) || unfinishedAtPosition(value)))) { views.delete(id); break }
+        for (const id of views.keys()) {
+          const cached = runsById.get(id)
+          if (!pathRuns.has(id) && id !== position.follow?.runId && !expanded.has(id) &&
+            !(cached && (isActive(cached) || unfinishedAtPosition(cached)))) { views.delete(id); break }
+        }
       }
       emit()
     },
@@ -884,10 +1154,10 @@ export function createSessionController(ref: SessionRef, env: SessionEnvironment
     dispose() { controller.detach(); uploads.dispose() },
     async navigate(id, draft, images, files) {
       if (draft !== undefined && readOnly()) return
-      locationVersion++
+      leaveLocation()
       position = { viewNodeId: id, viewMode: position.viewMode }
       if (draft !== undefined) setDraftAt(id, draftFromInput(draft, images, files))
-      pathNodes = []; children = []; childCursor = undefined
+      setPath([]); children = []; childCursor = undefined
       loading = true
       notice = ''; contextLimit = false
       compaction = undefined; compactionNode = id; compactionRead++
@@ -900,11 +1170,19 @@ export function createSessionController(ref: SessionRef, env: SessionEnvironment
       syncTraceReads()
     },
     focusRun(id) {
-      locationVersion++
+      leaveLocation()
       position = { ...position, focusedRunId: id, follow: undefined }
       remember()
       if (expanded.has(id)) expanded.delete(id)
       controller.toggleTrace(id)
+    },
+    async morePath() {
+      const before = pathNodes[0]?.parentId
+      if (!before || locationJob || loading || !attached()) return
+      const job = readEarlier(before)
+      locationJob = job
+      await job
+      finishLocation(job)
     },
     async moreChildren() {
       if (!childCursor || locationJob) return
@@ -913,55 +1191,18 @@ export function createSessionController(ref: SessionRef, env: SessionEnvironment
       await job
       finishLocation(job)
     },
-    refresh() {
-      clearTimer()
-      pumpTrace()
-      if (!attached()) return Promise.resolve()
-      if (busy) { refreshAgain = true; return Promise.resolve() }
-      if (refreshJob) { refreshAgain = true; return refreshJob }
-      refreshJob = Promise.resolve().then(async () => {
-        do {
-          refreshAgain = false
-          const version = generation
-          try {
-            const currentSession = await read<SessionView>(path, version)
-            if (currentSession.projectId !== ref.projectId) { env.missing(ref); return }
-            const becameArchived = Boolean(session && !session.archivedAt && currentSession.archivedAt)
-            session = currentSession
-            if (becameArchived && env.archived) {
-              // Reconcile uncertainty before closing; a failed read leaves pending input intact.
-              try { await recover(version) }
-              finally { if (version === generation && attached()) env.archived(ref) }
-              return
-            }
-            // Discover every run, including work started through another tab or host.
-            const loaded = await read<readonly RunView[]>(`${path}/runs`, version)
-            for (const value of loaded) adopt(value)
-            // A display read failure must not prevent pending reconciliation or following a successful result.
-            await Promise.allSettled(runs.filter(value => isActive(value) || terminalTrace.has(value.id) || expanded.has(value.id) || unfinishedAtPosition(value)).map(value => loadTrace(value.id, version)))
-            if (locationJob) locationAgain = true
-            else await readLocation()
-            syncTraceReads()
-            await recover(version)
-            await followResult()
-          } catch (error) {
-            if (version === generation && attached()) {
-              if (isApiError(error) && error.status === 404 && !session) env.missing(ref)
-              else { loading = false; notice = env.messageFor(error) }
-            }
-          }
-        } while (refreshAgain && attached() && !busy)
-      }).finally(() => { refreshJob = undefined; syncTraceReads(); emit(); schedule() })
-      return refreshJob
-    },
+    refresh: () => refresh(),
     async submit() {
       if (!session || busy || loading) return
       if (session.archivedAt) { await recover(generation); notice = '会话已归档，请先恢复后再继续。'; emit(); return }
       if (session.historyMode === 'dialogue-v1') { notice = '旧版会话仅供查看，请新建原生会话。'; emit(); return }
       // While a Run waits on ask_user, the composer text is the answer; attachments stay in the draft.
-      if (!pending() && pendingQuestion(runs, events, position.focusedRunId)) {
-        const parent = position.viewNodeId
-        if (await answer(draftAt(parent).text)) setDraftAt(parent, { ...draftAt(parent), text: '' })
+      const question = pending() ? undefined : pendingQuestion(runs, events, position.focusedRunId)
+      if (question) {
+        const parent = position.viewNodeId, version = drafts.textVersion(ref.sessionId, parent)
+        await answer(question, draftAt(parent).text, () => {
+          if (drafts.textVersion(ref.sessionId, parent) === version) setDraftAt(parent, { ...draftAt(parent), text: '' })
+        })
         return
       }
       let submission = pending()
@@ -982,10 +1223,10 @@ export function createSessionController(ref: SessionRef, env: SessionEnvironment
       }
       else {
         // Resolve a possibly accepted request before current capabilities or image TTL are consulted.
-        try { const accepted = await env.api<RunView>(`${path}/runs/by-key/${encodeURIComponent(submission.idempotencyKey)}`); adopt(accepted); save(undefined); emit(); return }
+        try { const accepted = await env.api<RunView>(`${path}/runs/by-key/${encodeURIComponent(submission.idempotencyKey)}`); adopt([accepted]); save(undefined); emit(); return }
         catch (error) { if (!isApiError(error) || error.status !== 404) { notice = env.messageFor(error); emit(); return } }
       }
-      await submitStored(submission, locationVersion)
+      await submitStored(submission, locationScope.signal)
     },
     async regenerate(node) {
       if (readOnly() || busy || pending() || node.sessionId !== ref.sessionId) return
@@ -998,15 +1239,15 @@ export function createSessionController(ref: SessionRef, env: SessionEnvironment
       const submission: PendingSubmission = { schemaVersion: 3, files: node.files ?? [], sessionId: ref.sessionId, ...encoded, images: node.images ?? [], parentNodeId: node.parentId, idempotencyKey: env.newId(), ...(session?.modelId ? { modelId: session.modelId } : {}) }
       if (!save(submission)) return
       await controller.navigate(node.parentId)
-      await submitStored(submission, locationVersion)
+      await submitStored(submission, locationScope.signal)
     },
-    async answerQuestion(text) { await answer(text) },
+    async answerQuestion(text) { await answer(pendingQuestion(runs, events, position.focusedRunId), text) },
     async cancel(id) {
-      if (!runs.some(item => item.id === id && isActive(item)) || busy) return
+      if (!isActive(runsById.get(id)) || busy) return
       busy = true
       invalidate()
       emit()
-      try { adopt(await env.api<RunView>(`/runs/${encodeURIComponent(id)}/cancel`, {})); refreshAgain = true; notice = '' }
+      try { adopt([await env.api<RunView>(`/runs/${encodeURIComponent(id)}/cancel`, {})]); refreshAgain = true; notice = '' }
       catch (error) { notice = env.messageFor(error) }
       finally { finishWrite() }
     },

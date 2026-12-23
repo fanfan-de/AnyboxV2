@@ -24,12 +24,16 @@ Session 是会话、新会话初始化默认值、不可变对话节点、Run �
 | `archiveSession(id)` / `restoreSession(id)` | 幂等归档与恢复，返回 Session；归档时间使用注入时钟，不依赖项目目录、模型或凭据 |
 | `listArchivedSessions()` | 跨项目归档列表，按 archivedAt 倒序、id 升序 |
 | `getNode(sessionId, id)` | 查询指定 Session 内节点；不存在返回 undefined |
-| `getNodePath(sessionId, id)` | 返回从根到指定节点的完整路径；null 返回空路径 |
+| `getNodePath(sessionId, id, limit?)` | 默认完整路径，null 返回空路径。指定 1–100 时只解码末段，首个节点的 parentId 指向上一段终点。校验未返回的祖先只读标识和父关系，结果从祖先排到后代 |
 | `listNodes(sessionId, parentId, query?)` | 查询同父直接子节点；limit 默认 50，范围 1–100；cursor 必须是同 Session 同父的节点 ID |
 | `getRun(id)` / `getRunByKey(sessionId, key)` | 按身份或会话内幂等键查询 Run |
-| `listRuns(sessionId, query?)` | 按创建时间和 ID 列出，可按 active 或明确可空 parentNodeId 过滤 |
+| `listRuns(sessionId, query?)` | SQLite 先按会话、活动状态及分支筛选，再按创建时间和 ID 排序。省略 parentNodeId 包含全部历史，显式 null 只含树根。每个命中行只解析一次原生输入 |
+| `listRunSummaries(sessionId, query?)` | 复用 Run 筛选，按同会话游标的创建时间和 ID 续读。[摘要投影](../web/harness-http.md#会话历史分页)直接读取标识、分支、状态、展示所需元数据和输入短标签，不装配模型快照、原生输入和回复 |
 | `getRunEvents(id, afterSeq?)` | 按递增 seq 读取事件，游标默认 0、必须为非负安全整数；未知 Run 返回 undefined |
 | `getRunRecords(id)` | 读取该 Run 的不可变受信原生记录；未知 Run 抛错 |
+| `getRunDisplayRecords(id, query, signal)` | 只读查询同一 Run 的受信原生记录片段，供[展示投影](../web/harness-http.md#长任务回看)使用 |
+
+展示读取利用已有的 `(run_id, seq)` 索引。先取序号和 JSON 字节数，再解析选中的记录。`latest` 按正序返回最近至多 128 条请求、响应或诊断。`history` 按倒序读至多 8 条响应或诊断，使用序号定位。`record` 在相同范围内按序号取单条。批次的原生 JSON 预算为 256 KiB，单条超限时允许只读这一条。读取可取消，不改写旧记录，不生成续接状态。单个超大字段的每次翻段仍需解析其所在记录。
 
 Session 保存 id、projectId、agentId、可空 modelId、toolSelection、historyMode、可空 protocolId、可空 archivedAt、createdAt。ConversationNode 保存 id、sessionId、parentId、原始 input、output、sourceRunId，并从来源 Run 的 nativeInput 投影 images 和 files：v1 两者为空，v2 只有图片，v3 包含图片和文件引用。节点不承载当前选中位置或全局 head。harness server API 在显式选模时先通过 Models 验证配置，并传入真实协议 ID；Session 本身不注入 Models，也不查凭据。
 
@@ -76,17 +80,21 @@ Harness 的 run-state v14 和 Personal Agent 的 v20 为环境偏好、会话选
 | `observeOperation(runId, operationId, observation, at)` | 允许 running/cancelling 的已开始操作提交结果、错误或清理失败事实 |
 | `loadRunContext(id)` | 返回已接受 Run 与项目 ID，不含运行期模型计划 |
 | `getRun(id)` / `getRunExecution(id)` | 读取 Run 和执行计数/阶段 |
-| `loadRunResume(id)` / `listRunResumes()` | 查询独立版本化恢复信封与可接管活动 Run |
+| `loadRunResume(id)` | 读取完整恢复记录，含初始化、祖先上下文、本轮原生记录及恢复状态 |
+| `listRunResumes()` | 按创建时间和 ID 枚举活动、有游标且阶段非 model-pending 的 Run，只返回 id 与 runOwnerEpoch。显式 JSON null 也是游标，缺少字段才表示无游标 |
 | `loadRunResumeState(id)` | 读取当前 Run 的恢复游标 |
-| `claimRunResume(id,expectedEpoch,at)` | 同事务 CAS 提升 owner，并调用 Operations.claimRunIn；旧 owner 写入被拒绝 |
+| `claimRunResume(id,expectedEpoch,at)` | 事务内复核活动状态、阶段、游标和版本，提升 owner 并装配一次完整记录。使用 Computer 时同事务调用 Operations.claimRunIn，任何一步失败都回滚 |
 | `saveRunResume(id,ownerEpoch,patch,at)` | 同事务固定批次、游标、清理或结算提案；重复相同 patch 幂等 |
 | `getRunOperation(runId,id)` | 查询原意图与已提交观察，用于重启后复用原事实 |
+| `resolvePendingTool(runId,requestId)` | 旧回答按 Run 和原调用编号查至多两个工具操作，包含已观察和重启前的操作。多条返回 `ambiguous`，仅有一条且仍为 `started` 时返回其 `operationId`，其余返回 undefined |
 | `requestCancellation(id, now)` | 把 running 改为 cancelling；未知 ID 返回 undefined，终态不改变 |
 | `settleRun(id, outcome, now)` | 原子保存终态和成功节点；调用前 Runtime 必须已经等待所有资源实际退出 |
 
 `RunOperationStart` 包含 id、kind（model/operation/tool）、JSON intent、可选 records 与 tool，以及只用于通用 operation 的 cleanup:true 准入标记。Session 不解释 intent 来推断清理，模型或工具操作不能利用该标记在取消后启动。observation 的 kind 为 value/error/cleanup-failed，可携 records、checkpoint、工具事实、通用 JSON result 和失败分类；结果在现有 observation_json 中持久化，不增加事件种类。
 
 计算工具的 startOperation 在同一业务事务中复核固定工具声明，调用 Computer Operations.acceptIn 并传入 Run 固定的 Computer 附着引用，提交 Session 意图、started 事件、计算声明和逻辑实例/工作区需求。observeOperation 同事务提交真实工具观察、图片保留以及 Operations.observeIn 的 observed 标记。事务内不等待激活、目录检查或实际工具退出；模型 operation 和旧会话兼容的计划工具不创建 computer 声明。新增账本仍归各领域组件，Session 不直接读写其表。
+
+新写入的 `tool-started`、`tool-observed` 和 `tool-failed` 事件都携带原工具操作的 `operationId`。历史事件可以没有该字段。若末条事件为旧格式的 `ask_user` 开始事件，且账本中恰有一个尚未观察的工具操作、完整调用与事件一致，读取时为该事件补出操作编号，供升级后回答。旧事件、节点与原生记录均不改写。见[提问接管与竞争测试](../../../tests/run-question-recovery.test.mjs)。
 
 `RunOperationStart` 的可选 `parent: { operationId, requestId }` 表示这次工具调用由一段[工具脚本](../execution/run-runtime.md#工具脚本)发起。只有 Run 的输入带 `scripts` 时才接受它，登记时核对：kind 为 tool；父操作属于同一 Run，已开始、尚无观察，工具名是 `run_tool_script`，请求 ID 等于 `parent.requestId`；被调用的工具在会话固定的环境工具声明里，内置工具不能被嵌套调用。通过后 `tool-started` 事件带 `parentRequestId`，旧事件没有这个字段。
 
@@ -101,6 +109,8 @@ run-state v10 新增独立版本化 RunResumeState，不复活旧 Run phase 写�
 父路径校验拒绝不存在、跨 Session、断链和循环节点。每个节点都来自已成功提交的原生 Run，并核对链节身份、绑定和记录版本。`loadApplicationHistory` 只转换指定节点的成功祖先。`loadNativeHistory` 在重组边界之前恢复应用前缀，随后重放原生记录。`getCompletedContextRef` 直接核对成功节点与上下文引用供缓存使用。`loadRunResumeState` 只读本 Run 游标，更新游标后无需构建完整恢复对象。
 
 每次 operation 先保存 intent 和 started，再保存 observation；取消不会删除已经发生的操作。成功结算要求没有仍为 started 的操作，必须有 checkpoint 和非空、不重复且属于本 Run 的结果记录引用。事务同时写入 Run 终态、记录、执行状态、终态事件、context 链节、完整节点、结果引用及 resultNodeId；任一步失败全部回滚。重复结算返回既有终态，不创建第二个节点。
+
+原生记录供协议续接和展示读取，操作账本保留完整的意图和观察供幂等核对。读取原生记录只额外检查 Run 是否存在，重复登记意图无需取回观察正文。写入一批记录时先核对输入图片，缺少的引用只查询本 Run 的工具图片数组一次，仍逐条核对标识、摘要、大小和媒体类型。跨版本兼容与存储取舍见[正文读取决策](../../../.agents/notes/implemented/simplification/2026-12-23-harness-record-storage.md)。
 
 ## 上下文压缩边界
 

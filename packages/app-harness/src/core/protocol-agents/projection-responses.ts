@@ -52,7 +52,7 @@ export function reduceResponses(previous: readonly ProtocolViewBlock[], event: u
     const found = content.findIndex(value => value.id === partId), existing = found < 0 ? undefined : content[found]
     const text = type.endsWith('.delta') ? (existing?.text ?? '') + string(raw.delta)
       : type.includes('_part.') ? string(object(raw.part).text) : string(raw.text)
-    const projected = { id: partId, text }
+    const projected = { id: partId, text, ...(type.endsWith('.delta') && existing?.textOffset ? { textOffset: existing.textOffset } : {}) }
     if (found < 0) content.push(projected); else content[found] = projected
     return replaceBlock(previous, { ...block, summary: orderedParts(content) })
   }
@@ -68,7 +68,8 @@ export function reduceResponses(previous: readonly ProtocolViewBlock[], event: u
     projected = { ...existing, citations: [...(existing.citations ?? []), ...citations([raw.annotation], existing.text)] }
   } else {
     const refusal = type.startsWith('response.refusal.'), text = type.endsWith('.delta') ? (existing?.text ?? '') + string(raw.delta) : string(refusal ? raw.refusal : raw.text)
-    projected = refusal ? { id: partId, type: 'refusal', text } : { id: partId, type: 'output_text', text,
+    const offset = type.endsWith('.delta') && existing?.textOffset ? { textOffset: existing.textOffset } : {}
+    projected = refusal ? { id: partId, type: 'refusal', text, ...offset } : { id: partId, type: 'output_text', text, ...offset,
       ...(existing?.type === 'output_text' && existing.citations ? { citations: existing.citations } : {}) }
   }
   if (!projected) return previous

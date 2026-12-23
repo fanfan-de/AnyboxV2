@@ -2,6 +2,7 @@ import { originalComputerNames } from '../run/domain.js'
 import { encodeFileContents } from '../project-files/domain.js'
 import { skillContext } from '../skill/runtime.js'
 import { withRunTools } from '../run/builtin-tools.js'
+import { runQuestions } from '../run/questions.js'
 import { scriptContext } from '../run/scripts.js'
 import { randomUUID } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
@@ -290,7 +291,8 @@ export function createProtocolAgentsComponent(): Component.Object<void, {
                     if (prior && !isDeepStrictEqual(prior, ref)) throw modelFailure('invalid-resource')
                     permitted.set(ref.id, ref)
                   }
-                }, declarations, replay, toolRequestCorrections, originalComputerNames(input.initialization)), initial) }
+                }, { allowedTools: declarations, aliases: originalComputerNames(input.initialization),
+                  questions: runQuestions(input.input), admittedBatchId: input.resume?.state.batch?.id }, replay, toolRequestCorrections), initial) }
               catch (error) {
                 if (host.signal.aborted || program.signal.aborted) throw error
                 const failure = error instanceof RunFailure ? error : normalizeModelFailure(error)

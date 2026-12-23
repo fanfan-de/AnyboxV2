@@ -22,7 +22,7 @@ function fixture({ personal = false } = {}) {
       if (path.includes('/events?')) return []
       if (path.endsWith('/view')) return views.get(path.split('/')[2])
       if (path.includes('/runs/by-key/')) throw Object.assign(new Error('not found'), { status: 404, code: 'not-found' })
-      if (path === '/sessions/s/runs') {
+      if (path === '/sessions/s/runs' || path === '/sessions/s/runs?summary=1') {
         if (!body) return runs.map(value => ({ ...value }))
         if (fail) throw new Error('offline')
         const run = { id: 'r', sessionId: 's', input: body.input, status: 'running', revision: 1, createdAt: '1', history: { kind: 'tree', parentNodeId: null } }

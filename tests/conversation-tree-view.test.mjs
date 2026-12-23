@@ -35,6 +35,12 @@ test('queried path and children override Run projections and mark the selected p
   assert.deepEqual([...tree.pathIds], [root.id])
 })
 
+test('a visible suffix still marks older ancestors in the branch overview', () => {
+  const tree = conversationTree(snapshot([run('first'), run('second', 'node-first'), run('other'), run('third', 'node-second')],
+    { path: [node('node-third', 'node-second')] }))
+  assert.deepEqual(tree.pathIds, new Set(['node-first', 'node-second', 'node-third']))
+})
+
 test('failed and active Runs stay separate from successful nodes and foreign sessions are ignored', () => {
   const tree = conversationTree(snapshot([
     run('root'), ...['failed', 'cancelled', 'interrupted'].map(status => run(status, 'node-root', { status })),

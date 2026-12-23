@@ -63,10 +63,10 @@ Computer 适配在本轮依赖快照内创建，惰性打开原观察 scope；Op
 
 [准入](run.md#向用户提问)开放 `ask_user` 后，它和 Skill 工具一样走整批预检、操作意图、观察、事件和恢复游标，但不打开任何环境作用域，也不经过环境授权。调用参数是 `{ question, options? }`。执行内容就是等待回答，结果是 `{ answer }`。
 
-- `answer(runId, requestId, answer)` 只接受当前进程持有、正在等待的调用。回答成为该调用的耐久观察后才返回，所以成功响应表示回答已保存。
-- 同一调用先到的回答生效。相同文本的重复提交加入第一次回答，不同文本返回 `question-answered`。没有在等待的调用返回 `question-not-pending`，Run 不存在返回 `run-not-found`。
+- `answer(runId, { operationId }, answer)` 使用工具批次已登记的操作身份。等待、回答与写入确认共用这个键。模型调用编号 `requestId` 只在同批内唯一，原样用于协议配对。旧请求由 Session 按整个 Run 的操作账本消歧，再按查到的操作提交。接口与错误码见[回答路由](../web/harness-http.md#api项目会话与-run)。
+- 同一操作先到的回答生效。并发相同文本共享一次写入，不同文本冲突。观察提交后才确认，若提交回执丢失，只查原操作的观察。当前属主持有的已答操作可按原操作编号重取同一确认，即便下一问正在等待，也不会改变下一问。取消或进入结算后不再接收回答。
 - 取消 Run 或关闭服务时，等待随之结束，这次调用记为 `tool-cancelled`，不会再发模型请求。服务正常关闭后，这个 Run 以已取消结算。
-- 进程异常退出后，新的属主接管 Run。已有意图但没有观察的提问会重新进入等待。提问没有副作用，所以不会出现未知结果；已有观察的直接复用原回答。
+- 进程异常退出后，新属主按原操作重新等待未观察的有效提问，已观察的直接复用原回答。新批次的纯空白问题由[协议预检](protocol-agent-registry.md)拒绝。升级前已登记的批次可能执行过其他工具，恢复到其中未答的空白问题时按 `invalid-tool-request` 失败，不进入等待。
 - 等待期间，Run 已经打开的资源保持不变，例如之前启动的进程和工作区占用，结束时照常释放。
 
 ## 工具脚本
@@ -98,11 +98,15 @@ Computer 适配在本轮依赖快照内创建，惰性打开原观察 scope；Op
 
 ## 结算、取消与关闭
 
-启动后先读取 Session 保存的 Run 和项目归属，验证原生上下文模式、绑定代与完整模型快照和 program 一致。执行结束时中止新操作，取消仍在途句柄，等待每个 `done` 和所有受管 Promise。已打开环境用 `<runId>:tool-environment-scope-close` 和 `intent.kind=tool-environment-cleanup` 保存关闭操作。`environments` 中每项保留 `environmentId`、`result`，多目标 scope 还包含 `targetId`。关闭观察提交后，各目标按自己的实际退出证明解除授权占用。Computer 适配终止并等待进程组，释放实例与工作区引用并报告剩余输出。随后执行 `program.close()`，等待取消状态写入，再请求 Session 原子结算。正常模型完成也关闭 scope。存储失败后仍继续清理。最终 `program.release()` 在清理和持久结算之后释放绑定租约。
+启动后先读取 Session 保存的 Run 和项目归属，验证原生上下文模式、绑定代与完整模型快照和 program 一致。执行结束时中止新操作，取消仍在途句柄，等待每个 `done` 和所有受管 Promise。已打开环境用 `<runId>:tool-environment-scope-close` 和 `intent.kind=tool-environment-cleanup` 保存关闭操作。`environments` 中每项保留 `environmentId`、`result`，多目标 scope 还包含 `targetId`。正常路径在保存关闭观察后，按各目标自己的实际退出证明解除授权占用。Computer 适配终止并等待进程组，释放实例与工作区引用并报告剩余输出。随后执行 `program.close()`，等待取消状态写入，再请求 Session 原子结算。正常模型完成也关闭 scope。最终 `program.release()` 在清理和持久结算之后释放绑定租约。
+
+清理先按原操作身份查回未决观察。读取恢复游标、操作记录或登记关闭操作失败时，停止依赖账本的查回，仍取消并关闭本次打开的环境，等待实际退出。各目标分别核实退出证明，已确认的目标释放占用，无法证明退出的目标继续保留占用。读取失败不会触发工具重发。
+
+Runtime 只向每个在途句柄发出一次取消，覆盖提供方在交回句柄时同步撤销依赖的情况。同一个活跃 Run 的用户取消和宿主关闭共用一次取消写入。依赖撤销不会替换这次写入。即使取消发生在结算提案保存期间，提交终态前也须等待写入并复核结局。提交失败或确认丢失时只再次请求 Session 幂等结算，已经关闭的环境不会再次收到取消或关闭。
 
 历史读取适配集中处理旧 `computer-scope-close` ID、`tool-process-cleanup` / `computer-scope-cleanup` 意图及未包裹的 Computer 回执。恢复复用已存在操作与不可变观察，不新建替代身份，也不将新格式回写到旧观察；仍须等待本次实际退出。即使历史回执已经成功，恢复中新发生的 `done` 失败也必须保留为清理失败。
 
-清理错误优先成为 `cleanup-failed`；状态写入失败成为 `state-write-failure`；依赖撤销成为 `dependency-unavailable`；普通用户取消或 owner 关闭成为 cancelled。清理失败与状态故障不能被普通取消掩盖，也不能生成成功节点。结算提案先保存到独立恢复状态；提交确认丢失时复用原终态、节点与事件，不重新创建节点。未知执行不会自动重放。
+清理错误优先成为 `cleanup-failed`；持久状态读写失败沿用 `state-write-failure`；依赖撤销成为 `dependency-unavailable`；普通用户取消或 owner 关闭成为 cancelled。清理失败与状态故障不能被普通取消掩盖，也不能生成成功节点。结算提案先保存到独立恢复状态；提交确认丢失时复用原终态、节点与事件，不重新创建节点。未知执行不会自动重放。
 
 Effect 先停止接收，再取消并等待所有活跃 Run，清空临时视图，最后传播累计清理错误。中止 `wait` 的 signal 只移除这个等待者，不取消 Run。
 
@@ -117,6 +121,8 @@ protocolCursor 的可选 `toolRequestCorrections` 保存当前 Run 已使用的�
 Runtime 进程 SIGKILL 后，worker 存活且模型响应已保存时可接续。恢复根据耐久记录打开实际使用过的目标，各自核对退出证明。继续运行还须核对固定声明与授权。`model-pending` 且响应未保存的 Run 结算为 `interrupted`，启动恢复仅清理已有目标。账户或参数不兼容时也先排空原资源。无法证明退出的目标保留未知状态。组件卸载、依赖撤销或应用正常关闭仍取消并等待所属 Run，空闲 worker 由其独立生命周期管理。
 
 ## 验证
+
+[环境运行期测试](../../../tests/tool-environment-runtime.test.mjs)覆盖恢复读取持续失败、延迟或失败的退出、多目标分别释放以及终态写入故障。[工具库运行期测试](../../../tests/tool-library-runtime.test.mjs)会启动常驻子进程，验证恢复读取失败时进程在结算前已退出。[核心测试](../../../tests/harness-server-core.test.mjs)覆盖取消写入与依赖撤销、结算提案并发。
 
 [harness server 核心测试](../../../tests/harness-server-core.test.mjs) 覆盖早期取消、结果/退出分离、清理异常、Runtime 组件替换；[工具循环](../../../tests/tool-loop.test.mjs) 覆盖串行批次、纯预检反馈、超过旧累计输出门槛后的后续工具与模型调用、最终文本限额、退出等待；[工具库运行期测试](../../../tests/tool-library-runtime.test.mjs) 覆盖文件读取累计超过旧门槛仍能完成，以及进程尾部输出不再导致超限失败；[Apply Patch 循环](../../../tests/apply-patch-loop.test.mjs) 覆盖错误参数修正、部分变更与取消；[会话树](../../../tests/conversation-tree.test.mjs) 覆盖结算原子性；[真实故障注入](../../../tests/computer-worker-resume.test.mjs)覆盖独立 worker 与 Runtime 进程 SIGKILL、确认丢失、取消断网和清理接续；[协议恢复测试](../../../tests/computer-protocol-resume.test.mjs) 验证工具预检修正额度跨恢复继承。统一执行 `npm run check`。
 

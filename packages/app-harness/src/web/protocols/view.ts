@@ -1,10 +1,18 @@
-import type { ProtocolViewBlock, ProtocolViewExchange, ProtocolViewSnapshot } from '../../core/view/types.js'
+import type { HistoryField, ProtocolViewBlock, ProtocolViewExchange, ProtocolViewSnapshot } from '../../core/view/types.js'
 import type { ProtocolToolContext, ToolSummary } from '../tool-call-view.js'
+import type { HistoryReader } from '../session-client.js'
+import { createHistoryBrowser, type PageRenderOptions } from './history.js'
+import { createHistoryFields } from './history-fields.js'
 import { createDisclosureChevron } from './primitives.js'
 export { safeSourceUrl, decodeProtocolView, reduceProtocolView } from '../../core/view/decode.js'
 
 export type ProtocolPresentation = 'compact' | 'detail'
 export interface ProtocolTurnOptions {
+  readonly history?: HistoryReader
+  readonly reading?: boolean
+  readonly viewport?: HTMLElement
+  readonly isReading?: () => boolean
+  readonly preserveScroll?: (mutate: () => void, prepend?: HTMLElement) => void
   readonly toolContext?: ProtocolToolContext
   readonly presentation?: ProtocolPresentation
 }
@@ -14,6 +22,7 @@ export interface NativeBlockContext extends ProtocolTurnOptions {
   readonly runId: string
   readonly exchange: ProtocolViewExchange
   readonly snapshotStatus: ProtocolViewSnapshot['status']
+  readonly partialArguments?: boolean
   readonly toolOccurrence: number
 }
 export interface MountedNativeBlock {
@@ -25,6 +34,8 @@ export interface MountedNativeBlock {
 }
 export interface MountedProtocolTurn {
   readonly element: HTMLElement
+  readonly hasPending?: boolean
+  follow?(): void
   update(snapshot: ProtocolViewSnapshot, options?: ProtocolTurnOptions): void
   dispose(): void
 }
@@ -130,31 +141,35 @@ function mountToolGroup(key: string): MountedToolGroup {
   }
 }
 
-/** Shared ownership and ordering; each protocol supplies its own content factories. */
-export function mountProtocolTurn(initial: ProtocolViewSnapshot, binding: {
+interface ProtocolBinding {
   readonly name: string
   reduce(current: ProtocolViewSnapshot | undefined, next: ProtocolViewSnapshot): ProtocolViewSnapshot | undefined
   mountBlock(block: ProtocolViewBlock, context: NativeBlockContext): MountedNativeBlock
   stateText(exchange: ProtocolViewExchange, presentation?: ProtocolPresentation): string
-}, initialOptions: ProtocolTurnOptions = {}): MountedProtocolTurn {
-  const element = document.createElement('article'), heading = document.createElement('p')
-  element.className = 'protocol-turn'; element.dataset.runId = initial.runId; element.dataset.protocol = initial.protocolId
-  heading.className = 'streaming-label'; element.append(heading)
+}
+
+/** Each loaded page owns its mounts. An exchange can straddle two page boundaries. */
+function mountPage(element: HTMLElement, binding: ProtocolBinding, current: () => ProtocolTurnOptions) {
   const mounted = new Map<string, { type: string; view: MountedNativeBlock }>()
   const states = new Map<string, HTMLElement>()
   const containers = new Map<string, HTMLElement>()
   const groups = new Map<string, MountedToolGroup>()
-  let model: ProtocolViewSnapshot | undefined, disposed = false
-  const update = (next: ProtocolViewSnapshot, options: ProtocolTurnOptions = {}) => {
-    if (disposed) return
-    const reduced = binding.reduce(model, next)
-    if (!reduced) return
+  let details: ReturnType<typeof createHistoryFields> | undefined
+  const render = (model: ProtocolViewSnapshot, { hideLimit, fields = [], measurements }: PageRenderOptions = {}) => {
+    const options = current()
     const focused = hasFocus(element) ? document.activeElement as HTMLElement : undefined
-    model = reduced
-    const presentation = options.presentation ?? initialOptions.presentation ?? 'detail'
-    heading.textContent = `${binding.name}${model.status === 'provisional' ? ' · 临时输出' : ''}`
+    const presentation = options.presentation ?? 'detail'
     const retained = new Set<string>(), stateIds = new Set<string>(), groupIds = new Set<string>(), ordered: HTMLElement[] = []
+    const byBlock = new Map<ProtocolViewBlock, HistoryField[]>()
+    for (const field of fields) {
+      const [row, col] = field.at
+      const block = model.exchanges[row].blocks[col]
+      const list = byBlock.get(block) ?? []
+      list.push(field)
+      byBlock.set(block, list)
+    }
     for (const exchange of model.exchanges) {
+      if (hideLimit && exchange.blocks.length === 1 && exchange.blocks[0].type === 'harness.display_limit') continue
       let container = containers.get(exchange.id)
       if (!container) { container = document.createElement('section'); container.className = 'native-exchange'; container.dataset.exchangeId = exchange.id; containers.set(exchange.id, container) }
       const children: HTMLElement[] = []
@@ -169,10 +184,13 @@ export function mountProtocolTurn(initial: ProtocolViewSnapshot, binding: {
         group.update(pendingGroup.tools); exchangeGroups.push(group); children.push(group.element); pendingGroup = undefined
       }
       for (const block of exchange.blocks) {
+        if (hideLimit && block.type === 'harness.display_limit') continue
         const requestKey = 'requestId' in block && 'name' in block ? JSON.stringify([block.requestId, block.name]) : undefined
         const toolOccurrence = requestKey ? occurrences.get(requestKey) ?? 0 : 0
         if (requestKey) occurrences.set(requestKey, toolOccurrence + 1)
+        const deferred = byBlock.get(block)
         const context: NativeBlockContext = { exchange, presentation, sessionId: model.sessionId, runId: model.runId, snapshotStatus: model.status, toolOccurrence,
+          ...('arguments' in block && deferred?.length ? { partialArguments: true } : {}),
           ...(options.toolContext?.runId === model.runId ? { toolContext: options.toolContext } : {}) }
         const key = JSON.stringify([exchange.id, block.id])
         retained.add(key)
@@ -183,6 +201,10 @@ export function mountProtocolTurn(initial: ProtocolViewSnapshot, binding: {
           entry.view.element.dataset.exchangeId = exchange.id; entry.view.element.dataset.blockId = block.id
         }
         entry.view.update(block, context)
+        if (deferred && options.history) {
+          details ??= createHistoryFields(model, options.history, options.preserveScroll ?? (apply => apply()), options.viewport, measurements)
+          details.bind(entry.view.element, block, deferred)
+        }
         if (presentation === 'compact' && entry.view.localTool) {
           pendingGroup ??= { key, tools: [] }
           pendingGroup.tools.push(entry.view as LocalToolBlock)
@@ -200,17 +222,13 @@ export function mountProtocolTurn(initial: ProtocolViewSnapshot, binding: {
       reconcileChildren(container, children)
       ordered.push(container)
     }
-    let cursor: ChildNode | null = heading.nextSibling
-    for (const node of ordered) {
-      if (node === cursor) cursor = cursor.nextSibling
-      else element.insertBefore(node, cursor)
-    }
-    while (cursor) { const next = cursor.nextSibling; cursor.remove(); cursor = next }
+    reconcileChildren(element, ordered)
     for (const [key, entry] of mounted) if (!retained.has(key)) { entry.view.dispose(); mounted.delete(key) }
     for (const [key, group] of groups) if (!groupIds.has(key)) { group.dispose(); groups.delete(key) }
     for (const [id, state] of states) if (!stateIds.has(id)) { state.remove(); states.delete(id) }
     const exchangeIds = new Set(model.exchanges.map(exchange => exchange.id))
     for (const [id, container] of containers) if (!exchangeIds.has(id)) { container.remove(); containers.delete(id) }
+    details?.prune()
     // Moving a retained mount between shells can blur it in the browser.
     if (focused && containsElement(element, focused)) {
       let visible = true
@@ -220,12 +238,72 @@ export function mountProtocolTurn(initial: ProtocolViewSnapshot, binding: {
       if (visible) focused.focus({ preventScroll: true })
     }
   }
-  update(initial, initialOptions)
-  return { element, update, dispose() {
-    if (disposed) return
-    disposed = true
+  return { element, render, dispose() {
+    details?.dispose()
+    details = undefined
     for (const { view } of mounted.values()) view.dispose()
     for (const group of groups.values()) group.dispose()
-    mounted.clear(); groups.clear(); states.clear(); containers.clear(); element.remove()
+    mounted.clear(); groups.clear(); states.clear(); containers.clear(); element.replaceChildren()
+  } }
+}
+
+/** Shared ownership and ordering; each protocol supplies its own content factories. */
+export function mountProtocolTurn(initial: ProtocolViewSnapshot, binding: ProtocolBinding, initialOptions: ProtocolTurnOptions = {}): MountedProtocolTurn {
+  const element = document.createElement('article'), heading = document.createElement('p')
+  element.className = 'protocol-turn'; element.dataset.runId = initial.runId; element.dataset.protocol = initial.protocolId
+  heading.className = 'streaming-label'
+  let options = initialOptions
+  let latest: ProtocolViewSnapshot | undefined, displayed: ProtocolViewSnapshot | undefined
+  let disposed = false, paused = false
+  let history: ReturnType<typeof createHistoryBrowser> | undefined
+  const mount = (body: HTMLElement) => mountPage(body, binding, () => options)
+  const main = mount(document.createElement('div'))
+  element.append(main.element)
+  const update = (next: ProtocolViewSnapshot, current: ProtocolTurnOptions = initialOptions) => {
+    if (disposed) return
+    const reduced = binding.reduce(latest, next)
+    if (!reduced) return
+    const prior = latest
+    latest = reduced
+    options = current
+    const clipped = reduced.exchanges.some(exchange => exchange.blocks.some(block => block.type === 'harness.display_limit'))
+    const diagnostic = reduced.exchanges.some(exchange => exchange.nativeState?.diagnostic)
+    // Pin only the displayed revision and the newest frame while a clipped live window moves.
+    paused = Boolean(current.reading && (paused || prior?.status === 'provisional' && clipped) && !diagnostic &&
+      !['cancelled', 'failed', 'interrupted'].includes(current.toolContext?.runStatus ?? ''))
+    if (paused && history) return
+    const frame = paused && displayed ? displayed : reduced
+    // The head of a live history query is not immutable. Rebase at a new model call,
+    // never stitch an older response directly to an unrelated, already clipped suffix.
+    const moved = frame.status === 'provisional' && displayed?.exchanges.at(-1)?.id !== frame.exchanges.at(-1)?.id
+    if (history && (!clipped || displayed?.status !== frame.status || moved && history.started ||
+      frame.status === 'committed' && displayed !== frame)) {
+      history.dispose()
+      history = undefined
+    }
+    if ((options.presentation ?? 'detail') === 'detail') {
+      heading.textContent = `${binding.name}${frame.status === 'provisional' ? ' · 临时输出' : ''}`
+      if (!heading.parentElement) element.insertBefore(heading, element.firstChild)
+    } else heading.remove()
+    if (clipped && current.history && !history) {
+      history = createHistoryBrowser(frame, current.history, main, mount, current.viewport,
+        current.preserveScroll ?? (apply => apply()), current.isReading ?? (() => Boolean(options.reading)))
+    }
+    if (history) history.update(frame)
+    else if (!paused) main.render(frame)
+    displayed = frame
+  }
+  update(initial, initialOptions)
+  return { element, update, get hasPending() { return paused && latest !== displayed }, follow() {
+    if (paused && latest) {
+      paused = false
+      update(latest, { ...options, reading: false })
+    }
+  }, dispose() {
+    if (disposed) return
+    disposed = true
+    history?.dispose()
+    main.dispose()
+    element.remove()
   } }
 }

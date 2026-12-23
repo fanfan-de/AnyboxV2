@@ -21,9 +21,9 @@ export type RunEventData =
   | { readonly kind: 'model-started' }
   | { readonly kind: 'model-tool-calls'; readonly calls: readonly ValidatedToolRequest[] }
   /** `parentRequestId` names the run_tool_script call whose program made this call. */
-  | { readonly kind: 'tool-started'; readonly call: ValidatedToolRequest; readonly parentRequestId?: string }
-  | ({ readonly kind: 'tool-observed'; readonly requestId: string } & ToolObservation)
-  | { readonly kind: 'tool-failed'; readonly name: ValidatedToolRequest['name']; readonly requestId: string; readonly category: RunFailureCategory; readonly result?: JsonValue; readonly images?: readonly ImageRef[] }
+  | { readonly kind: 'tool-started'; readonly operationId?: string; readonly call: ValidatedToolRequest; readonly parentRequestId?: string }
+  | ({ readonly kind: 'tool-observed'; readonly operationId?: string; readonly requestId: string } & ToolObservation)
+  | { readonly kind: 'tool-failed'; readonly operationId?: string; readonly name: ValidatedToolRequest['name']; readonly requestId: string; readonly category: RunFailureCategory; readonly result?: JsonValue; readonly images?: readonly ImageRef[] }
   | { readonly kind: 'terminal'; readonly status: RunStatus; readonly errorCategory?: RunFailureCategory }
   | { readonly kind: 'interrupted'; readonly previousPhase: RunPhase }
 
@@ -75,6 +75,11 @@ export function parseRunEvent(raw: string, seq: number, at: string): RunEvent {
   const legacy = typeof stored.kind === 'string' && ['bash-started', 'bash-observed', 'bash-failed'].includes(stored.kind)
   const value = legacy ? { ...stored, kind: String(stored.kind).replace('bash-', 'tool-'), name: 'bash' } : stored
   if (!integer(seq) || seq === 0 || typeof at !== 'string') throw new Error('invalid stored event position')
+  const toolIdentity = () => {
+    if (value.operationId === undefined) return {}
+    if (typeof value.operationId !== 'string' || !value.operationId) throw new Error('invalid stored tool operation')
+    return { operationId: value.operationId }
+  }
   let event: RunEventData
   switch (value.kind) {
     case 'operation-started':
@@ -92,7 +97,7 @@ export function parseRunEvent(raw: string, seq: number, at: string): RunEvent {
     case 'model-tool-calls': event = { kind: value.kind, calls: validateToolBatch(value.calls) }; break
     case 'tool-started':
       if (value.parentRequestId !== undefined && (typeof value.parentRequestId !== 'string' || !value.parentRequestId)) throw new Error('invalid stored tool event')
-      event = { kind: value.kind, call: validateToolBatch([value.call])[0]!,
+      event = { kind: value.kind, ...toolIdentity(), call: validateToolBatch([value.call])[0]!,
         ...(value.parentRequestId === undefined ? {} : { parentRequestId: value.parentRequestId }) }; break
     case 'tool-observed':
     case 'tool-failed': {
@@ -101,13 +106,13 @@ export function parseRunEvent(raw: string, seq: number, at: string): RunEvent {
       }
       if (value.kind === 'tool-failed') {
         if (typeof value.category !== 'string') throw new Error('invalid stored tool failure')
-        event = { kind: value.kind, name: value.name as ValidatedToolRequest['name'], requestId: value.requestId,
+        event = { kind: value.kind, ...toolIdentity(), name: value.name as ValidatedToolRequest['name'], requestId: value.requestId,
           category: value.category as RunFailureCategory,
           ...(value.result === undefined ? {} : { result: value.result as JsonValue }),
           ...(Array.isArray(value.images) ? { images: value.images as readonly ImageRef[] } : {}) }
       } else {
         if (!Object.hasOwn(value, 'result')) throw new Error('invalid stored tool observation')
-        event = { kind: value.kind, name: value.name, requestId: value.requestId, result: value.result,
+        event = { kind: value.kind, ...toolIdentity(), name: value.name, requestId: value.requestId, result: value.result,
           ...(Array.isArray(value.images) ? { images: value.images } : {}) } as RunEventData
       }
       break

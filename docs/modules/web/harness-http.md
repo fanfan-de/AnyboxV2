@@ -8,6 +8,8 @@
 
 内部 `createHarnessServerHttpHandler`、`models-api.ts` 负责业务路由、DTO、图片/文件、Models 管理和通知 SSE，`validation.ts` 保留 Prompt revision 等业务输入转换；不创建额外组件。每次调用固定该代服务；重启不重放旧请求。Run 通知订阅由此组件持有，通用监听器不导入任何 Anybox Harness 服务。
 
+HTTP 与[进程内 API](../../../packages/app-harness/src/core/index.ts) 通过 [forwardCommands](../../../packages/app-harness/src/core/commands.ts) 共享 Projects、Session 和 Run 中参数与返回值完全相同的调用。HTTP 在单次请求内取同一份服务快照，进程内 API 在每次调用时从根取得当前服务。转发保持原接收对象、取消信号及 `OwnedCall` 的两个出口。需要补充操作者身份、校验模型或处理专属错误的入口各自适配。
+
 浏览器轨迹由 `session-view.ts` 挂载 `trajectory-view.ts`，默认以连续角色表展示本会话全部 Run，提供三通道时间轴、折叠、搜索和行明细。纯函数 `trajectory.ts` 复用 `run-trace.ts`、`tool-trace.ts` 的真实步骤与工具事实，模型内容只消费匹配 Run/协议的 `/view` 白名单投影。`session-client.ts` 用共享两个并发槽按活动、聚焦和可见运行读取事件/视图，非空搜索逐步补读其余运行，终态复用缓存；实时刷新保留选中行、折叠与独立滚动位置。旧记录缺失值不推断、未观察操作和中断恢复不伪造退出时间，取消及清理失败仍展示真实工具结果和部分补丁变更。没有新 HTTP 路由、Nya 组件、恢复语义或原生记录格式。行为入口为 `packages/app-harness/tests/trajectory.test.mjs`、`tests/run-trace.test.mjs`、`packages/app-harness/tests/tool-trace.test.mjs`、`tests/session-view.test.mjs` 和 `tests/session-client.test.mjs`，说明见[Web 客户端设计](../../web-client-design.md)。
 
 Thread 对话和轨迹明细共同使用四协议各自的内容组件，正文及可公开推理文本复用内部 `web/markdown.ts` 渲染 CommonMark/GFM；用户输入、协议状态和工具事实保留原文。解析器由 `scripts/build-web-vendors.mjs` 打包为同源、无运行期导入的 ESM，许可证随 dist 发行，通过应用精确资源图校验。渲染仅创建固定标签与文本节点；HTML 按字面显示，HTTP(S) 链接复用来源 URL 校验，远程图片只显示链接。引用使用 Markdown 源位置添加编号，实体、代码或链接边界的编号放在相应节点之后，并保留来源列表；无位置的安全引用作为块级来源。代码提供复制，宽表格与代码在块内滚动。展示升级不新增 Nya 组件、HTTP 路由或原生持久格式。细节及 `tests/session-view.test.mjs` 验证入口见[Web 客户端设计](../../web-client-design.md)。
@@ -47,26 +49,29 @@ Effect 停止新业务，取消并等待受管资源请求和 SSE、释放目录
 | `POST /sessions/:id/model` | `{ modelId }`，持久选择配置并校验协议 |
 | `GET /sessions/:id/nodes` | 必填 `parentNodeId`，根用 `root`；可选 `cursor`、`limit`（1..100，默认领域值 50） |
 | `GET /sessions/:id/nodes/:nodeId` | 查询一个完整节点 |
-| `GET /sessions/:id/nodes/:nodeId/path` | 查询该节点成功祖先路径，`nodeId=root` 表示空路径 |
+| `GET /sessions/:id/nodes/:nodeId/path` | 查询该节点成功祖先路径，`nodeId=root` 表示空路径。可用 `limit` [分段读取](#会话历史分页) |
 | `GET /sessions/:id/nodes/:nodeId/compaction` | 该节点的压缩状态：`none`、`running`、`completed`（含不带正文的摘要元数据）或 `failed`（`code: context-compaction-failed` 及固定 `category`） |
 | `POST /sessions/:id/nodes/:nodeId/compaction` | `{}`；幂等启动摘要生成并立即返回状态，已有摘要时返回它，进行中时加入 |
 | `POST /sessions/:id/nodes/:nodeId/compaction/cancel` | `{}`；取消进行中的生成，在模型调用实际退出后返回状态；已完成的摘要不删除 |
 | `GET /sessions/:id/compactions/:compactionId` | 摘要元数据与正文；不属于该会话时 404 |
-| `GET /sessions/:id/runs` | 可选 `status=active`、`parentNodeId`（根用 `root`） |
+| `GET /sessions/:id/runs` | 可选 `status=active`、`parentNodeId`（根用 `root`）。加 `summary=1` 读取[摘要页](#会话历史分页) |
 | `GET /sessions/:id/runs/by-key/:key` | 按已接受幂等键只读查询 |
 | `POST /sessions/:id/runs` | `{ parentNodeId, input, images?: [{ assetId }], files?: [{ snapshotId }], idempotencyKey, modelId?, questions?: boolean }`；显式父节点 ID 或 `null`；文本/图片/文件至少一项非空，附件由 Session 校验和原子保留。`questions: true` 表示提交方能回答[向用户提问](../execution/run.md#向用户提问)，只在服务声明 `user-questions.v1` 时发送 |
 | `POST /sessions/:id/images` | 单图二进制流；返回 201 与受信 `ImageRef`，不接受远端 URL 或本地路径 |
 | `GET /sessions/:id/images/:assetId/content` | 核对会话归属后读取原字节，返回真实 MIME，拒绝跨 origin / cross-site 请求 |
 | `POST /sessions/:id/images/renew` | `{ assetIds }`（最多 8 项）；返回 `{ valid, invalid }`，不复活已过期图片 |
 | `GET /runs/:id` | 已提交 Run 状态 DTO |
-| `GET /runs/:id/view` | 原生白名单视图；运行中可为 provisional，结束后为 committed |
+| `GET /runs/:id/view` | 原生白名单视图，运行中可为 provisional，结束后为 committed。另支持[长任务回看](#长任务回看)查询 |
 | `GET /runs/:id/events` | 可选非负安全整数 `afterSeq`，默认 0。多工作区工具轨迹包括原工具名、Run 固定的工作区名称及目录。[工具脚本](../execution/run-runtime.md#工具脚本)里发起的调用，其 `tool-started` 事件带 `parentRequestId`，值是所属 `run_tool_script` 调用的请求 ID |
 | `GET /runs/:id/wait` | 可选 `timeoutMs`（0..25000，默认 25000）；返回 `{ done, timedOut, run }` |
 | `POST /runs/:id/cancel` | `{}`；请求取消并返回当前状态，实际结束由 wait/查询确认 |
-| `POST /runs/:id/questions/:requestId/answer` | `{ answer }`，去掉首尾空白后 1..16384 UTF-8 字节；回答正在等待的 `ask_user` 调用，`requestId` 为 `tool-started` 事件中的调用 ID。回答成为该调用的耐久结果后返回 `{ requestId, answer }`；同一文本重复提交返回同一结果，不同文本返回 409 `question-answered`，没有在等待的调用返回 409 `question-not-pending`，Run 不存在返回 404 `run-not-found` |
+| `POST /runs/:id/questions/answer` | `{ operationId, answer }`，使用 `tool-started` 给出的操作编号，落库后返回 `{ operationId, requestId, answer }` |
+| `POST /runs/:id/questions/:requestId/answer` | 兼容旧客户端，接收 `{ answer }`。调用编号在该 Run 内唯一且操作仍待答时，落库后返回 `{ requestId, answer }`。有歧义返回 409 `question-ambiguous` |
 | `GET /changes` | 重复 `sessionId` 参数，订阅 1..4 个不同会话的 SSE；除 `run-changed` 和协议视图外，还发送压缩状态提示 `compaction-changed` |
 
-能够转交回答的装配在 `/instance` 的能力中声明 `user-questions.v1`。没有这项能力时，Run 请求里的 `questions` 不生效，也不开放回答路由。
+能够转交回答的装配在 `/instance` 的能力中声明 `user-questions.v1`。没有这项能力时，Run 请求里的 `questions` 不生效，也不开放回答路由。新旧服务沿用这项声明。具体回答方式由提问事件确定。有 `operationId` 时客户端将它原样放入请求体，失败后不改用调用编号重发。旧事件缺少此字段时，只能使用可安全编码为单一路径段且未见复用的 `requestId`。工具结果和失败事件带回对应操作编号，旧记录的读取规则见 [Session](../sessions/session.md)。
+
+两个接口都要求 `answer` 去掉首尾空白后为 1..16384 UTF-8 字节，不含 NUL。相同操作的并发同文提交共享确认。不同答案冲突返回 409 `question-answered`，无对应等待返回 409 `question-not-pending`，Run 不存在返回 404 `run-not-found`，无法确认写入返回 503 `question-unavailable`。详见 [RunRuntime](../execution/run-runtime.md#向用户提问)和 [HTTP 回归测试](../../../tests/harness-server-http.test.mjs)。
 
 目录浏览公开 DTO、分页上限、错误码与生命周期见[项目目录选择](../../project-directory-picker.md)。API v1 的 projects.browse 能力由实际 Projects 配置决定；浏览会话绑定认证令牌，目录操作不写项目表。旧无认证测试宿主保留的原生 pick 路由不属于生产浏览流程。
 
@@ -183,6 +188,14 @@ selection 为 `{ kind: 'project-file', path, range? }` 或 `{ kind: 'snapshot', 
 
 未接受图片有 24 小时 TTL；工作区每 5 分钟及页面重新可见时续期所有父节点草稿和 pending 图片，每批最多 8 个，不依赖面板是否挂载或可见。提交前再续期；失效图片保留明确占位，要求用户重新添加。关闭面板只移除视图；整个工作区销毁才取消上传与保活。已接受 Run 的永久引用由 Session 事务固定，Web 移除草稿图片只停止续期，不能删掉历史资源。
 
+## 会话历史分页
+
+省略 `summary` 的 Run 列表仍返回完整 Run DTO 数组。`?summary=1` 返回 `{ runs, nextCursor? }`，每页默认 100 条，`limit` 可取 1–100。下一次请求带回原筛选条件和 `cursor=上页的 nextCursor`，没有 nextCursor 即已读完。游标必须属于当前会话。分页以创建时间和 ID 排序，期间发生的状态变化由[变更通知和重新查询](#sse-与原生视图)校准。
+
+摘要只含 Run 和会话标识、状态与修订、创建和更新时间、父子关系、模型配置 ID、协议标识与展示版本、输入估算、压缩标识、错误类别及 `inputPreview`。缺省字段沿用 Run DTO 的可选语义。输入短标签最多 120 个 Unicode 字符，只供选取分支。原文、附件、模型快照、错误详情和回复仍从单条 Run 或选定路径读取。
+
+路径默认返回根到指定节点的数组。指定 `?limit=1…100` 时返回以该节点结尾的一段，段内保持祖先在前。按完整节点控制每段约 6 MiB，至少返回一个已有节点，单个大节点不截断。若首项的 `parentId` 非空，下次以它为路径终点继续向前读取。空根返回空数组，断链、循环和跨会话引用不能拼接。
+
 ## SSE 与原生视图
 
 组件监听 Nya `runChangedEvent` 和 `runViewEvent`，转发到当前 HTTP 服务。每条流先发 `ready`，随后发 `run-changed` 刷新提示和 `protocol-view` 完整替换视图；每 15 秒空闲心跳。没有持久重放游标，初次连接/重连必须通过查询校准。
@@ -196,6 +209,20 @@ Run 查询可包含首包估算 `estimatedInputTokens`。协议用量可包含�
 内部 Run 的 `promptSnapshots` 来自现有 prompts_json，不加入 Run DTO 或轮次列表；仅在协议投影中使用。实时 prepare 后立即发布输入，后续流式和最终响应保持同一输入与内容身份；request-only 失败也保留已保存输入。inputs 和响应共同受 48KiB、exchange/块数及单字段展示上限约束，截断使用唯一提示，移除无法定位的引用；视图不保证覆盖完整长 Run。HTTP、SSE 和 Runtime 统一输出信封版本 1、`viewSchemaVersion=2`，浏览器按协议白名单解析带协议前缀的内容类型及安全 HTTP(S) 引用，明确拒绝旧或未知展示版本，不提供通用原生内容降级。旧原生记录 v1/v2 读取时重新投影，旧绑定 JSON 不改写，展示版本不阻止原生恢复。签名、加密续接、redacted 正文、诊断原文和认证字段不进入投影；失败诊断只显示已保存的部分内容及白名单状态并明确标记。临时帧可能合并或丢失，不能作为恢复事实或成功终态证据。
 
 推理组件按协议分别使用“推理摘要”“思考内容”“推理内容”及隐藏占位，默认折叠并在当前面板保留手动展开。内容更新复用稳定组件实例，持久投影不会重建整个交互容器。工具请求与实际执行分开：两种视图通过 Run、来源模型 exchange、请求 ID、工具名称及事件位置关联持久工具库与兼容 Bash/Apply Patch 事实，事件待读取、读取失败和结果缺失分别展示，不生成 `tools-N` 临时结果。工具 result/images 在观察和清理失败时都可投影；图片只通过保留于本会话的资源读取。通用 operation 的任意 result 不公开，只投影已知进程退出列表：sessionId、exitCode、signal、有界 output、truncated、terminated、timedOut 与有界 error。服务端搜索仍由所属原生类型展示。客户端、执行设备与 Web 资源统一构建发行，升级后刷新浏览器。
+
+### 长任务回看
+
+普通 `/view` 和 SSE 保留展示 v2 的替换语义。持久查询从 [Session 展示读取](../sessions/session.md)取得最近一批数据，未读完或超过展示预算时返回一条范围提示。首个请求已不在批次内时不猜测 Prompt 类别。浏览器只在主对话有需要时查询以下内容。
+
+| GET 查询 | 返回范围 |
+| --- | --- |
+| `/runs/:id/view?history=1` | 返回 `snapshot`、`fields` 和可选 `older`。每页按时间正序显示已提交的响应和诊断，可在 Run 活跃时读取此前已提交的调用 |
+| `history=1&before=N` | 从序号 N 之前继续读取更早的记录。若游标还含 `end=B&sub=P`，则从 N 记录的第 B 块、第 P 个子项开始向前读取，包含该子项 |
+| `record=N&block=B&part=P&offset=O` | 只读取该 Run 指定记录在协议白名单投影中的一个字段。返回会话、Run、协议、原查询坐标、总长度和当前文本段。块和子项从 0 计，扁平字段用 P=0。偏移、总长和每段至多 65,536 的长度按 UTF-16 代码单元计算，不能从代理对中间读取 |
+
+只有请求、尚无响应或诊断时，历史首页返回 200，`snapshot.exchanges` 和 `fields` 都为空数组，省略 `older`。例如长输入在首个响应前取消，普通视图仍有裁剪提示和输入预览，历史首页的 `snapshot.status` 为 `committed`。历史查询不会用请求记录填充空页。
+
+每页最多 128 个内容项，内容和定位信息按约 112 KiB 分配。长推理、工具参数和超大正文先返回预览。`fields` 给出定位所需的 `record/block/part/total` 和本页的 `at`（调用、块、子项下标）。位置引用只随完整可定位文本提供。来源或引用受限时有 `referencesOmitted` 提示。文本段的 JSON 转义大小可能大于原始文本。所有读取都遵循同一协议白名单和请求取消、关闭等待规则，禁止透传原始记录。测试见[分页与 HTTP 退出](../../../tests/run-view-history-http.test.mjs)。
 
 ## 关闭、依赖重启与故障
 

@@ -1,11 +1,14 @@
+import { decodeProtocolView } from '../core/view/decode.js'
 import { protocolViewSchemaVersion, type ProtocolViewSnapshot } from '../core/view/types.js'
-import { decodeProtocolWebView } from './protocols/modules.js'
+import type { RunChange } from '../core/run/notifications.js'
+
+export type RunHint = Pick<RunChange, 'runId' | 'revision'>
 
 export interface ChangeConnection { close(): void }
 export interface ChangeHandlers { ready(): void; change(data: string): void; view(data: string): void; compaction?(data: string): void; error(): void }
 export interface ChangeEnvironment {
   open(url: string, handlers: ChangeHandlers): ChangeConnection
-  refresh(sessionId: string): void
+  refresh(sessionId: string, hint?: RunHint): void
   connected(value: boolean): void
   view?(snapshot: ProtocolViewSnapshot): void
   incompatibleView?(sessionId: string, runId: string): void
@@ -55,7 +58,7 @@ export function createRunChangeClient(env: ChangeEnvironment) {
             if (typeof change.sessionId !== 'string' || !subscribed.has(change.sessionId) ||
                 typeof change.runId !== 'string' || !change.runId ||
                 !Number.isSafeInteger(change.revision) || Number(change.revision) < 0) return
-            env.refresh(change.sessionId)
+            env.refresh(change.sessionId, { runId: change.runId, revision: Number(change.revision) })
           },
           view(data) {
             if (!current() || (!env.view && !env.incompatibleView)) return
@@ -74,7 +77,7 @@ export function createRunChangeClient(env: ChangeEnvironment) {
               if (!incompatibleRuns.has(key)) { incompatibleRuns.add(key); env.incompatibleView?.(message.sessionId, message.runId) }
               return
             }
-            const snapshot = decodeProtocolWebView(raw)
+            const snapshot = decodeProtocolView(raw)
             if (snapshot) env.view?.(snapshot)
           },
           compaction(data) {

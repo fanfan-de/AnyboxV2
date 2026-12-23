@@ -18,20 +18,19 @@ import { computerCleanupTargets } from '../core/tool-environments/history.js'
 import type { ImageRef } from '../core/image/port.js'
 import { imageLimits } from '../core/image/limits.js'
 import type { Run } from '../core/run/domain.js'
-import type { Session, SessionDefaults, AgentToolsSelection, AgentToolsInput } from '../core/session/domain.js'
+import type { Session, SessionDefaults } from '../core/session/domain.js'
 import { computerToolTarget } from '@anybox/computer-protocol'
 import { computerToolContracts, historicalComputerTools } from '@anybox/computer-tools/contracts'
 import type { listTools } from '../core/tool/catalog.js'
-import type { RunInput, RunQuery } from '../core/run/domain.js'
-import type { ConversationNode, NodePage, NodeQuery } from '../core/session/domain.js'
+import type { ForwardedCommands } from '../core/commands.js'
 import type { RunEvent } from '../core/run/execution.js'
 import type { ValidatedToolRequest } from '../core/run/domain.js'
 import { isModelsError } from '@anybox/models'
 import { isModelFailure } from '../core/run/model.js'
 import type { ModelsSettingsService, ModelsCatalogService, RunnableModelSummary, ProviderTemplate } from '@anybox/models'
 import { isProjectUnavailableError } from '../core/project/component.js'
-import type { Project, ProjectPort } from '../core/project/component.js'
-import type { DirectoryBrowseOptions, DirectoryBrowseOpened, DirectoryCreated, DirectoryPage } from '../core/project/directories.js'
+import type { Project } from '../core/project/component.js'
+import type { DirectoryBrowseOptions, DirectoryCreated } from '../core/project/directories.js'
 import { DirectoryPickerFailure } from '@anybox/directory-picker'
 import { openRunChangeStream } from './run-change-stream.js'
 import type { RunChangeStream } from './run-change-stream.js'
@@ -48,9 +47,15 @@ import type { ComputerEnvironments } from '../core/computer/environments.js'
 import { isCompactionFailure } from '../core/compaction/port.js'
 import type { CompactionChange, CompactionStatus } from '../core/compaction/port.js'
 import type { ContextCompaction } from '../core/session/domain.js'
+import type { projectHistoryPage, projectHistoryPart } from '../core/protocol-agents/history.js'
 
-export interface HarnessServerApiCommands extends Pick<SessionPort, 'searchProjectFiles' | 'previewProjectFile' | 'prepareProjectFiles' | 'getFileSnapshot' | 'renewProjectFiles' |
-  'openProjectFileTree' | 'readProjectFileTreePage' | 'closeProjectFileTree' | 'onProjectFileTreeRetired'> {
+type RunHistoryQuery =
+  | { readonly before?: number; readonly end?: number; readonly sub?: number }
+  | { readonly record: number; readonly block: number; readonly part: number; readonly offset: number }
+
+// An embedded HTTP adapter can omit capabilities that its composition cannot own.
+type OptionalCommands = 'openProject' | 'getRunEnvironmentAccess' | 'answerQuestion'
+export interface HarnessServerApiCommands extends Omit<ForwardedCommands, OptionalCommands>, Partial<Pick<ForwardedCommands, OptionalCommands>> {
   listAgents(): readonly { readonly id: string }[]
   environmentManagement: EnvironmentManagement
   skills?: SkillCommands
@@ -60,50 +65,15 @@ export interface HarnessServerApiCommands extends Pick<SessionPort, 'searchProje
   localDirectorySelectionSupported?(): boolean
   directoryBrowsingSupported(): boolean
   directoryCreationSupported(): boolean
-  openDirectoryBrowse(owner: string, input: DirectoryBrowseOptions, signal?: AbortSignal): OwnedCall<DirectoryBrowseOpened>
-  readDirectoryPage(owner: string, browseId: string, page: number, signal?: AbortSignal): OwnedCall<DirectoryPage>
-  createDirectory(owner: string, browseId: string, name: string, signal?: AbortSignal): OwnedCall<DirectoryCreated>
-  closeDirectoryBrowse(owner: string, browseId: string): Promise<void>
-  onDirectoryBrowseRetired(listener: (browseId: string) => void): () => void
   pickProject(signal: AbortSignal): Promise<Project | null>
-  openProject?(path: string, options?: { readonly computerAttachmentId?: string }): Promise<Project>
-  listProjectWorkspaces: ProjectPort['listProjectWorkspaces']
-  addProjectWorkspace: ProjectPort['addProjectWorkspace']
-  renameProjectWorkspace: ProjectPort['renameProjectWorkspace']
-  removeProjectWorkspace: ProjectPort['removeProjectWorkspace']
-  listProjects(): Promise<readonly Project[]>
   createSession(projectId: string, agentId: string, modelId?: string, workspaces?: import('../core/session/domain.js').SessionWorkspaceSelection): Promise<Session>
-  getSessionDefaults(agentId: string): Promise<SessionDefaults>
   setSessionDefaults(agentId: string, modelId: string | null, expectedRevision: number): Promise<SessionDefaults>
-  getAgentTools(agentId: string): Promise<AgentToolsSelection>
-  setAgentTools(agentId: string, input: AgentToolsInput): Promise<AgentToolsSelection>
   selectSessionModel(sessionId: string, modelId: string): Promise<Session>
-  archiveSession(id: string): Promise<Session>
-  restoreSession(id: string): Promise<Session>
-  listArchivedSessions(): Promise<readonly Session[]>
-  getSession(id: string): Promise<Session | undefined>
-  listSessions(projectId: string): Promise<readonly Session[]>
-  getNode(sessionId: string, id: string): Promise<ConversationNode | undefined>
-  getNodePath(sessionId: string, id: string | null): Promise<readonly ConversationNode[]>
-  listNodes(sessionId: string, parentId: string | null, query?: NodeQuery): Promise<NodePage>
-  getRunByKey(sessionId: string, key: string): Promise<Run | undefined>
-  waitRun(id: string, signal?: AbortSignal): Promise<Run | undefined>
-  startRun(input: RunInput): Promise<Run>
-  importImage(sessionId: string, bytes: AsyncIterable<Uint8Array>, signal?: AbortSignal): OwnedCall<ImageRef>
-  getImage(sessionId: string, assetId: string, signal?: AbortSignal): OwnedCall<{ readonly image: ImageRef; readonly bytes: Uint8Array }>
-  renewImages(sessionId: string, assetIds: readonly string[]): Promise<{ readonly valid: readonly ImageRef[]; readonly invalid: readonly string[] }>
-  getRun(id: string): Promise<Run | undefined>
-  getRunView(id: string): Promise<ProtocolViewSnapshot | undefined>
-  listRuns(sessionId: string, query?: RunQuery): Promise<readonly Run[]>
-  getRunEnvironmentAccess?: SessionPort['getRunEnvironmentAccess']
-  getRunEvents(id: string, afterSeq?: number): Promise<readonly RunEvent[] | undefined>
-  cancelRun(id: string): Promise<Run | undefined>
-  /** Absent in compositions that cannot own a waiting ask_user call. */
-  answerQuestion?(runId: string, requestId: string, answer: string): Promise<{ readonly requestId: string; readonly answer: string }>
+  getRunView(id: string, signal: AbortSignal): Promise<ProtocolViewSnapshot | undefined>
+  getRunHistory(id: string, query: RunHistoryQuery, signal: AbortSignal): Promise<ReturnType<typeof projectHistoryPage> | ReturnType<typeof projectHistoryPart> | undefined>
   startContextCompaction(sessionId: string, nodeId: string): Promise<CompactionStatus>
   getContextCompactionStatus(sessionId: string, nodeId: string): Promise<CompactionStatus>
   cancelContextCompaction(sessionId: string, nodeId: string): Promise<CompactionStatus>
-  getContextCompaction(sessionId: string, id: string): Promise<ContextCompaction | undefined>
   readonly modelsSettings: ModelsSettingsService
   readonly modelsCatalog: ModelsCatalogService
   listModels(): readonly RunnableModelSummary[]
@@ -323,12 +293,13 @@ function toolCallView(call: ValidatedToolRequest, access?: RunEnvironmentAccess,
 }
 
 function runEventView(event: RunEvent, access?: RunEnvironmentAccess, units?: Run['units']): object {
-  const base = { seq: event.seq, at: event.at, kind: event.kind }
+  const base = { seq: event.seq, at: event.at, kind: event.kind,
+    ...('operationId' in event && event.operationId !== undefined ? { operationId: event.operationId } : {}) }
   switch (event.kind) {
-    case 'operation-started': return { ...base, operationId: event.operationId, operationKind: event.operationKind,
+    case 'operation-started': return { ...base, operationKind: event.operationKind,
       ...(event.operationKind === 'model' && access?.search ? { hostedSearch: access.search.tool } : {}) }
-    case 'operation-observed': return { ...base, operationId: event.operationId, ...processExitProjection(event.result, Boolean(units?.workspaces)) }
-    case 'operation-failed': return { ...base, operationId: event.operationId, category: event.category, ...processExitProjection(event.result, Boolean(units?.workspaces)) }
+    case 'operation-observed': return { ...base, ...processExitProjection(event.result, Boolean(units?.workspaces)) }
+    case 'operation-failed': return { ...base, category: event.category, ...processExitProjection(event.result, Boolean(units?.workspaces)) }
     case 'model-started': return base
     case 'model-tool-calls': return { ...base, calls: event.calls.map(call => toolCallView(call, access, units)) }
     case 'tool-started': return { ...base, ...toolCallView(event.call, access, units), requestId: event.call.id,
@@ -391,6 +362,21 @@ function integerQuery(url: URL, key: string, fallback: number, min: number, max:
   return value
 }
 
+function runHistoryQuery(url: URL): RunHistoryQuery | undefined {
+  const params = url.searchParams
+  if (!params.size) return undefined
+  const number = (key: string, min = 0) => integerQuery(url, key, NaN, min, Number.MAX_SAFE_INTEGER)
+  if (params.get('history') === '1') {
+    if (params.size === 1) return {}
+    const before = number('before', 1)
+    if (params.size === 2) return { before }
+    if (params.size === 4) return { before, end: number('end'), sub: number('sub') }
+  } else if (params.size === 4) {
+    return { record: number('record', 1), block: number('block'), part: number('part'), offset: number('offset') }
+  }
+  throw failure(400, 'invalid-input')
+}
+
 /** Hosts model management DTOs and harness server commands; secret reads remain private to Models. */
 export interface HarnessServerHttpOptions {
   readonly activity?: ProductActivityPort
@@ -408,7 +394,7 @@ export function createHarnessServerHttpHandler(initialCommands: HarnessServerApi
   const commands = initialCommands
   let closing = false
   const pickerRequests = new Set<AbortController>()
-  const modelRequests = new Map<AbortController, Promise<unknown>>()
+  const cancellableRequests = new Map<AbortController, Promise<unknown>>()
   const imageRequests = new Map<AbortController, Promise<unknown>>()
   const unitRequests = new Map<AbortController, Promise<unknown>>()
   const directoryRequests = new Map<AbortController, Promise<unknown>>()
@@ -473,7 +459,7 @@ export function createHarnessServerHttpHandler(initialCommands: HarnessServerApi
       if (failure) throw failure.error
     }
   }
-  const modelRequest = async <T>(response: ServerResponse, work: (signal: AbortSignal) => Promise<T>): Promise<T> => {
+  const cancellableRequest = async <T>(response: ServerResponse, work: (signal: AbortSignal) => Promise<T>): Promise<T> => {
     if (closing) throw failure(503, 'service-unavailable')
     const controller = new AbortController()
     const disconnected = () => { if (!response.writableEnded) controller.abort() }
@@ -482,9 +468,9 @@ export function createHarnessServerHttpHandler(initialCommands: HarnessServerApi
     if (response.destroyed) controller.abort()
     // Register before invoking any asynchronous service work.
     const task = Promise.resolve().then(() => work(controller.signal))
-    modelRequests.set(controller, task)
+    cancellableRequests.set(controller, task)
     try { return await task }
-    finally { unsubscribe(); modelRequests.delete(controller); response.off('close', disconnected) }
+    finally { unsubscribe(); cancellableRequests.delete(controller); response.off('close', disconnected) }
   }
   const waitRequests = new Set<() => void>()
   const changeStreams = new Set<RunChangeStream>()
@@ -883,7 +869,7 @@ export function createHarnessServerHttpHandler(initialCommands: HarnessServerApi
         json(response, 200, (await commands.listSessions(decodeURIComponent(projectSessionsMatch[1]))).map(sessionView))
         return
       }
-      if (await handleModelsApi(commands, request, response, url, modelRequest)) return
+      if (await handleModelsApi(commands, request, response, url, cancellableRequest)) return
       if (method === 'GET' && path === '/api/v1/sessions/archived') {
         json(response, 200, (await commands.listArchivedSessions()).map(sessionView)); return
       }
@@ -941,7 +927,8 @@ export function createHarnessServerHttpHandler(initialCommands: HarnessServerApi
       const nodeMatch = /^\/api\/v1\/sessions\/([^/]+)\/nodes\/([^/]+)(\/path)?$/.exec(path)
       if (method === 'GET' && nodeMatch) {
         const sessionId = decodeURIComponent(nodeMatch[1]), id = decodeURIComponent(nodeMatch[2])
-        const value = nodeMatch[3] ? await commands.getNodePath(sessionId, id === 'root' ? null : id)
+        const value = nodeMatch[3] ? await commands.getNodePath(sessionId, id === 'root' ? null : id,
+          url.searchParams.has('limit') ? integerQuery(url, 'limit', 50, 1, 100) : undefined)
           : await commands.getNode(sessionId, id)
         if (!value) throw failure(404, 'node-not-found')
         json(response, 200, value)
@@ -960,10 +947,16 @@ export function createHarnessServerHttpHandler(initialCommands: HarnessServerApi
         if (status !== null && status !== 'active') throw failure(400, 'invalid-input')
         const parent = url.searchParams.get('parentNodeId')
         if (parent === '') throw failure(400, 'invalid-input')
-        json(response, 200, (await commands.listRuns(decodeURIComponent(sessionRunsMatch[1]), {
+        const sessionId = decodeURIComponent(sessionRunsMatch[1]), summary = url.searchParams.get('summary')
+        if (summary !== null && summary !== '1') throw failure(400, 'invalid-input')
+        const query = {
           ...(status ? { active: true } : {}),
           ...(parent !== null ? { parentNodeId: parent === 'root' ? null : parent } : {}),
-        })).map(runView))
+        }
+        json(response, 200, summary ? await commands.listRunSummaries(sessionId, { ...query,
+          limit: integerQuery(url, 'limit', 100, 1, 100),
+          ...(url.searchParams.has('cursor') ? { cursor: url.searchParams.get('cursor')! } : {}),
+        }) : (await commands.listRuns(sessionId, query)).map(runView))
         return
       }
       const sessionMatch = /^\/api\/v1\/sessions\/([^/]+)$/.exec(path)
@@ -1101,7 +1094,9 @@ export function createHarnessServerHttpHandler(initialCommands: HarnessServerApi
       }
       const runViewMatch = /^\/api\/v1\/runs\/([^/]+)\/view$/.exec(path)
       if (method === 'GET' && runViewMatch) {
-        const view = await commands.getRunView(decodeURIComponent(runViewMatch[1]))
+        const id = decodeURIComponent(runViewMatch[1]), query = runHistoryQuery(url)
+        const view = await cancellableRequest<object | undefined>(response, signal =>
+          query ? commands.getRunHistory(id, query, signal) : commands.getRunView(id, signal))
         if (!view) throw failure(404, 'view-unavailable')
         json(response, 200, view)
         return
@@ -1164,11 +1159,18 @@ export function createHarnessServerHttpHandler(initialCommands: HarnessServerApi
         json(response, 200, runView(run))
         return
       }
-      const answerMatch = /^\/api\/v1\/runs\/([^/]+)\/questions\/([^/]+)\/answer$/.exec(path)
+      const answerMatch = /^\/api\/v1\/runs\/([^/]+)\/questions(?:\/([^/]+))?\/answer$/.exec(path)
       if (method === 'POST' && answerMatch && commands.answerQuestion) {
-        const body = await requestObject(request, ['answer'])
+        const requestId = answerMatch[2]
+        const body = await requestObject(request, requestId === undefined ? ['operationId', 'answer'] : ['answer'])
         if (typeof body.answer !== 'string') throw failure(400, 'invalid-input')
-        json(response, 200, await commands.answerQuestion(decodeURIComponent(answerMatch[1]), decodeURIComponent(answerMatch[2]), body.answer))
+        const runId = decodeURIComponent(answerMatch[1])
+        if (requestId !== undefined) {
+          json(response, 200, await commands.answerQuestion(runId, decodeURIComponent(requestId), body.answer))
+        } else {
+          if (typeof body.operationId !== 'string' || !body.operationId.trim()) throw failure(400, 'invalid-input')
+          json(response, 200, await commands.answerQuestion(runId, { operationId: body.operationId }, body.answer))
+        }
         return
       }
       throw failure(404, 'not-found')
@@ -1209,7 +1211,7 @@ export function createHarnessServerHttpHandler(initialCommands: HarnessServerApi
       unsubscribe?.()
       for (const request of bodies) if (!request.complete) request.destroy()
       for (const controller of pickerRequests) controller.abort()
-      for (const controller of modelRequests.keys()) controller.abort()
+      for (const controller of cancellableRequests.keys()) controller.abort()
       for (const controller of imageRequests.keys()) controller.abort()
       for (const controller of unitRequests.keys()) controller.abort()
       for (const controller of directoryRequests.keys()) controller.abort()
@@ -1220,7 +1222,7 @@ export function createHarnessServerHttpHandler(initialCommands: HarnessServerApi
       shutdown = Promise.all([
         ...[...handlers].map(task => task.catch(() => {})),
         ...streams.map(stream => stream.done),
-        ...[...modelRequests.values()].map(task => task.then(() => {}, () => {})),
+        ...[...cancellableRequests.values()].map(task => task.then(() => {}, () => {})),
         ...[...imageRequests.values()].map(task => task.then(() => {}, () => {})),
         ...[...unitRequests.values()].map(task => task.then(() => {}, () => {})),
         ...[...directoryRequests.values()].map(task => task.then(() => {}, () => {})),

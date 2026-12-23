@@ -108,6 +108,22 @@ test('process cleanup failure preserves its facts and prevents successful settle
   } finally { await f.close(true) }
 })
 
+test('a failed recovery read still terminates a yielded process before settling the Run', { timeout: 10000 }, async () => {
+  const f = await fixture()
+  try {
+    const run = await running(f), pid = Number(readFileSync(join(f.directory, 'process.pid'), 'utf8'))
+    const records = f.root.get('harness.session-runs')
+    assert.equal(gone(pid), false)
+    records.loadRunResumeState = async () => { throw new Error('recovery state unavailable') }
+    f.llm.calls[1].result.resolve('must not publish'); f.llm.calls[1].done.resolve()
+    const finished = await f.harness.waitRun(run.id)
+    assert.equal(finished.status, 'failed')
+    assert.equal(finished.errorCategory, 'state-write-failure')
+    assert.equal(finished.resultNodeId, undefined)
+    assert.equal(gone(pid), true)
+  } finally { await f.close() }
+})
+
 test('failed final observation closes process resources and fails settlement', { timeout: 10000 }, async () => {
   const f = await fixture()
   try {

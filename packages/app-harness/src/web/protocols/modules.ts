@@ -58,9 +58,3 @@ const modules = new Map([responsesWebModule, chatWebModule, anthropicWebModule, 
 export function getProtocolWebModule(protocolId: unknown): ProtocolWebModule | undefined {
   return typeof protocolId === 'string' ? modules.get(protocolId) : undefined
 }
-
-/** SSE has only an untrusted envelope until the selected module decodes its payload. */
-export function decodeProtocolWebView(value: unknown): ProtocolViewSnapshot | undefined {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined
-  return getProtocolWebModule((value as Record<string, unknown>).protocolId)?.decode(value)
-}

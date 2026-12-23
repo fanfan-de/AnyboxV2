@@ -6,7 +6,8 @@ export interface ProtocolCitation {
   readonly title?: string
 }
 export const protocolViewSchemaVersion = 2 as const
-export interface ProtocolSummaryPart { readonly id: string; readonly text: string }
+/** UTF-16 position of a retained suffix in its native text field. */
+export interface ProtocolSummaryPart { readonly id: string; readonly text: string; readonly textOffset?: number }
 export interface ProtocolSource { readonly url: string; readonly title?: string }
 export interface NativeToolRequest {
   readonly id: string
@@ -16,28 +17,28 @@ export interface NativeToolRequest {
   readonly arguments: string
 }
 export type ResponsesMessagePart =
-  | { readonly id: string; readonly type: 'output_text'; readonly text: string; readonly citations?: readonly ProtocolCitation[] }
-  | { readonly id: string; readonly type: 'refusal'; readonly text: string }
+  | { readonly id: string; readonly type: 'output_text'; readonly text: string; readonly textOffset?: number; readonly citations?: readonly ProtocolCitation[] }
+  | { readonly id: string; readonly type: 'refusal'; readonly text: string; readonly textOffset?: number }
 export type ResponsesViewBlock =
   | { readonly id: string; readonly type: 'responses.message'; readonly phase?: 'commentary' | 'final_answer' | 'unknown'; readonly status?: string; readonly content: readonly ResponsesMessagePart[] }
   | { readonly id: string; readonly type: 'responses.reasoning'; readonly summary: readonly ProtocolSummaryPart[] }
   | (NativeToolRequest & { readonly type: 'responses.function_call'; readonly status?: string })
   | { readonly id: string; readonly type: 'responses.web_search_call'; readonly status?: string; readonly action?: string; readonly query?: string; readonly sources?: readonly ProtocolSource[] }
 export type AnthropicViewBlock =
-  | { readonly id: string; readonly type: 'anthropic.text'; readonly text: string; readonly citations?: readonly ProtocolCitation[] }
-  | { readonly id: string; readonly type: 'anthropic.thinking'; readonly text: string }
+  | { readonly id: string; readonly type: 'anthropic.text'; readonly text: string; readonly textOffset?: number; readonly citations?: readonly ProtocolCitation[] }
+  | { readonly id: string; readonly type: 'anthropic.thinking'; readonly text: string; readonly textOffset?: number }
   | { readonly id: string; readonly type: 'anthropic.redacted_thinking' }
   | (NativeToolRequest & { readonly type: 'anthropic.tool_use' | 'anthropic.server_tool_use' })
   | { readonly id: string; readonly type: 'anthropic.web_search_tool_result'; readonly requestId?: string; readonly status: 'completed' | 'failed'; readonly sources: readonly ProtocolSource[]; readonly errorCode?: string }
 export type ChatViewBlock =
-  | { readonly id: string; readonly type: 'chat.content' | 'chat.reasoning_content' | 'chat.refusal'; readonly text: string }
+  | { readonly id: string; readonly type: 'chat.content' | 'chat.reasoning_content' | 'chat.refusal'; readonly text: string; readonly textOffset?: number }
   | (NativeToolRequest & { readonly type: 'chat.tool_call' })
-export interface GeminiTextPart { readonly id: string; readonly type: 'text'; readonly text: string; readonly citations?: readonly ProtocolCitation[] }
+export interface GeminiTextPart { readonly id: string; readonly type: 'text'; readonly text: string; readonly textOffset?: number; readonly citations?: readonly ProtocolCitation[] }
 export type GeminiViewBlock =
   | { readonly id: string; readonly type: 'gemini.model_output'; readonly content: readonly GeminiTextPart[] }
   | { readonly id: string; readonly type: 'gemini.thought'; readonly summary: readonly ProtocolSummaryPart[] }
   | (NativeToolRequest & { readonly type: 'gemini.function_call' })
-export type HarnessViewBlock = { readonly id: string; readonly type: 'harness.display_limit' | 'harness.unsupported'; readonly text: string }
+export type HarnessViewBlock = { readonly id: string; readonly type: 'harness.display_limit' | 'harness.unsupported'; readonly text: string; readonly textOffset?: number }
 export type ProtocolViewBlock = ResponsesViewBlock | AnthropicViewBlock | ChatViewBlock | GeminiViewBlock | HarnessViewBlock
 interface NativeStateFlags { readonly diagnostic?: boolean; readonly partial?: boolean }
 export type ProtocolNativeState =
@@ -80,4 +81,21 @@ export interface ProtocolViewFrame {
   readonly sessionId: string
   readonly runId: string
   readonly snapshot: ProtocolViewSnapshot
+}
+
+/** A cursor addresses immutable response records within a single Run. */
+export interface HistoryCursor { readonly before: number; readonly end?: number; readonly sub?: number }
+export interface HistoryField {
+  readonly record: number
+  readonly block: number
+  readonly part: number
+  readonly total: number
+  /** Position in the returned page, independent of resource ID scoping. */
+  readonly at: readonly [number, number, number]
+}
+export interface HistoryPage {
+  readonly snapshot: ProtocolViewSnapshot
+  readonly fields: readonly HistoryField[]
+  readonly referencesOmitted?: true
+  readonly older?: HistoryCursor
 }

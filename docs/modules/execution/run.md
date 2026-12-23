@@ -47,7 +47,7 @@ Run 把外部请求验证为一个已接受的执行计划，并把所有权交�
 
 是否声明会改变这次 Run 的函数集合。同一分支前后两次 Run 一个声明、一个不声明时，原生历史的托管工具指纹不同，准入会改用应用历史重新编码，和 Skill 目录变化时一样。
 
-`answerQuestion(runId, requestId, answer)` 先等启动恢复和该 Run 的交接完成，再交给 [RunRuntime](run-runtime.md#向用户提问)。只有当前进程持有的 Run 能接收回答。
+`answerQuestion(runId, { operationId }, answer)` 先等启动恢复和该 Run 的交接完成，再交给 [RunRuntime](run-runtime.md#向用户提问)。只有当前进程持有的 Run 能接收回答。旧客户端仍可用字符串 `requestId` 作第二个参数，须通过[操作唯一性检查](../sessions/session.md#受信执行记录端口)。
 
 ## 工具脚本
 
@@ -100,7 +100,9 @@ Run 成功结算后，Runtime 调用准入提供的 `onCompleted(run, report)`�
 
 ## 所有权、取消和关闭
 
-启动恢复不阻塞 apply：组件异步读取 Session.listRunResumes，CAS 提升 owner，同事务更新 Operations 授权，再通过 authorizeRun 在原 worker 安装栅栏，并校验 Run 固定的单元附着引用仍然有效；最后调用协议注册表 prepareResume 并交给 Runtime。附着被撤销或 epoch 变化时不改绑当前单元，Run 交给只清理的 Runtime 并结算 `dependency-unavailable` 失败。恢复使用已接受模型、初始化、原始输入及记录，不读取当前 Prompt、不重新接受 Run。取消状态先持久登记，未派发工具不因此激活 worker。
+启动恢复不阻塞 `apply`。组件按 [Session 返回的候选](../sessions/session.md#受信执行记录端口)登记每个 Run 的交接，只持有 ID 和所有权版本。认领成功后才取得执行上下文。继续执行前通过 `authorizeRun` 在原 worker 安装栅栏，校验固定的单元附着引用，再调用协议注册表 `prepareResume`。附着被撤销或 epoch 变化时不改绑当前单元，Run 交给 Runtime 清理并结算为 `dependency-unavailable`。恢复使用已接受模型、初始化、原始输入及记录，不读取当前 Prompt，不重新接受 Run。
+
+关闭信号覆盖枚举、认领、准备和交接。枚举迟到时仍须认领原 Run 以排空已有资源。关闭后跳过新的执行准备，已准备的程序交由 Runtime 关闭和释放。交接期间的取消在首次派发前生效，即使意图刚刚写入，也不能据此发出新的模型或工具调用。已有操作只按原身份查回，未派发工具不因此激活 worker。
 
 恢复准备因账户 epoch/协议不兼容被拒绝时，仍交给只清理的 Runtime：持久取消原 worker scope、保存已发生事实、等待实际退出及引用释放，再结算失败。启动还调用 recoverCancelledRuns 排空已结算 interrupted 的遗留 scope，独立于是否能继续协议。
 
@@ -108,13 +110,15 @@ Run 持有尚未交接的 program 和准备阶段 AbortController。`runtime.sta
 
 取消未交接 Run 会中止它的 controller，并记录 `cancelling`。取消已交接 Run 使用 Runtime 的 `user-requested` 原因。`waitRun` 先等待恢复候选及 handoff 登记就绪，再等待本 Run 的持久接受交接，避免在记录刚提交但 Runtime 尚未读取时过早返回。其他 Run 的 worker 授权暂时失联或遗留 scope 排空不阻塞本 Run 的等待；signal 在候选登记、交接及运行观察期间均可中止此次等待，不取消 worker 原操作。
 
-Effect 清理先关闭新准入、中止正在准备的 execution，取消已接管的 Run，再等待全部准入和所有已接受 Run 实际结束。harness server 关闭使用 `owner-disposed`；依赖替换使用 `dependency-unavailable`。未接管 program 的清理失败显式结算为 `cleanup-failed`，关闭时会传播清理错误；不会创建成功节点。
+Effect 清理先关闭新准入、中止准备并取消已接管的 Run，再等待全部准入和已接受 Run 实际结束。恢复交接、已停止 Run 的目标清理与 Computer 遗留资源排空各自登记。某一支失败或后续任务创建失败时，其他已启动工作仍计入忙碌状态，全部退出后才汇报错误。宿主从 `closeAdmission()` 起使用 `owner-disposed`，单独撤销依赖使用 `dependency-unavailable`。已接受但未交接的 program 只关闭、释放一次。清理失败时结算为 `cleanup-failed`，关闭时传播错误，不创建成功节点。
 
 ## 边界与故障
 
 项目不可用、模型不可用、协议不匹配、历史不兼容、估算达到上下文上限或准备失败发生在接受前时，不生成新 Run。接受后即使同步交接被拒绝，Run 和幂等键仍保留并结算为失败。一次接受固定的模型快照和协议代不能在 Runtime 启动时被替换。Run 只消费已准备的程序，不解释 stop reason，不缓存凭据。
 
 ## 验证
+
+[恢复与关闭测试](../../../tests/run-recovery-shutdown.test.mjs)在候选枚举、所有权认领、协议准备和调用意图写入处暂停，分别核对外部派发次数、既有观察、关闭原因和失败分支的等待。[Computer 恢复测试](../../../tests/computer-run-wait.test.mjs)还核对原 worker 的取消与关闭回执。
 
 [harness server 核心测试](../../../tests/harness-server-core.test.mjs) 验证幂等、未知模型、同步交接拒绝、快照不匹配、依赖替换与关闭，以及本机单元附着固定与失效附着的恢复结算；[工具库协议测试](../../../tests/native-tool-library.test.mjs) 验证初始 Chat 请求使用 `system` 角色传入 Computer 平台和目录，同时保留用户 Prompt 的角色；[会话树测试](../../../tests/conversation-tree.test.mjs) 验证同父并发、启动窗口取消、等待者中止与分支隔离；[原生 Session 测试](../../../tests/native-session.test.mjs) 验证父引用二次检查和首次初始化竞争；[恢复等待测试](../../../tests/computer-run-wait.test.mjs) 验证跨 Run 等待隔离、观察中止不取消原操作，以及 Effect 仍等待全部恢复与遗留 scope 实际退出。统一执行 `npm run check`。
 
@@ -134,6 +138,6 @@ Effect 清理先关闭新准入、中止正在准备的 execution，取消已接
 
 `harness.run-admission` 与 Run 属于同一个 Nya 组件，向宿主提供同步 `busy()`、`pauseIfIdle()` 和 `closeAdmission()`。`busy()` 同时检查准备、接受交接、未转移 program 与已接受执行所有权，不只查询 SQLite 的 running 状态。`pauseIfIdle()` 在无异步间隙的检查中，忙时返回 undefined，空闲时冻结新 Run 并返回幂等释放函数；允许多个冻结持有者，直到最后一个释放才恢复准入。
 
-产品活动服务在保存停用目标前调用该冻结端口，覆盖 HTTP 请求已经返回但实际执行仍在继续的 Run。宿主运行期装配器在撤销 Agent 能力前再次取得冻结；忙碌拒绝不取消任务。停用仅在最后一个产品不再引用 Agent 能力时卸载该组件。应用总关闭使用 `closeAdmission()` 中止准备，然后由原有 Run/Runtime Effect 取消并等待在途执行。
+产品活动服务在保存停用目标前调用该冻结端口，覆盖 HTTP 请求已经返回但实际执行仍在继续的 Run。宿主运行期装配器在撤销 Agent 能力前再次取得冻结；忙碌拒绝不取消任务。停用仅在最后一个产品不再引用 Agent 能力时卸载该组件。停止保护和总关闭都按安装时的服务名映射，从根 Context 读取当前准入端口。总关闭调用 `closeAdmission()` 中止准备，由 Run/Runtime Effect 取消并等待在途执行。
 
 [产品运行期测试](../../../tests/harness-server-runtime.test.mjs) 覆盖首次异步读取前的准备窗口、结果早于实际退出、嵌套冻结、恢复准入和 harness server 独立清理。

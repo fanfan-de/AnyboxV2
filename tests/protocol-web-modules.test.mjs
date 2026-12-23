@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { getProtocolWebModule, decodeProtocolWebView } from '../packages/app-harness/dist/web/protocols/modules.js'
-import { projectNativeExchange } from '../packages/app-harness/dist/core/protocol-agents/projection.js'
+import { getProtocolWebModule } from '../packages/app-harness/dist/web/protocols/modules.js'
+import { projectNativeExchange, projectProtocolRecords } from '../packages/app-harness/dist/core/protocol-agents/projection.js'
 
 const content = {
   responses: [{ id: 'item-0', type: 'responses.message', phase: 'final_answer', content: [
@@ -14,6 +14,10 @@ const content = {
 const snapshot = protocolId => ({ envelopeVersion: 1, viewSchemaVersion: 2, protocolId,
   sessionId: 's', runId: 'r', viewRevision: 1, status: 'provisional',
   exchanges: [{ id: 'e', blocks: content[protocolId] ?? [] }] })
+const returnedStates = { responses: { type: 'responses.state', status: 'completed' },
+  'anthropic-messages': { type: 'anthropic.state', stopReason: 'end_turn' },
+  'chat-completions': { type: 'chat.state', finishReason: 'stop' },
+  'gemini-interactions': { type: 'gemini.state', status: 'completed' } }
 
 // The existing panel tests use a local DOM surface; this smaller surface also
 // enforces insertBefore's detached-target rule to catch native child replacement.
@@ -27,7 +31,7 @@ function documentFixture() {
   const createElement = tagName => {
     let ownText = ''
     const node = {
-      ownerDocument: document, tagName, className: '', dataset: {}, attributes: {}, children: [], parentElement: undefined,
+      ownerDocument: document, tagName, className: '', style: {}, dataset: {}, attributes: {}, children: [], parentElement: undefined,
       hidden: false, inert: false, open: false, scrollTop: 0, listeners: new Map(),
       classList: {
         add(...names) { node.className = [...new Set([...node.className.split(/\s+/), ...names])].filter(Boolean).join(' ') },
@@ -50,7 +54,8 @@ function documentFixture() {
       querySelectorAll(selector) { return this.children.flatMap(child => [...(matches(child, selector) ? [child] : []), ...child.querySelectorAll(selector)]) },
       querySelector(selector) { return this.querySelectorAll(selector)[0] ?? null },
       addEventListener(type, callback, options) { const listeners = this.listeners.get(type) ?? []; listeners.push({ callback, signal: options?.signal }); this.listeners.set(type, listeners) },
-      click() { for (const listener of this.listeners.get('click') ?? []) if (!listener.signal?.aborted) listener.callback({ target: this }) },
+      dispatchEvent(event) { for (const listener of this.listeners.get(event.type) ?? []) if (!listener.signal?.aborted) listener.callback({ target: this }) },
+      click() { this.dispatchEvent({ type: 'click' }) },
       focus() { document.activeElement = this },
     }
     Object.defineProperties(node, {
@@ -105,14 +110,10 @@ test('four independent Web bindings preserve text and own protocol decoding, red
   }
 })
 
-test('unknown protocol and incompatible view schema never select a generic fallback', () => {
+test('unknown protocols never select a generic fallback', () => {
   for (const id of ['unknown', '__proto__', 'constructor', '', null, undefined]) {
     assert.equal(getProtocolWebModule(id), undefined)
-    assert.equal(decodeProtocolWebView(snapshot(id)), undefined)
   }
-  assert.equal(decodeProtocolWebView({ ...snapshot('responses'), viewSchemaVersion: 1 }), undefined)
-  assert.equal(decodeProtocolWebView({ ...snapshot('responses'), viewSchemaVersion: 3 }), undefined)
-  assert.equal(decodeProtocolWebView(null), undefined)
 })
 
 test('a protocol rejects a foreign content type even under its own protocol envelope', () => {
@@ -147,16 +148,43 @@ test('all four protocols encode image-only input and leave template expansion to
   }
 })
 
+test('dialogue omits protocol headings and normal completion rows while trajectory details retain both', t => {
+  withDocument(t)
+  for (const [protocolId, nativeState] of Object.entries(returnedStates)) {
+    const initial = snapshot(protocolId)
+    const turn = getProtocolWebModule(protocolId).mount(initial, { presentation: 'compact' })
+    assert.equal(turn.element.querySelector('.streaming-label'), null, protocolId)
+    const exchange = turn.element.querySelector('.native-exchange')
+    const committed = { ...initial, status: 'committed', viewRevision: 2, exchanges: [{ ...initial.exchanges[0], nativeState }] }
+    turn.update(committed)
+    assert.equal(turn.element.querySelector('.streaming-label'), null, protocolId)
+    assert.equal(turn.element.querySelector('.native-exchange-state'), null, protocolId)
+    assert.match(turn.element.textContent, /Answer/)
+    turn.update(committed, { presentation: 'detail' })
+    assert.ok(turn.element.querySelector('.streaming-label').textContent)
+    assert.equal(turn.element.querySelector('.native-exchange-state').textContent, '模型响应已完成')
+    assert.equal(turn.element.querySelector('.native-exchange'), exchange)
+    turn.dispose()
+  }
+})
+
+test('compact Chat keeps diagnostic and truncation notices alongside the answer', t => {
+  withDocument(t)
+  const initial = snapshot('chat-completions')
+  const turn = getProtocolWebModule(initial.protocolId).mount({ ...initial, exchanges: [
+    { ...initial.exchanges[0], nativeState: { type: 'chat.state', finishReason: 'stop', diagnostic: true } },
+    { id: 'next', blocks: [], nativeState: { type: 'chat.state', finishReason: 'length', partial: true } },
+  ] }, { presentation: 'compact' })
+  assert.deepEqual(turn.element.querySelectorAll('.native-exchange-state').map(node => node.textContent), ['诊断记录', '部分内容 · 达到输出上限'])
+  turn.dispose()
+})
+
 test('native reasoning titles, default folds and focus survive active updates and committed replacement', t => {
   const document = withDocument(t)
   const titles = { responses: '推理摘要', 'anthropic-messages': '思考内容', 'chat-completions': '推理内容', 'gemini-interactions': '推理摘要' }
   const activeStates = { responses: { type: 'responses.state', status: 'in_progress' },
     'anthropic-messages': { type: 'anthropic.state' }, 'chat-completions': { type: 'chat.state' },
     'gemini-interactions': { type: 'gemini.state', status: 'in_progress' } }
-  const returnedStates = { responses: { type: 'responses.state', status: 'completed' },
-    'anthropic-messages': { type: 'anthropic.state', stopReason: 'end_turn' },
-    'chat-completions': { type: 'chat.state', finishReason: 'stop' },
-    'gemini-interactions': { type: 'gemini.state', status: 'completed' } }
   for (const protocolId of Object.keys(titles)) {
     const module = getProtocolWebModule(protocolId)
     const initial = { ...snapshot(protocolId), exchanges: [{ id: 'e', blocks: reasoningBlocks('First')[protocolId], nativeState: activeStates[protocolId] }] }
@@ -407,6 +435,9 @@ test('tool groups remain within adjacent local blocks and each exchange while re
   assert.equal(mounted.element.querySelectorAll('.native-tool-group-toggle').filter(toggle => !toggle.hidden).length, 3)
   assert.deepEqual(mounted.element.querySelectorAll('.native-tool-group-body').filter(body => body.querySelectorAll('.native-tool-summary').length > 1)
     .map(body => body.querySelectorAll('.native-tool-summary').length), [2, 2, 2])
+  assert.equal(mounted.element.querySelectorAll('.tool-output').length, 0, 'collapsed calls do not construct tool output')
+  for (const group of mounted.element.querySelectorAll('.native-tool-group-toggle')) if (!group.hidden) group.click()
+  for (const item of mounted.element.querySelectorAll('.native-function-request')) item.querySelector('.native-tool-summary').click()
   assert.deepEqual(mounted.element.querySelectorAll('.tool-output').map(output => output.textContent).filter(text => /^(E-|OTHER-)/.test(text)),
     ['E-0', 'E-1', 'E-2', 'E-3', 'E-4', 'E-5', 'OTHER-0', 'OTHER-1'])
   mounted.dispose()
@@ -520,4 +551,507 @@ test('Apply Patch request copies choose patch by tool name when arguments also c
     mounted.dispose()
   }
   assert.deepEqual(copied, Object.keys(requestTypes).map(() => patchText))
+})
+
+test('long visible reasoning appends text nodes across clipped frames, validates offsets and releases collapsed content', t => {
+  const doc = withDocument(t)
+  const protocolId = 'chat-completions'
+  const frame = (revision, text, textOffset = 0) => ({ ...snapshot(protocolId), viewRevision: revision, exchanges: [
+    { id: 'e', blocks: [{ id: 'thought', type: 'chat.reasoning_content', text, textOffset }] },
+  ] })
+  const start = '首段' + '文'.repeat(15_998)
+  const turn = getProtocolWebModule(protocolId).mount(frame(1, start))
+  doc.body.append(turn.element)
+  const toggle = turn.element.querySelector('.native-reasoning-toggle')
+  const body = turn.element.querySelector('.native-reasoning-body')
+  assert.equal(body.childNodes.length, 0)
+  toggle.click()
+  const firstNode = body.querySelector('.markdown-plain').firstChild
+  const more = start.slice(20) + '尾'.repeat(20)
+  turn.update(frame(2, more, 20))
+  assert.equal(body.querySelector('.markdown-plain').firstChild, firstNode)
+  assert.equal(body.textContent, start + '尾'.repeat(20))
+  turn.update(frame(3, '更正'.repeat(3500), 100))
+  assert.equal(body.textContent, '更正'.repeat(3500))
+  turn.update(frame(4, '新'.repeat(8000), 100_000))
+  assert.equal(body.textContent, '新'.repeat(8000), 'no guessing across a gap')
+  let expected = '新'.repeat(8000)
+  for (let index = 1; index < 40; index++) {
+    expected += String(index).padStart(4000, '0')
+    turn.update(frame(4 + index, expected.slice(-8000), 100_000 + index * 4000))
+    assert.ok(expected.endsWith(body.textContent))
+    assert.ok(body.textContent.length <= 65_536)
+  }
+  toggle.click()
+  assert.equal(body.childNodes.length, 0)
+  turn.update({ ...frame(50, '**最终**'), status: 'committed' })
+  assert.equal(body.childNodes.length, 0)
+  toggle.click()
+  assert.equal(body.querySelector('strong').textContent, '最终')
+  turn.dispose()
+})
+
+const historyAPI = async (protocolId, payload, more = false) => {
+  const { projectHistoryPage, projectHistoryPart } = await import('../packages/app-harness/dist/core/protocol-agents/history.js')
+  const record = { id: 'response', seq: 10, kind: 'response', exchangeId: 'e', payload }
+  const run = { id: 'r', sessionId: 's', revision: 2, status: 'succeeded', protocolBinding: { protocolId } }
+  const view = { ...snapshot(protocolId), status: 'committed', viewRevision: 2, exchanges: projectProtocolRecords(protocolId, [record]) }
+  assert.equal(view.exchanges[0].blocks[0].type, 'harness.display_limit')
+  const calls = []
+  const read = async (id, params, signal) => {
+    assert.equal(id, run.id)
+    assert.equal(signal.aborted, false)
+    calls.push(params.toString())
+    if (params.has('record')) return projectHistoryPart(run, record, Number(params.get('block')), Number(params.get('part')), Number(params.get('offset')))
+    if (params.has('before')) return projectHistoryPage(run, [{ ...record, seq: 8, exchangeId: 'older', payload: { choices: [{ message: { content: '早期回复' } }] } }], false)
+    return projectHistoryPage(run, [record], more)
+  }
+  return { calls, read, view }
+}
+const afterHistory = () => new Promise(resolve => setImmediate(resolve))
+
+test('a clipped answer, its saved prefix and expanded reasoning form one continuous transcript', async t => {
+  const doc = withDocument(t), protocolId = 'chat-completions'
+  const response = '完整回答' + 'x'.repeat(30_000)
+  const thought = '思考'.repeat(32_768) + '最后一段'
+  const { read, view, calls } = await historyAPI(protocolId, { choices: [{ message: { reasoning_content: thought, content: response }, finish_reason: 'stop' }] }, true)
+  const turn = getProtocolWebModule(protocolId).mount(view, { presentation: 'compact', history: read })
+  doc.body.append(turn.element)
+  await afterHistory()
+  assert.equal(turn.element.querySelectorAll('[data-native-type="chat.content"]').at(-1).textContent, response)
+  const body = turn.element.querySelector('.native-reasoning-body')
+  assert.equal(body.textContent, '')
+  assert.deepEqual(calls, ['history=1', 'history=1&before=10'])
+  turn.element.querySelector('.native-reasoning-toggle').click()
+  await afterHistory()
+  assert.equal(body.textContent, thought)
+  assert.match(turn.element.textContent, /早期回复/)
+  assert.equal(turn.element.querySelectorAll('[data-native-type="chat.content"]').at(-1).textContent, response)
+  assert.ok(turn.element.textContent.indexOf('早期回复') < turn.element.textContent.indexOf('完整回答'))
+  assert.doesNotMatch(turn.element.textContent, /查看更早|返回实时|读取完整|查看较新|下一段|上一段/)
+  turn.dispose()
+})
+
+test('all protocols can expand a long saved thought even when its preview is whitespace', async t => {
+  const doc = withDocument(t), text = ' '.repeat(256) + '重要内容'.repeat(6000)
+  const samples = {
+    'gemini-interactions': { status: 'completed', steps: [{ type: 'thought', summary: [{ text }], signature: 'private' }] },
+    'anthropic-messages': { stop_reason: 'end_turn', content: [{ type: 'thinking', thinking: text, signature: 'private' }] },
+    responses: { status: 'completed', output: [{ type: 'reasoning', summary: [{ text }], encrypted_content: 'private' }] },
+    'chat-completions': { choices: [{ message: { reasoning_content: text } }] },
+  }
+  for (const [id, payload] of Object.entries(samples)) {
+    const { read, view, calls } = await historyAPI(id, payload)
+    const turn = getProtocolWebModule(id).mount(view, { presentation: 'compact', history: read })
+    doc.body.append(turn.element)
+    await afterHistory()
+    const reasoning = turn.element.querySelector('.native-reasoning')
+    assert.equal(reasoning.hidden, false)
+    assert.equal(calls.length, 1)
+    reasoning.querySelector('.native-reasoning-toggle').click()
+    await afterHistory()
+    assert.equal(calls.length, 2)
+    assert.match(reasoning.textContent, /重要内容/)
+    assert.doesNotMatch(reasoning.textContent, /private/)
+    turn.dispose()
+  }
+})
+
+test('history rejects cross-Run pages, allows retry, and discards late responses on disposal', async t => {
+  const doc = withDocument(t), protocolId = 'chat-completions'
+  const { view, read } = await historyAPI(protocolId, { choices: [{ message: { content: 'x'.repeat(20_000) } }] })
+  let signal, resolve, calls = 0
+  const turn = getProtocolWebModule(protocolId).mount(view, { presentation: 'compact', history: async (...args) => {
+    if (calls++ === 0) {
+      const page = await read(...args)
+      page.snapshot.runId = 'other'
+      page.snapshot.exchanges[0].blocks[0].text = 'wrong-run'
+      return page
+    }
+    signal = args[2]
+    return new Promise(done => { resolve = done })
+  } })
+  doc.body.append(turn.element)
+  await afterHistory()
+  assert.doesNotMatch(turn.element.textContent, /wrong-run/)
+  assert.match(turn.element.textContent, /读取失败/)
+  turn.element.querySelector('.native-history').querySelector('button').click()
+  assert.equal(signal.aborted, false)
+  turn.dispose()
+  assert.equal(signal.aborted, true)
+  resolve({ snapshot: { ...view, exchanges: [] }, fields: [] })
+  await afterHistory()
+  assert.equal(doc.body.childNodes.length, 0)
+})
+
+function visibility(t) {
+  const previous = globalThis.IntersectionObserver, targets = new Map()
+  globalThis.IntersectionObserver = class {
+    constructor(listener) { this.listener = listener }
+    observe(element) { targets.set(element, this) }
+    unobserve(element) { targets.delete(element) }
+    disconnect() { for (const [element, owner] of targets) if (owner === this) targets.delete(element) }
+  }
+  t.after(() => { globalThis.IntersectionObserver = previous })
+  return {
+    targets,
+    report(element, isIntersecting, height = 932) {
+      assert.ok(targets.has(element), 'page or segment must be observed')
+      targets.get(element).listener([{ target: element, isIntersecting, boundingClientRect: { height } }])
+    },
+  }
+}
+
+function clippedRequest() {
+  const protocolId = 'chat-completions'
+  const exchanges = projectProtocolRecords(protocolId, [{ id: 'request', kind: 'request', exchangeId: 'e',
+    payload: { messages: [{ role: 'user', content: 'x'.repeat(17_500) }] } }])
+  const view = { ...snapshot(protocolId), status: 'committed', exchanges }
+  return { view, empty: { snapshot: { ...view, exchanges: [] }, fields: [] } }
+}
+
+for (const observe of [false, true]) test(`a request-only terminal turn keeps its clipping notice and finishes empty history (observer: ${observe})`, async t => {
+  const doc = withDocument(t), observer = observe ? visibility(t) : undefined
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const { view, empty } = clippedRequest(), queries = []
+  const turn = getProtocolWebModule(view.protocolId).mount(view, { presentation: 'compact', history: async (_id, query) => {
+    queries.push(query.toString())
+    return empty
+  } })
+  doc.body.append(turn.element)
+  const page = turn.element.querySelector('.native-history-page')
+  observer?.report(page, true)
+  t.mock.timers.tick(200)
+  assert.match(turn.element.textContent, /正在加载/)
+  const check = () => {
+    assert.equal(turn.element.textContent, '当前仅显示部分内容。')
+    assert.equal(turn.element.querySelector('.native-notice').hidden, false)
+    assert.equal(turn.element.querySelector('button'), null)
+    assert.deepEqual(queries, ['history=1'])
+  }
+  await afterHistory()
+  check()
+  observer?.report(page, false)
+  turn.update({ ...view })
+  observer?.report(page, true)
+  await afterHistory()
+  t.mock.timers.tick(200)
+  check()
+  turn.dispose()
+  if (observer) assert.equal(observer.targets.size, 0)
+})
+
+test('a newer committed frame replaces empty history and its saved page cannot disappear on re-entry', async t => {
+  const doc = withDocument(t), { report } = visibility(t), { view, empty } = clippedRequest()
+  const saved = await historyAPI(view.protocolId, { choices: [{ message: { content: 'Full answer' + 'x'.repeat(20_000) } }] })
+  let reads = 0
+  const turn = getProtocolWebModule(view.protocolId).mount(view, { presentation: 'compact',
+    history: async (...args) => ++reads === 2 ? saved.read(...args) : empty })
+  doc.body.append(turn.element)
+  const page = turn.element.querySelector('.native-history-page')
+  report(page, true)
+  await afterHistory()
+  assert.equal(turn.element.textContent, '当前仅显示部分内容。')
+  turn.update(saved.view)
+  report(page, true)
+  await afterHistory()
+  assert.match(turn.element.textContent, /^Full answer/)
+  assert.equal(turn.element.querySelector('.native-notice'), null)
+  report(page, false)
+  report(page, true)
+  await afterHistory()
+  assert.match(turn.element.querySelector('.native-history').textContent, /读取失败/)
+  assert.equal(reads, 3)
+  turn.dispose()
+})
+
+test('an empty live first page can be read again for a new call and on settlement', async t => {
+  const doc = withDocument(t), { view, empty } = clippedRequest()
+  const live = { ...view, status: 'provisional' }
+  const next = { ...live, viewRevision: 3, exchanges: [...live.exchanges, { id: 'next', blocks: [{ id: 'reply', type: 'chat.content', text: 'Live' }] }] }
+  let calls = 0
+  const turn = getProtocolWebModule(view.protocolId).mount(live, { presentation: 'compact', history: async () => {
+    calls++
+    if (calls < 3) return { ...empty, snapshot: { ...empty.snapshot, status: 'provisional' } }
+    return { fields: [], snapshot: { ...snapshot(view.protocolId), status: 'committed' } }
+  } })
+  doc.body.append(turn.element)
+  await afterHistory()
+  turn.update({ ...live, viewRevision: 2 })
+  assert.equal(calls, 1)
+  turn.update(next)
+  await afterHistory()
+  assert.equal(calls, 2)
+  assert.equal(turn.element.textContent, 'Live')
+  turn.update({ ...next, status: 'committed' })
+  await afterHistory()
+  assert.equal(calls, 3)
+  assert.equal(turn.element.textContent, 'Answer')
+  turn.dispose()
+})
+
+test('empty history cannot bypass identity, field, status or pagination checks', async t => {
+  const doc = withDocument(t), { view, empty } = clippedRequest()
+  const invalid = [
+    ...[{ runId: 'other' }, { sessionId: 'other' }, { protocolId: 'responses' }, { status: 'provisional' }]
+      .map(patch => ({ ...empty, snapshot: { ...empty.snapshot, ...patch } })),
+    { ...empty, fields: [{ at: [0, 0, 0], record: 1, block: 0, part: 0, total: 10 }] },
+    { ...empty, referencesOmitted: true },
+    { ...empty, older: { before: 0 } }, { ...empty, older: { before: 2 } },
+  ]
+  let index = 0
+  const turn = getProtocolWebModule(view.protocolId).mount(view, { presentation: 'compact', history: async () => invalid[index++] ?? empty })
+  doc.body.append(turn.element)
+  for (const page of invalid) {
+    await afterHistory()
+    assert.match(turn.element.textContent, /读取失败/, JSON.stringify(page))
+    turn.element.querySelector('button').click()
+  }
+  await afterHistory()
+  assert.equal(turn.element.textContent, '当前仅显示部分内容。')
+  turn.dispose()
+})
+
+test('a continuation cannot be empty or point towards newer records', async t => {
+  const doc = withDocument(t), { view, empty } = clippedRequest()
+  const saved = { fields: [], snapshot: { ...snapshot(view.protocolId), status: 'committed' }, older: { before: 3 } }
+  for (const invalid of [empty, { ...saved, older: { before: 4 } }]) {
+    const queries = []
+    const turn = getProtocolWebModule(view.protocolId).mount(view, { presentation: 'compact', history: async (_id, query) => {
+      queries.push(query.toString())
+      return query.has('before') ? invalid : saved
+    } })
+    doc.body.append(turn.element)
+    await afterHistory()
+    assert.deepEqual(queries, ['history=1', 'history=1&before=3'])
+    assert.match(turn.element.textContent, /读取失败/)
+    assert.equal(turn.element.querySelector('button').textContent, '重新读取')
+    assert.equal(turn.element.querySelector('.native-exchange').textContent, 'Answer')
+    turn.dispose()
+  }
+})
+
+test('scrolling fetches adjacent pages once and restores the same text and folds after eviction', async t => {
+  const doc = withDocument(t), { targets, report } = visibility(t)
+  const { view, read, calls } = await historyAPI('chat-completions', { choices: [{ message: { reasoning_content: '想法', content: '文字'.repeat(12_000) } }] }, true)
+  const turn = getProtocolWebModule(view.protocolId).mount(view, { presentation: 'compact', history: read })
+  doc.body.append(turn.element)
+  const latest = turn.element.querySelector('.native-history-page')
+  assert.equal(calls.length, 0)
+  report(latest, true)
+  await afterHistory()
+  const [older] = turn.element.querySelectorAll('.native-history-page')
+  const control = latest.querySelector('.native-reasoning-toggle')
+  control.click()
+  assert.equal(calls.length, 1)
+  report(older, true)
+  report(older, true)
+  await afterHistory()
+  assert.equal(calls.length, 2)
+  assert.match(turn.element.textContent, /早期回复/)
+  assert.equal(latest.querySelector('.native-reasoning-toggle'), control)
+  assert.equal(control.getAttribute('aria-expanded'), 'true')
+  report(older, false, 234)
+  assert.equal(older.style.height, '234px')
+  assert.doesNotMatch(turn.element.textContent, /早期回复/)
+  report(older, true)
+  await afterHistory()
+  assert.equal(older.style.height, '')
+  assert.match(turn.element.textContent, /早期回复/)
+  assert.equal(calls.length, 3)
+  report(latest, false)
+  report(latest, true)
+  await afterHistory()
+  assert.equal(latest.querySelector('.native-reasoning-toggle').getAttribute('aria-expanded'), 'true')
+  assert.equal(turn.element.querySelectorAll('.native-history-page').length, 2)
+  turn.dispose()
+  assert.equal(targets.size, 0)
+})
+
+test('a cancelled automatic field read does not retry until the user asks', async t => {
+  const doc = withDocument(t)
+  const { view, read } = await historyAPI('chat-completions', { choices: [{ message: { content: '正'.repeat(80_000) } }] })
+  let attempts = 0
+  const turn = getProtocolWebModule(view.protocolId).mount(view, { presentation: 'compact', history: async (...args) => {
+    if (args[1].has('record')) {
+      attempts++
+      if (attempts < 3) throw new DOMException('Stale view', 'AbortError')
+      throw new Error('unexpected retry')
+    }
+    return read(...args)
+  } })
+  doc.body.append(turn.element)
+  await afterHistory()
+  assert.equal(attempts, 1)
+  const button = turn.element.querySelectorAll('button').find(button => button.textContent === '重新读取')
+  button.click()
+  await afterHistory()
+  assert.equal(attempts, 2)
+  assert.doesNotMatch(turn.element.textContent, /读取失败/)
+  turn.dispose()
+})
+
+test('offscreen history releases loaded segments, keeping the reserved height until the page comes back', async t => {
+  const doc = withDocument(t)
+  const { targets, report } = visibility(t)
+  const { view, read, calls } = await historyAPI('chat-completions', { choices: [{ message: { content: '完整正文' + 'x'.repeat(21_000) } }] })
+  const turn = getProtocolWebModule(view.protocolId).mount(view, { presentation: 'compact', history: read })
+  const page = turn.element.querySelector('.native-history-page')
+  doc.body.append(turn.element)
+  await afterHistory()
+  assert.deepEqual(calls, [])
+  report(page, true)
+  await afterHistory()
+  assert.match(turn.element.textContent, /完整正文/)
+  report(page, false)
+  assert.equal(page.style.height, '932px')
+  assert.doesNotMatch(turn.element.textContent, /完整正文/)
+  report(page, true)
+  await afterHistory()
+  assert.equal(page.style.height, '')
+  assert.match(turn.element.textContent, /完整正文/)
+  assert.equal(calls.length, 2)
+  turn.dispose()
+  assert.equal(targets.size, 0)
+})
+
+test('an open tool shows saved argument segments instead of silently replacing them with execution parameters', async t => {
+  const doc = withDocument(t)
+  const args = '{"path":"' + 'x'.repeat(70_000) + 'tail"}'
+  const { view, read } = await historyAPI('chat-completions', { choices: [{ message: { tool_calls: [{ id: 'req', function: { name: 'read', arguments: args } }] } }] })
+  const toolContext = { runId: 'r', readiness: 'ready', runStatus: 'completed', facts: [{ exchangeId: 'e', requestId: 'req',
+    name: 'read', occurrence: 0, call: { id: 'req', name: 'read', state: 'completed', arguments: { path: 'executed' }, result: {} } }] }
+  const turn = getProtocolWebModule(view.protocolId).mount(view, { presentation: 'compact', history: read, toolContext })
+  doc.body.append(turn.element)
+  await afterHistory()
+  turn.element.querySelector('.native-function-request').querySelector('.native-tool-summary').click()
+  await afterHistory()
+  const text = turn.element.querySelector('.native-tool-arguments')
+  assert.equal(text.textContent, args)
+  assert.doesNotMatch(text.textContent, /executed/)
+  assert.match(turn.element.textContent, /仅显示模型原始参数/)
+  turn.dispose()
+})
+
+test('a live clipped tail stays in order when history catches up and re-anchors after a missed exchange', async t => {
+  const doc = withDocument(t)
+  const block = (id, text) => ({ id, blocks: [{ type: 'chat.content', id: 'message', text }] })
+  const limit = { id: 'display-limit', blocks: [{ id: 'limit', type: 'harness.display_limit', text: 'clipped' }] }
+  const frame = (viewRevision, ...ids) => ({ ...snapshot('chat-completions'), viewRevision,
+    exchanges: [limit, ...ids.map(id => block(id, 'live-' + id))] })
+  const reads = [], options = { presentation: 'compact', history: async (_run, query) => {
+    reads.push(query.toString())
+    const ids = reads.length === 1 ? ['A'] : ['A', 'B']
+    return { fields: [], snapshot: { ...snapshot('chat-completions'), exchanges: ids.map(id => block(id, 'saved-' + id)) } }
+  } }
+  const turn = getProtocolWebModule('chat-completions').mount(frame(1, 'A'), options)
+  doc.body.append(turn.element)
+  await afterHistory()
+  assert.equal(turn.element.textContent, 'saved-A')
+  turn.update(frame(2, 'B'), { ...options, reading: true })
+  turn.update(frame(3, 'C'), { ...options, reading: true })
+  assert.equal(turn.element.textContent, 'saved-A')
+  assert.equal(reads.length, 1)
+  turn.follow()
+  await afterHistory()
+  assert.equal(turn.element.textContent, 'saved-Asaved-Blive-C')
+  turn.update(frame(4, 'C'), options)
+  turn.update(frame(5, 'C'), options)
+  assert.equal(reads.length, 2, 'text revisions within a call do not re-read its saved history')
+  turn.dispose()
+})
+
+test('a newer saved page cannot duplicate the pinned live exchange and repeated cursors stop at one retry', async t => {
+  const doc = withDocument(t), { report } = visibility(t)
+  const { view } = await historyAPI('chat-completions', { choices: [{ message: { content: 'tail'.repeat(6000) } }] })
+  const a = { id: 'e', blocks: [{ type: 'chat.content', id: 'message', text: 'saved-A' }] }
+  const b = { id: 'b', blocks: [{ type: 'chat.content', id: 'message', text: 'saved-B' }] }
+  let calls = 0
+  const turn = getProtocolWebModule(view.protocolId).mount({ ...view, status: 'provisional' }, {
+    presentation: 'compact', history: async () => {
+      calls++
+      return { fields: [], snapshot: { ...view, exchanges: [a, b] }, older: { before: 3 } }
+    },
+  })
+  doc.body.append(turn.element)
+  report(turn.element.querySelector('.native-history-edge'), true)
+  await afterHistory()
+  assert.equal(turn.element.textContent, 'saved-Asaved-B')
+  const older = turn.element.querySelector('.native-history-page')
+  report(older, true)
+  await afterHistory()
+  report(older, true)
+  await afterHistory()
+  assert.equal(calls, 2)
+  assert.match(turn.element.textContent, /读取失败/)
+  assert.equal(turn.element.querySelectorAll('.native-exchange').length, 2)
+  turn.dispose()
+})
+
+test('long saved reasoning loads by visibility, validates surrogate offsets and releases text when folded', async t => {
+  const doc = withDocument(t), { targets, report } = visibility(t)
+  const thought = '开'.repeat(65_535) + '🌐' + '中'.repeat(65_534) + '结尾'
+  const { view, read, calls } = await historyAPI('chat-completions', { choices: [{ message: { reasoning_content: thought } }] })
+  const turn = getProtocolWebModule(view.protocolId).mount(view, { presentation: 'compact', history: read })
+  doc.body.append(turn.element)
+  const page = turn.element.querySelector('.native-history-page')
+  report(page, true)
+  await afterHistory()
+  const toggle = page.querySelector('.native-reasoning-toggle')
+  toggle.click()
+  const first = page.querySelector('.native-history-segment')
+  assert.equal(calls.length, 1)
+  report(first, true)
+  await afterHistory()
+  assert.equal(first.textContent, thought.slice(0, 65_535))
+  const second = first.nextSibling
+  report(first, false, 9000)
+  assert.equal(first.style.height, '9000px')
+  assert.equal(first.textContent, '')
+  report(second, true)
+  await afterHistory()
+  assert.match(calls.at(-1), /offset=65535$/)
+  assert.ok(second.textContent.startsWith('🌐'))
+  assert.equal(calls.length, 3, 'only the requested segments are read')
+  report(first, true)
+  await afterHistory()
+  assert.equal(first.textContent + second.textContent, thought.slice(0, -2))
+  assert.equal(page.querySelectorAll('.native-history-segment').length, 3)
+  toggle.click()
+  assert.equal(targets.size, 1)
+  assert.equal(page.querySelector('.native-reasoning-body').textContent, '')
+  turn.dispose()
+  assert.equal(targets.size, 0)
+})
+
+test('a complete leading preview skips a redundant read, and re-opening an unloaded tool group only opens the group', async t => {
+  const doc = withDocument(t), { report } = visibility(t)
+  const args = JSON.stringify({ text: 'x'.repeat(7000) })
+  const { view, read, calls } = await historyAPI('chat-completions', { choices: [{ message: {
+    content: 'FIRST' + 'a'.repeat(69_999), tool_calls: ['one', 'two'].map(id => ({ id, function: { name: 'read', arguments: args } })),
+  } }] })
+  const turn = getProtocolWebModule(view.protocolId).mount(view, { presentation: 'compact', history: read })
+  doc.body.append(turn.element)
+  const page = turn.element.querySelector('.native-history-page')
+  report(page, true)
+  await afterHistory()
+  const group = page.querySelector('.native-tool-group-toggle')
+  group.click()
+  const first = page.querySelector('.native-history-segment')
+  report(first, true)
+  await afterHistory()
+  assert.ok(first.textContent.startsWith('FIRST'))
+  assert.equal(calls.length, 1)
+  group.focus()
+  report(page, false, 710)
+  assert.equal(page.querySelector('.native-tool-group-toggle'), group)
+  doc.activeElement = doc.body
+  turn.element.dispatchEvent({ type: 'focusout' })
+  await afterHistory()
+  assert.equal(page.childNodes.length, 0)
+  report(page, true)
+  await afterHistory()
+  assert.equal(page.querySelector('.native-tool-group-toggle').getAttribute('aria-expanded'), 'true')
+  assert.equal(page.querySelector('.native-function-request').querySelector('.native-tool-summary').getAttribute('aria-expanded'), 'false')
+  turn.dispose()
 })

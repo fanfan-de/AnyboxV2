@@ -108,7 +108,7 @@ test('incompatible stream views keep session and Run identities scoped to the no
     start(controller) { streams.set(url.includes('/a/') ? 'a' : 'b', controller) },
   }), { headers: { 'Content-Type': 'text/event-stream' } }))
   const api = createHarnessClient(connections), changes = api.changes({
-    refresh: id => refreshed.push(id), view: snapshot => views.push(snapshot), connected() {},
+    refresh: (...args) => refreshed.push(args), view: snapshot => views.push(snapshot), connected() {},
     incompatibleView: (...ids) => incompatible.push(ids),
   })
   t.after(async () => { for (const controller of streams.values()) controller.close(); changes.dispose(); await api.dispose() })
@@ -120,6 +120,10 @@ test('incompatible stream views keep session and Run identities scoped to the no
   await new Promise(resolve => setImmediate(resolve))
   assert.deepEqual(incompatible, [[scopedId(a, 'same'), scopedId(a, 'run')], [scopedId(b, 'same'), scopedId(b, 'run')]])
   assert.deepEqual(refreshed, []); assert.deepEqual(views, [])
+  for (const stream of streams.values()) stream.enqueue(new TextEncoder().encode(
+    'event: run-changed\ndata: {"sessionId":"same","runId":"run","revision":4}\n\n'))
+  await new Promise(resolve => setImmediate(resolve))
+  assert.deepEqual(refreshed, [a, b].map(instance => [scopedId(instance, 'same'), { runId: scopedId(instance, 'run'), revision: 4 }]))
 })
 
 test('legacy state stays untouched until launcher identity and remote session ownership are confirmed', async () => {

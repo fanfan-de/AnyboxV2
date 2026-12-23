@@ -18,7 +18,7 @@ import { runViewEvent } from './notifications.js'
 import { executeSkillTool, skillTools } from '../skill/runtime.js'
 import { skillsServiceKey, type SkillDocument, type SkillsPort } from '../skill/port.js'
 import { withRunTools } from './builtin-tools.js'
-import { askUserTool, questionError, questionTools, validateQuestionAnswer, type QuestionAnswer } from './questions.js'
+import { askUserTool, questionError, questionTools, validateQuestionAnswer, validateQuestionText, type QuestionAnswer, type QuestionTarget } from './questions.js'
 import { runScripts, scriptCallOperationId, scriptCallRequestId, scriptTool, scriptTools } from './scripts.js'
 import { scriptsServiceKey, type ScriptsPort } from '../script/port.js'
 import { ScriptCallRejection, emptyScriptLogs, sameScriptEngine, scriptFailure } from '../script/domain.js'
@@ -44,7 +44,7 @@ export interface RunRuntimePort {
   recoverStoppedScopes(excludeRunIds: readonly string[], signal?: AbortSignal): Promise<{ readonly runIds: readonly string[]; readonly done: Promise<void> }>
   cancel(runId: string, reason: RunCancelReason): Promise<void>
   /** Resolves after the answer is the durable observation of the waiting ask_user call. */
-  answer(runId: string, requestId: string, answer: string): Promise<QuestionAnswer>
+  answer(runId: string, target: QuestionTarget, answer: string): Promise<QuestionAnswer>
   wait(runId: string, signal?: AbortSignal): Promise<Run | undefined>
   getView(runId: string): JsonValue | undefined
 }
@@ -53,11 +53,11 @@ interface ActiveRun {
   readonly started: Promise<Run>
   readonly finished: Promise<Run>
   cancel(reason: RunCancelReason): Promise<void>
-  answer(requestId: string, answer: string): Promise<QuestionAnswer>
+  answer(target: QuestionTarget, answer: string): Promise<QuestionAnswer>
 }
 /** One ask_user call of an owned Run. Only this process's owner can accept its answer. */
 interface PendingQuestion {
-  readonly operationId: string
+  readonly requestId: string
   answered?: string
   accept(answer: string): void
   readonly saved: Promise<void>
@@ -225,7 +225,7 @@ export function createRunRuntimeComponent(inputs: RuntimeInputs, binding?: ToolE
           let resolveStarted!: (run: Run) => void, rejectStarted!: (error: unknown) => void
           const started = new Promise<Run>((resolve, reject) => { resolveStarted = resolve; rejectStarted = reject })
           let reason: RunCancelReason | undefined
-          let cancellation: Promise<unknown> = Promise.resolve()
+          let cancellation: Promise<void> | undefined
           let cleanupCategory: RunFailureCategory | undefined
           let stateFailed = false
           const ownerEpoch = resume?.state.runOwnerEpoch ?? 1
@@ -234,7 +234,6 @@ export function createRunRuntimeComponent(inputs: RuntimeInputs, binding?: ToolE
           let closing: Promise<ProgramExitReport> | undefined
           let environmentRun: ToolEnvironmentRun | undefined
           let environmentCancellation: Promise<void> | undefined
-          let environmentClosing: Promise<void> | undefined
           let scopeExitProven = false
           let originalAccess: RunEnvironmentAccess | undefined
           let authority: ReturnType<typeof createRunTargetScopeAuthority> | undefined
@@ -279,12 +278,11 @@ export function createRunRuntimeComponent(inputs: RuntimeInputs, binding?: ToolE
             assertRunGrants(await manager.get(originalAccess.agentId), originalAccess)
           }
           const questions = new Map<string, PendingQuestion>()
-          const settleQuestion = (operationId: string, error?: unknown) => {
-            for (const pending of questions.values()) if (pending.operationId === operationId) pending.settle(error)
-          }
           // Waiting has no side effect, so after a restart the same unobserved question simply waits again.
           const askUser = (request: ValidatedToolRequest, operationId: string): OwnedCall<ToolObservation> => {
             if (controller.signal.aborted) return { result: Promise.reject(new RunFailure('tool-cancelled')), done: Promise.resolve(), cancel() {} }
+            // A batch admitted before blank questions were rejected may already have a durable intent.
+            validateQuestionText(request.arguments.question)
             let resolve!: (value: ToolObservation) => void, reject!: (error: unknown) => void
             const result = new Promise<ToolObservation>((yes, no) => { resolve = yes; reject = no })
             let settled = false, settleSaved!: (error?: unknown) => void
@@ -292,7 +290,7 @@ export function createRunRuntimeComponent(inputs: RuntimeInputs, binding?: ToolE
               settleSaved = error => { if (settled) return; settled = true; if (error === undefined) yes(); else no(error) }
             })
             void saved.catch(() => {})
-            const pending: PendingQuestion = { operationId, saved, settle: error => settleSaved(error),
+            const pending: PendingQuestion = { requestId: request.id, saved, settle: settleSaved,
               accept(answer) { pending.answered = answer; resolve({ name: request.name, result: { answer } }) } }
             const stop = () => {
               if (pending.answered !== undefined) return
@@ -300,7 +298,7 @@ export function createRunRuntimeComponent(inputs: RuntimeInputs, binding?: ToolE
             }
             controller.signal.addEventListener('abort', stop, { once: true })
             void result.finally(() => controller.signal.removeEventListener('abort', stop)).catch(() => {})
-            questions.set(request.id, pending)
+            questions.set(operationId, pending)
             return { result, done: result.then(() => {}, () => {}), cancel: stop }
           }
           // A program reaches the Run's environment tools only. Each of its calls is an operation of its own,
@@ -363,9 +361,19 @@ export function createRunRuntimeComponent(inputs: RuntimeInputs, binding?: ToolE
           const markCleanup = (category: RunFailureCategory) => {
             if (!cleanupCategory) { cleanupCategory = category; failures.push(modelFailure('cleanup-failure')) }
           }
+          const cancelCall = (call: OwnedCall<unknown>, kind: RunOperationStart['kind']) => {
+            try { call.cancel(reason ?? 'dependency-unavailable') }
+            catch { markCleanup(kind === 'tool' ? 'tool-cleanup-failure' : 'cleanup-failure') }
+          }
+          const stopOperations = () => {
+            if (controller.signal.aborted) return
+            controller.abort()
+            for (const { call, kind } of operations.values()) cancelCall(call, kind)
+          }
           const cancelEnvironments = () => {
-            if (!environmentRun) return Promise.resolve()
-            return environmentCancellation ??= Promise.resolve().then(() => environmentRun!.cancel())
+            const environment = environmentRun
+            if (!environment) return Promise.resolve()
+            return environmentCancellation ??= Promise.resolve().then(() => environment.cancel())
               .catch(() => { markCleanup('tool-cleanup-failure') })
           }
           const closeProgram = () => {
@@ -382,7 +390,7 @@ export function createRunRuntimeComponent(inputs: RuntimeInputs, binding?: ToolE
             if (!accepting || controller.signal.aborted || program.signal.aborted || stateFailed) throw modelFailure('dependency-unavailable')
           }
           const persist = async <T>(work: () => Promise<T>): Promise<T> => {
-            try { return await work() } catch (error) { stateFailed = true; controller.abort(); throw error }
+            try { return await work() } catch (error) { stateFailed = true; stopOperations(); throw error }
           }
           const perform = async <T>(operation: RunOperationStart, start: (resuming: boolean) => OwnedCall<T>, observeValue: (value: T) => RunOperationObservation,
             onObserved?: (observation: RunOperationObservation) => void): Promise<T> => {
@@ -417,8 +425,8 @@ export function createRunRuntimeComponent(inputs: RuntimeInputs, binding?: ToolE
             let accepted: boolean
             try { accepted = await records.startOperation(runId, operation, inputs.now(), ownerEpoch) }
             catch (error) {
-              const committed = await records.getRunOperation(runId, operation.id)
-              if (!committed || JSON.stringify(committed.start.intent) !== JSON.stringify(operation.intent)) { stateFailed = true; controller.abort(); throw error }
+              const committed = await persist(() => records.getRunOperation(runId, operation.id))
+              if (!committed || JSON.stringify(committed.start.intent) !== JSON.stringify(operation.intent)) { stateFailed = true; stopOperations(); throw error }
               accepted = true
             }
             if (!accepted) throw modelFailure('dependency-unavailable')
@@ -428,6 +436,8 @@ export function createRunRuntimeComponent(inputs: RuntimeInputs, binding?: ToolE
               // No await between this cancellation check and synchronous handle ownership.
               call = start(prior !== undefined)
               operations.set(operation.id, { call, kind: operation.kind })
+              // A synchronous provider can revoke its binding while returning the handle.
+              if (controller.signal.aborted) cancelCall(call, operation.kind)
             } catch (error) {
               const failure = operation.kind === 'tool' ? toolFailure(error) : normalizeModelFailure(error)
               await persist(() => records.observeOperation(runId, operation.id, { kind: 'error', errorCategory: failure.category }, inputs.now(), ownerEpoch))
@@ -448,8 +458,8 @@ export function createRunRuntimeComponent(inputs: RuntimeInputs, binding?: ToolE
             // Actual observations survive cancellation; only new operation admission is closed.
             try { await records.observeOperation(runId, operation.id, observation, inputs.now(), ownerEpoch) }
             catch (error) {
-              const committed = await records.getRunOperation(runId, operation.id)
-              if (JSON.stringify(committed?.observation) !== JSON.stringify(observation)) { stateFailed = true; controller.abort(); throw error }
+              const committed = await persist(() => records.getRunOperation(runId, operation.id))
+              if (JSON.stringify(committed?.observation) !== JSON.stringify(observation)) { stateFailed = true; stopOperations(); throw error }
             }
             onObserved?.(observation)
             if (observed.kind === 'cleanup-failed') throw modelFailure('cleanup-failure')
@@ -477,8 +487,8 @@ export function createRunRuntimeComponent(inputs: RuntimeInputs, binding?: ToolE
                 try {
                   value = await track(perform<ToolObservation>(operation, resuming => executeTool(request, operation.id, resuming),
                     value => ({ kind: 'value', tool: value }),
-                    observation => settleQuestion(operation.id, observation.kind === 'value' ? undefined : questionError('question-unavailable'))))
-                } catch (error) { settleQuestion(operation.id, questionError('question-unavailable')); throw error }
+                    observation => questions.get(operation.id)?.settle(observation.kind === 'value' ? undefined : questionError('question-unavailable'))))
+                } catch (error) { questions.get(operation.id)?.settle(questionError('question-unavailable')); throw error }
                 const observation = toolObservation(request, value)
                 output.push(observation)
               }
@@ -496,12 +506,12 @@ export function createRunRuntimeComponent(inputs: RuntimeInputs, binding?: ToolE
               } catch { /* Display observers cannot fail execution. */ }
             },
           }
-          const finished = Promise.resolve().then(async (): Promise<Run> => {
+          const stateFailure = { kind: 'failed', category: 'state-write-failure', error: 'run state could not be persisted' } as const
+          const execute = async (): Promise<RunOutcome> => {
             run = await persist(() => records.getRun(runId))
             if (!run) throw new Error('missing accepted Run')
             const context = await persist(() => records.loadRunContext(runId))
             if (!context) throw new Error('missing accepted Run context')
-            let outcome: RunOutcome
             try {
               let restoredTargets: readonly ToolScopeTarget[] = []
               if (manager) {
@@ -527,11 +537,11 @@ export function createRunRuntimeComponent(inputs: RuntimeInputs, binding?: ToolE
                   if (cleanupCategory) throw new RunFailure('tool-cleanup-failure')
                 } catch (error) { markCleanup('tool-cleanup-failure'); throw error }
               }
-              if (run.status === 'cancelling') { reason ??= 'user-requested'; controller.abort() }
+              if (run.status === 'cancelling') { reason ??= 'user-requested'; stopOperations() }
               ensureRunning()
               if (run.contextVersion !== 'native-local-v1' || (!resume && run.protocolBinding?.generationId !== program.binding.generationId) || run.protocolBinding?.protocolId !== program.binding.protocolId ||
                 run.modelSnapshot?.schemaVersion !== 3 || JSON.stringify(run.modelSnapshot) !== JSON.stringify(program.modelSnapshot)) throw modelFailure('model-unavailable')
-              if (resume?.state.settlement && resume.state.stage === 'settling') return finish(resume.state.settlement)
+              if (resume?.state.settlement && resume.state.stage === 'settling') return resume.state.settlement
               if (!resume?.state.conclusion) {
                 if (manager && !originalAccess) throw modelFailure('dependency-unavailable')
                 checkTargets()
@@ -542,35 +552,79 @@ export function createRunRuntimeComponent(inputs: RuntimeInputs, binding?: ToolE
               const conclusion = resume?.state.conclusion && ['cleanup','settling'].includes(resume.state.stage) ? resume.state.conclusion : await program.execute(host)
               await persist(() => records.saveRunResume(runId, ownerEpoch, {stage: 'cleanup', conclusion}, inputs.now()))
               if (conclusion.kind === 'completed' && (typeof conclusion.output !== 'string' || Buffer.byteLength(conclusion.output, 'utf8') > runLimits.finalBytes)) throw new RunFailure('limit-exceeded')
-              outcome = conclusion.kind === 'completed'
+              return conclusion.kind === 'completed'
                 ? { kind: 'completed', output: conclusion.output, resultRecordIds: conclusion.resultRecordIds }
                 : { kind: 'failed', error: conclusion.error, category: conclusion.category }
             } catch (error) {
               const failure = error instanceof RunFailure || isModelFailure(error) ? error : normalizeModelFailure(error)
-              outcome = { kind: 'failed', category: stateFailed ? 'state-write-failure' : failure.category,
-                error: stateFailed ? 'run state could not be persisted' : failure.message }
+              return stateFailed ? stateFailure : { kind: 'failed', category: failure.category, error: failure.message }
             }
-            return finish(outcome)
-          }).catch(async () => {
-            stateFailed = true
-            return finish({ kind: 'failed', category: 'state-write-failure', error: 'run state could not be persisted' })
-          })
-            .finally(async () => {
-              await closeProgram()
-              await legacyAuthority?.closed(!cleanupCategory && scopeExitProven)
-              program.signal.removeEventListener('abort', revoked)
-              program.release()
-              views.delete(runId)
-            })
+          }
+          // Only reconcile previously admitted identities. Losing access to the ledger
+          // stops reconciliation, but must never prevent this owner's scopes from exiting.
+          const reconcileTools = async (environment: ToolEnvironmentRun) => {
+            const savedResume = await records.loadRunResumeState(runId)
+            const pending = new Set([...acceptedTools, ...(savedResume?.batch?.operationIds ?? [])])
+            // An earlier owner's script may have registered calls outside the top-level batch.
+            if (scripted) for (const id of [...pending]) {
+              if ((await records.getRunOperation(runId, id))?.start.tool?.name !== scriptTool.name) continue
+              for (let index = 0; await records.getRunOperation(runId, scriptCallOperationId(id, index)); index++) pending.add(scriptCallOperationId(id, index))
+            }
+            for (const id of pending) {
+              const prior = await records.getRunOperation(runId, id)
+              if (stateFailed) return
+              if (!prior?.start.tool || prior.observation) continue
+              const tool = prior.start.tool
+              let observed: Observed<ToolObservation>
+              try { observed = await observe(manager || builtin(tool.name) ? executeTool(tool, id, true) : environment.execute(tool, id, true)) }
+              catch (error) { observed = { kind: 'error', error } }
+              if (observed.kind === 'cleanup-failed') markCleanup('tool-cleanup-failure')
+              const fact: RunOperationObservation = observed.kind === 'value' ? { kind: 'value', tool: observed.value }
+                : observed.kind === 'cleanup-failed' ? { kind: 'cleanup-failed', errorCategory: 'tool-cleanup-failure', ...(observed.value ? { tool: observed.value } : {}) }
+                : { kind: 'error', errorCategory: toolFailure(observed.error).category }
+              try { await records.observeOperation(runId, id, fact, inputs.now(), ownerEpoch) }
+              catch (error) {
+                const saved = await records.getRunOperation(runId, id)
+                if (JSON.stringify(saved?.observation) !== JSON.stringify(fact)) throw error
+              }
+            }
+          }
+          const closeEnvironment = async (environment: ToolEnvironmentRun) => {
+            let cleanup = newEnvironmentCleanup(runId)
+            let recorded = false
+            try {
+              if (!stateFailed) await persist(() => reconcileTools(environment))
+              if (!stateFailed) {
+                cleanup = await persist(() => resolveEnvironmentCleanup(records, runId, resume !== undefined))
+                recorded = await persist(() => records.startOperation(runId, cleanup.start, inputs.now(), ownerEpoch))
+              }
+            } catch { await cancelEnvironments() }
+            const proofs: { readonly target: ToolScopeTarget; readonly proven: boolean }[] = []
+            const call = environment.close(authority && !legacyAuthority ? (target, proven) => { proofs.push({ target, proven }) } : undefined)
+            const closed = await observe(call)
+            if (closed.kind !== 'value') markCleanup('tool-cleanup-failure')
+            if (resume && closed.kind === 'value' && !cleanupCategory) await legacyAuthority?.reconcileClose()
+            // An acknowledged observation is immutable. A fresh exit failure still
+            // fails this settlement even when an old successful receipt is retained.
+            if (cleanup.prior?.observation && cleanup.prior.observation.kind !== 'value') markCleanup('tool-cleanup-failure')
+            if (recorded && !stateFailed && !cleanup.prior?.observation) {
+              try { await persist(() => records.observeOperation(runId, cleanup.start.id, closed.kind === 'value'
+                ? { kind: 'value', result: environmentCleanupObservationResult(closed.value, cleanup) }
+                : { kind: 'cleanup-failed', errorCategory: 'tool-cleanup-failure', ...(closed.kind === 'cleanup-failed' && closed.value !== undefined ? { result: environmentCleanupObservationResult(closed.value, cleanup) } : {}) }, inputs.now(), ownerEpoch)) }
+              catch { /* The final settlement reports a state-write failure. */ }
+            }
+            // Record partial provider results before retiring the durable target scopes.
+            // Each proof stands on its own even when another scope failed to exit.
+            if (authority) {
+              const releases = await Promise.allSettled(proofs.map(({ target, proven }) => authority!.closed(target, proven)))
+              if (releases.some(release => release.status === 'rejected')) markCleanup('tool-cleanup-failure')
+            }
+          }
           const finish = async (proposed: RunOutcome): Promise<Run> => {
-            controller.abort()
+            stopOperations()
             // Some providers need scope-level cancellation to release their calls.
             // Start it before waiting on any individual call's actual-exit barrier.
             const cancellingEnvironments = proposed.kind !== 'completed' || reason ? cancelEnvironments() : Promise.resolve()
-            for (const operation of operations.values()) {
-              try { operation.call.cancel(reason ?? 'dependency-unavailable') }
-              catch { markCleanup(operation.kind === 'tool' ? 'tool-cleanup-failure' : 'cleanup-failure') }
-            }
             const outstanding = [...operations.values()]
             await Promise.all([cancellingEnvironments, ...outstanding.map(async operation => {
               void operation.call.result.catch(() => {})
@@ -578,106 +632,84 @@ export function createRunRuntimeComponent(inputs: RuntimeInputs, binding?: ToolE
             })])
             await Promise.allSettled([...managed])
             if (environmentRun) {
-              // A cancelling or unresumable program still owns the already-accepted tool facts.
-              const savedResume = await records.loadRunResumeState(runId)
-              const pending = new Set([...acceptedTools,...(savedResume?.batch?.operationIds ?? [])])
-              // The calls a program of an earlier owner registered are known only from the record.
-              if (scripted && !stateFailed) for (const id of [...pending]) {
-                if ((await records.getRunOperation(runId, id))?.start.tool?.name !== scriptTool.name) continue
-                for (let index = 0; await records.getRunOperation(runId, scriptCallOperationId(id, index)); index++) pending.add(scriptCallOperationId(id, index))
-              }
-              for (const id of pending) {
-                const prior = await records.getRunOperation(runId,id)
-                if (!prior?.start.tool || prior.observation || stateFailed) continue
-                let observed: Observed<ToolObservation>
-                try { observed = await observe(manager || builtin(prior.start.tool.name) ? executeTool(prior.start.tool, id, true) : environmentRun.execute(prior.start.tool, id, true)) }
-                catch (error) { observed = { kind: 'error', error } }
-                if (observed.kind === 'cleanup-failed') markCleanup('tool-cleanup-failure')
-                const fact: RunOperationObservation = observed.kind === 'value' ? {kind:'value',tool:observed.value}
-                  : observed.kind === 'cleanup-failed' ? {kind:'cleanup-failed',errorCategory:'tool-cleanup-failure',...(observed.value ? {tool:observed.value} : {})}
-                  : {kind:'error',errorCategory:toolFailure(observed.error).category}
-                try { await records.observeOperation(runId,id,fact,inputs.now(),ownerEpoch) }
-                catch (error) {
-                  const saved = await records.getRunOperation(runId,id)
-                  if (JSON.stringify(saved?.observation) !== JSON.stringify(fact)) { stateFailed=true; controller.abort() }
-                }
-              }
-              environmentClosing ??= (async () => {
-                let cleanup = newEnvironmentCleanup(runId)
-                let recorded = false
-                if (!stateFailed) {
-                  try {
-                    cleanup = await persist(() => resolveEnvironmentCleanup(records, runId, resume !== undefined))
-                    recorded = await persist(() => records.startOperation(runId, cleanup.start, inputs.now(), ownerEpoch))
-                  }
-                  catch { /* Cleanup must still run after storage failure. */ }
-                }
-                const proofs: { readonly target: ToolScopeTarget; readonly proven: boolean }[] = []
-                const call = environmentRun!.close(authority && !legacyAuthority ? (target, proven) => { proofs.push({ target, proven }) } : undefined)
-                const closed = await observe(call)
-                if (closed.kind !== 'value') markCleanup('tool-cleanup-failure')
-                if (resume && closed.kind === 'value' && !cleanupCategory) await legacyAuthority?.reconcileClose()
-                // An acknowledged observation is immutable. A fresh exit failure still
-                // fails this settlement even when an old successful receipt is retained.
-                if (cleanup.prior?.observation && cleanup.prior.observation.kind !== 'value') markCleanup('tool-cleanup-failure')
-                if (recorded && !stateFailed && !cleanup.prior?.observation) {
-                  try { await persist(() => records.observeOperation(runId, cleanup.start.id, closed.kind === 'value'
-                    ? { kind: 'value', result: environmentCleanupObservationResult(closed.value, cleanup) }
-                    : { kind: 'cleanup-failed', errorCategory: 'tool-cleanup-failure', ...(closed.kind === 'cleanup-failed' && closed.value !== undefined ? { result: environmentCleanupObservationResult(closed.value, cleanup) } : {}) }, inputs.now(), ownerEpoch)) }
-                  catch { /* The final settlement reports a state-write failure. */ }
-                }
-                // Record partial provider results before retiring the durable target scopes.
-                // Each proof stands on its own even when another scope failed to exit.
-                if (authority) {
-                  const releases = await Promise.allSettled(proofs.map(({ target, proven }) => authority!.closed(target, proven)))
-                  if (releases.some(release => release.status === 'rejected')) markCleanup('tool-cleanup-failure')
-                }
-              })().catch(() => { markCleanup('tool-cleanup-failure') })
-              await environmentClosing
+              await closeEnvironment(environmentRun).catch(() => { markCleanup('tool-cleanup-failure') })
+              environmentRun = undefined
+              await environmentCancellation
             }
             await authority?.finishPending().catch(() => { markCleanup('tool-cleanup-failure') })
             const report = await closeProgram()
             scopeExitProven = !cleanupCategory
-            await cancellation.catch(() => { stateFailed = true })
-            let outcome: RunOutcome = proposed
-            if (cleanupCategory) outcome = { kind: 'cleanup-failed', category: cleanupCategory, error: 'Run resources could not be released' }
-            else if (stateFailed) outcome = { kind: 'failed', category: 'state-write-failure', error: 'run state could not be persisted' }
-            else if (reason) outcome = reason === 'dependency-unavailable'
-              ? { kind: 'failed', category: 'dependency-unavailable', error: 'model dependency is unavailable' } : { kind: 'cancelled' }
-            const settlement = !cleanupCategory && !stateFailed && !reason && resume?.state.settlement
-              ? resume.state.settlement : { ...outcome, records: report.records, checkpoint: report.checkpoint }
-            // A recovered proposal is immutable. Newly observed cleanup failures may
-            // still settle the Run as failed; never rewrite or reuse its old success.
-            if (!stateFailed && !resume?.state.settlement) await records.saveRunResume(runId, ownerEpoch, {stage: 'settling',settlement}, inputs.now())
-            const settled = await records.settleRun(runId, settlement, inputs.now(), ownerEpoch)
+            const settlement = (): RunOutcome => {
+              let outcome: RunOutcome = proposed
+              if (cleanupCategory) outcome = { kind: 'cleanup-failed', category: cleanupCategory, error: 'Run resources could not be released' }
+              else if (stateFailed) outcome = stateFailure
+              else if (reason) outcome = reason === 'dependency-unavailable'
+                ? { kind: 'failed', category: 'dependency-unavailable', error: 'model dependency is unavailable' } : { kind: 'cancelled' }
+              return !cleanupCategory && !stateFailed && !reason && resume?.state.settlement
+                ? resume.state.settlement : { ...outcome, records: report.records, checkpoint: report.checkpoint }
+            }
+            const settle = async () => {
+              // A recovered proposal is immutable. Newly observed cleanup failures may
+              // still settle the Run as failed; never rewrite or reuse its old success.
+              if (!stateFailed && !resume?.state.settlement) {
+                await records.saveRunResume(runId, ownerEpoch, { stage: 'settling', settlement: settlement() }, inputs.now())
+              }
+              // Cancellation can start while the proposal is being saved. Check it
+              // at the last synchronous boundary before admitting the terminal write.
+              if (cancellation) await cancellation.catch(() => { stateFailed = true })
+              return records.settleRun(runId, settlement(), inputs.now(), ownerEpoch)
+            }
+            // A lost commit acknowledgement can only retry the idempotent settlement.
+            // Never enter resource teardown a second time.
+            const settled = await settle().catch(() => { stateFailed = true; return settle() })
             if (settled.status === 'completed' && onCompleted) {
               try { await onCompleted(settled, report) }
               catch { /* Durable history remains available for a cache miss. */ }
             }
             return settled
           }
+          const finished = Promise.resolve().then(execute)
+            .catch(() => { stateFailed = true; return stateFailure })
+            .then(finish)
+            .finally(async () => {
+              try {
+                await closeProgram()
+                await legacyAuthority?.closed(!cleanupCategory && scopeExitProven)
+              } finally {
+                program.signal.removeEventListener('abort', revoked)
+                views.delete(runId)
+                program.release()
+              }
+            })
           const entry: ActiveRun = {
             program, started, finished,
             cancel(nextReason) {
               if (!reason || reason === 'dependency-unavailable') reason = nextReason
-              controller.abort()
+              stopOperations()
               void cancelEnvironments()
-              for (const operation of operations.values()) {
-                try { operation.call.cancel(reason) } catch { markCleanup(operation.kind === 'tool' ? 'tool-cleanup-failure' : 'cleanup-failure') }
-              }
               void closeProgram()
-              const write = nextReason === 'dependency-unavailable' ? Promise.resolve() : records.requestCancellation(runId, inputs.now())
-              cancellation = write
-              void write.catch(() => { stateFailed = true })
-              return write.then(() => {})
+              // Owner shutdown and revocation can arrive together. A later signal
+              // must never replace the pending durable cancellation with a no-op.
+              if (nextReason !== 'dependency-unavailable' && !cancellation) {
+                cancellation = records.requestCancellation(runId, inputs.now()).then(() => {})
+                void cancellation.catch(() => { stateFailed = true })
+              }
+              return cancellation ?? Promise.resolve()
             },
-            answer(requestId, answer) {
-              const pending = questions.get(requestId)
-              if (!pending || pending.answered === undefined && controller.signal.aborted) return Promise.reject(questionError('question-not-pending'))
+            async answer(target, answer) {
+              // Only legacy clients need a lookup. Pin the exact operation across the await, including after recovery.
+              const legacy = typeof target === 'string'
+              const resolved = legacy ? await records.resolvePendingTool(runId, target) : target
+              if (resolved === 'ambiguous') throw questionError('question-ambiguous')
+              if (!resolved) throw questionError('question-not-pending')
+              const { operationId } = resolved
+              const pending = questions.get(operationId)
+              if (!pending || controller.signal.aborted || legacy && pending.requestId !== target) throw questionError('question-not-pending')
               // A retry with the same text joins the first answer; another client's different answer loses.
               if (pending.answered === undefined) pending.accept(answer)
-              else if (pending.answered !== answer) return Promise.reject(questionError('question-answered'))
-              return pending.saved.then(() => Object.freeze({ requestId, answer }))
+              else if (pending.answered !== answer) throw questionError('question-answered')
+              await pending.saved
+              return Object.freeze({ requestId: pending.requestId, answer, ...(legacy ? {} : { operationId }) })
             },
           }
           const revoked = () => { void entry.cancel('dependency-unavailable').catch(() => {}) }
@@ -698,10 +730,10 @@ export function createRunRuntimeComponent(inputs: RuntimeInputs, binding?: ToolE
           // Untransferred accepted Runs belong to Run admission; it must close the program first.
           if (run?.status === 'running' || run?.status === 'cancelling') return
         },
-        async answer(runId, requestId, value) {
+        async answer(runId, target, value) {
           const answer = validateQuestionAnswer(value)
           const entry = active.get(runId)
-          if (entry) return entry.answer(requestId, answer)
+          if (entry) return entry.answer(target, answer)
           if (!await records.getRun(runId)) throw questionError('run-not-found')
           throw questionError('question-not-pending')
         },

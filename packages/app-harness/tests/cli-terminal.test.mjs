@@ -57,6 +57,17 @@ test('terminal input survives preview, a withdrawn prompt and a split UTF-8 char
   assert.doesNotMatch(writes.join(''), /\x1b|stream/)
 })
 
+test('queued and partially edited lines retain the prompt where typing began', async t => {
+  const { input, terminal } = fixture(t)
+  const first = terminal.beginInput()
+  input.write('SQLite\rPostgre')
+  const second = terminal.beginInput()
+  input.write('SQL\r东京\r')
+  assert.deepEqual(await terminal.readLine(), { text: 'SQLite', version: first })
+  assert.deepEqual(await terminal.readLine(), { text: 'PostgreSQL', version: first })
+  assert.deepEqual(await terminal.readLine(), { text: '东京', version: second })
+})
+
 test('bracketed paste is a single draft, including lines that look like commands', async t => {
   const { input, terminal } = fixture(t)
   const pending = terminal.read()

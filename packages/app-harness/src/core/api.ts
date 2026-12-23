@@ -9,6 +9,7 @@ import type { ToolSelectionSnapshot } from './tool/catalog.js'
 import type { ToolEnvironmentSnapshot } from './tool-environments/domain.js'
 import type { UnitAttachment } from './unit/domain.js'
 export type { ImageRef } from './image/port.js'
+export type { RunSummary, RunSummaryPage } from './run/domain.js'
 /** Attachment facts carry no code or credential material, so the ledger record is its own public view. */
 export type UnitAttachmentView = UnitAttachment
 
@@ -109,17 +110,17 @@ export type RunEventView = { readonly seq: number; readonly at: string } & (
   | { readonly kind: 'model-started' | 'terminal' | 'interrupted' }
   | { readonly kind: 'model-tool-calls'; readonly calls: readonly ToolCallView[] }
   /** `parentRequestId` names the run_tool_script call whose program made this call. */
-  | ({ readonly kind: 'tool-started'; readonly requestId: string; readonly parentRequestId?: string } & ToolCallView)
-  | { readonly kind: 'tool-observed'; readonly name: 'bash'; readonly requestId: string;
+  | ({ readonly kind: 'tool-started'; readonly operationId?: string; readonly requestId: string; readonly parentRequestId?: string } & ToolCallView)
+  | { readonly kind: 'tool-observed'; readonly operationId?: string; readonly name: 'bash'; readonly requestId: string;
       readonly exitCode: number | null; readonly signal: string | null; readonly stdout: string;
       readonly stderr: string; readonly truncated: boolean }
-  | { readonly kind: 'tool-observed'; readonly name: 'apply_patch'; readonly requestId: string;
+  | { readonly kind: 'tool-observed'; readonly operationId?: string; readonly name: 'apply_patch'; readonly requestId: string;
       readonly result: ApplyPatchResult }
-  | { readonly kind: 'tool-observed'; readonly name: string; readonly requestId: string;
+  | { readonly kind: 'tool-observed'; readonly operationId?: string; readonly name: string; readonly requestId: string;
       readonly result: import('@anybox/models').JsonValue; readonly images?: readonly ImageRef[] }
-  | { readonly kind: 'tool-failed'; readonly name: 'bash' | 'apply_patch'; readonly requestId: string;
+  | { readonly kind: 'tool-failed'; readonly operationId?: string; readonly name: 'bash' | 'apply_patch'; readonly requestId: string;
       readonly category: string; readonly result?: ApplyPatchResult }
-  | { readonly kind: 'tool-failed'; readonly name: string; readonly requestId: string;
+  | { readonly kind: 'tool-failed'; readonly operationId?: string; readonly name: string; readonly requestId: string;
       readonly category: string; readonly result?: import('@anybox/models').JsonValue; readonly images?: readonly ImageRef[] }
 )
 /** Connection recipes are resolved by the trusted host against installed protocols. */

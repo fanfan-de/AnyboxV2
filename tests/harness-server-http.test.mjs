@@ -24,6 +24,7 @@ import { parseHarnessServerConfig } from '../packages/app-harness/dist/server-co
 import { seedHarnessModel, seedTestModel } from './helpers/configured-models.mjs'
 import { runChangedEvent } from '../packages/app-harness/dist/core/run/notifications.js'
 import { decodeProtocolView } from '../packages/app-harness/dist/core/view/decode.js'
+import { createSessionController } from '../packages/app-harness/dist/web/session-client.js'
 import sharp from 'sharp'
 
 async function fixture(directory, pickerOptions = {}, startupModel) {
@@ -1046,6 +1047,62 @@ test('disconnecting a picker request cancels the host dialog without adding a pr
   } finally { await f.close(); rmSync(directory, { recursive: true, force: true }) }
 })
 
+test('the Web controller loads a real HTTP path by suffix, keeps original messages and skips all sibling bodies', { timeout: 15000 }, async t => {
+  const directory = mkdtempSync(join(tmpdir(), 'anybox-web-paged-'))
+  const f = await fixture(directory)
+  let controller
+  t.after(async () => {
+    controller?.dispose()
+    for (const call of f.llm.calls) { call.result.resolve('cleanup'); call.done.resolve() }
+    await f.close()
+    rmSync(directory, { recursive: true, force: true })
+  })
+  const session = await f.harness.createSession(f.project.id, 'assistant')
+  const base = `/sessions/${session.id}`, urls = []
+  const complete = async (input, parentNodeId, output) => {
+    const run = (await request(f.web, 'POST', base + '/runs', { input, parentNodeId, idempotencyKey: 'key-' + f.llm.calls.length })).data
+    const call = f.llm.calls.at(-1)
+    call.result.resolve(output); call.done.resolve()
+    const done = await f.harness.waitRun(run.id)
+    assert.equal(done.status, 'completed', done.error)
+    return done
+  }
+  const first = await complete('original ' + 'x'.repeat(500), null, 'initial')
+  let leaf = first
+  for (let step = 1; step <= 21; step++) leaf = await complete('message ' + step, leaf.resultNodeId, 'answer ' + step)
+  const sibling = await complete('another branch', null, 'unused sibling '.repeat(3000))
+  const ready = Promise.withResolvers(), earlier = Promise.withResolvers()
+  controller = createSessionController({ sessionId: session.id, projectId: f.project.id }, {
+    position: { viewNodeId: leaf.resultNodeId }, hidden: () => false, pending: { get() {} }, schedule: () => 0, clear() {},
+    messageFor: error => error.message, missing: () => assert.fail('session lost'),
+    async api(url) {
+      urls.push(url)
+      const { data, response } = await request(f.web, 'GET', url)
+      if (!response.ok) throw new Error('unexpected GET ' + url)
+      assert.doesNotMatch(JSON.stringify(data), /unused sibling/)
+      return data
+    },
+  })
+  controller.attach(() => {
+    const state = controller.snapshot()
+    if (state.views.size === 20) ready.resolve()
+    if (state.views.size === 22) earlier.resolve()
+  })
+  await ready.promise
+  assert.equal(controller.snapshot().path.length, 20)
+  assert.equal(controller.snapshot().morePath, true)
+  await controller.morePath()
+  await earlier.promise
+  assert.equal(controller.snapshot().path[0].input, first.input)
+  assert.equal(controller.snapshot().morePath, false)
+  assert.equal(controller.snapshot().runs.find(run => run.id === leaf.id).modelSnapshot.modelId, 'default')
+  assert.ok(!urls.some(url => url.includes('/runs/' + sibling.id) || url.includes('/nodes?')))
+  assert.equal(urls.filter(url => url.includes('/path?')).length, 2)
+  assert.deepEqual(urls.filter(url => /^\/runs\/[^/]+$/.test(url)), ['/runs/' + leaf.id])
+  await controller.refresh()
+  assert.equal(urls.filter(url => url.includes('/path?')).length, 2)
+})
+
 test('tree HTTP contract requires ancestry, supports sibling attempts and restores accepted keys read-only', async () => {
   const directory = mkdtempSync(join(tmpdir(), 'anybox-web-tree-'))
   const f = await fixture(directory)
@@ -1061,6 +1118,15 @@ test('tree HTTP contract requires ancestry, supports sibling attempts and restor
     assert.notEqual(a.data.id, b.data.id)
     assert.equal(f.llm.calls.length, 2)
     assert.equal((await request(f.web, 'GET', `${path}/runs?status=active&parentNodeId=root`)).data.length, 2)
+    const summaries = `${path}/runs?summary=1&status=active&parentNodeId=root&limit=1`
+    const start = (await request(f.web, 'GET', summaries)).data
+    assert.equal(start.runs.length, 1)
+    const end = (await request(f.web, 'GET', `${summaries}&cursor=${encodeURIComponent(start.nextCursor)}`)).data
+    assert.equal(end.nextCursor, undefined)
+    assert.deepEqual([start.runs[0].id, end.runs[0].id].sort(), [a.data.id, b.data.id].sort())
+    assert.equal(start.runs[0].inputPreview, 'Root')
+    assert.deepEqual(Object.keys(start.runs[0].protocolBinding).sort(), ['protocolId', 'viewSchemaVersion'])
+    assert.doesNotMatch(JSON.stringify(start), /Private instructions|modelSnapshot|nativeInput|idempotency|generationId|provider|images|files/)
     const recovered = (await request(f.web, 'GET', `${path}/runs/by-key/root%2Fkey`)).data
     assert.equal(recovered.id, a.data.id)
     assert.deepEqual(recovered.history, { kind: 'tree', parentNodeId: null })
@@ -1093,6 +1159,12 @@ test('tree HTTP contract requires ancestry, supports sibling attempts and restor
     const done = await f.harness.waitRun(continued.data.id)
     assert.deepEqual((await request(f.web, 'GET', `/runs/${done.id}/events?afterSeq=${events[0].seq}`)).data.map(e => e.kind), ['operation-observed', 'terminal'])
     assert.equal((await request(f.web, 'GET', `${path}/nodes/${done.resultNodeId}/path`)).data.length, 2)
+    const suffix = (await request(f.web, 'GET', `${path}/nodes/${done.resultNodeId}/path?limit=1`)).data
+    assert.equal(suffix.length, 1)
+    assert.equal(suffix[0].parentId, node.id)
+    const summary = (await request(f.web, 'GET', `${path}/runs?summary=1&parentNodeId=${node.id}`)).data.runs[0]
+    assert.equal(summary.resultNodeId, done.resultNodeId)
+    assert.equal(summary.output, undefined)
     const publicRun = (await request(f.web, 'GET', `/runs/${done.id}`)).data
     assert.equal(publicRun.resultNodeId, done.resultNodeId)
     assert.equal(publicRun.modelSnapshot.modelId, 'default')
@@ -1100,7 +1172,8 @@ test('tree HTTP contract requires ancestry, supports sibling attempts and restor
     assert.equal(publicRun.promptVersionIds, undefined)
     assert.equal(publicRun.idempotencyKey, undefined)
     assert.doesNotMatch(JSON.stringify(publicRun), /Private instructions/)
-    for (const suffix of ['/nodes', '/nodes?parentNodeId=root&limit=0', '/nodes?parentNodeId=root&limit=101', '/runs?status=bogus']) {
+    for (const suffix of ['/nodes', '/nodes?parentNodeId=root&limit=0', '/nodes?parentNodeId=root&limit=101', '/runs?status=bogus',
+      '/nodes/root/path?limit=101', '/nodes/root/path?limit=0', '/runs?summary=x', '/runs?summary=1&cursor=missing', '/runs?summary=1&limit=0']) {
       assert.equal((await request(f.web, 'GET', `${path}${suffix}`)).response.status, 400)
     }
     assert.equal((await request(f.web, 'GET', `${path}/nodes/missing/path`)).response.status, 404)
@@ -1621,6 +1694,61 @@ test('HTTP offers ask_user only on request and delivers one answer to the waitin
     assert.equal((await f.harness.waitRun(plain.data.id)).status, 'completed')
   } finally {
     for (const call of f.llm.calls) call.done.resolve()
+    await f.close()
+    rmSync(directory, { recursive: true, force: true })
+  }
+})
+
+for (const secondId of ['reused', '../地区/%2F']) test(`HTTP binds each answer to its own operation when the next question uses ${secondId}`, async () => {
+  const directory = mkdtempSync(join(tmpdir(), 'anybox-answer-operation-'))
+  const f = await fixture(directory)
+  try {
+    const session = await f.harness.createSession(f.project.id, 'assistant')
+    const run = await f.harness.startRun({ sessionId: session.id, parentNodeId: null, input: 'Configure', idempotencyKey: 'two', questions: true })
+    const path = `/runs/${run.id}`
+    const events = async () => (await request(f.web, 'GET', path + '/events')).data
+    const ask = async (index, id, question) => {
+      const model = await untilValue(() => f.llm.calls[index])
+      model.result.resolve({ toolCalls: [{ id, name: 'ask_user', arguments: { question } }] })
+      model.done.resolve()
+      return untilValue(async () => (await events()).filter(event => event.kind === 'tool-started')[index])
+    }
+    const first = await ask(0, 'reused', 'Database?')
+    const retry = () => request(f.web, 'POST', path + '/questions/reused/answer', { answer: 'SQLite' })
+    assert.equal((await retry()).response.status, 200)
+    const second = await ask(1, secondId, 'Region?')
+    const old = await retry()
+    assert.equal(old.response.status, 409)
+    assert.equal(old.data.error.code, secondId === 'reused' ? 'question-ambiguous' : 'question-not-pending')
+    assert.equal(first.requestId, 'reused')
+    assert.equal(second.requestId, secondId)
+    assert.ok(first.operationId && second.operationId && first.operationId !== second.operationId)
+    const post = body => request(f.web, 'POST', path + '/questions/answer', body)
+    for (const operationId of [null, '', '  ', 0, undefined]) {
+      assert.equal((await post({ operationId, answer: 'Tokyo' })).response.status, 400)
+    }
+    assert.equal((await post({ operationId: second.operationId, answer: 'Tokyo', requestId: secondId })).response.status, 400)
+    assert.equal((await post({ operationId: 'reused', answer: 'Tokyo' })).response.status, 409)
+    const stale = await post({ operationId: first.operationId, answer: 'SQLite' })
+    assert.equal(stale.response.status, 200)
+    assert.deepEqual(stale.data, { operationId: first.operationId, requestId: 'reused', answer: 'SQLite' })
+    assert.equal((await post({ operationId: first.operationId, answer: 'Tokyo' })).data.error.code, 'question-answered')
+    assert.equal((await events()).filter(event => event.kind === 'tool-observed').length, 1)
+    assert.equal(f.llm.calls.length, 2)
+    const answer = await post({ operationId: second.operationId, answer: '  东京  ' })
+    assert.equal(answer.response.status, 200)
+    assert.deepEqual(answer.data, { operationId: second.operationId, requestId: secondId, answer: '东京' })
+    const last = await untilValue(() => f.llm.calls[2])
+    assert.deepEqual(last.input.messages.filter(message => message.role === 'tool').map(message => JSON.parse(message.content)),
+      [{ answer: 'SQLite' }, { answer: '东京' }])
+    last.result.resolve('Done'); last.done.resolve()
+    assert.equal((await f.harness.waitRun(run.id)).status, 'completed')
+    const observations = (await events()).filter(event => event.kind === 'tool-observed')
+    assert.deepEqual(observations.map(event => [event.operationId, event.requestId, event.result]),
+      [[first.operationId, 'reused', { answer: 'SQLite' }], [second.operationId, secondId, { answer: '东京' }]])
+    assert.equal((await post({ operationId: second.operationId, answer: '东京' })).data.error.code, 'question-not-pending')
+  } finally {
+    for (const call of f.llm.calls) { call.result.resolve('cleanup'); call.done.resolve() }
     await f.close()
     rmSync(directory, { recursive: true, force: true })
   }

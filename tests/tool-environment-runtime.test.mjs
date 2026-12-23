@@ -453,6 +453,103 @@ test('revoking a tool while it runs waits for the real scope, preserves the othe
   } finally { result.resolve({ result: 'cleanup' }); exited.resolve(); closed.resolve(); await f.close() }
 })
 
+for (const [read, failedExit] of [['loadRunResumeState', false], ['getRunOperation', false], ['loadRunResumeState', true]]) {
+  test(`persistent ${read} failure still joins the environment exit (failed exit: ${failedExit})`, { timeout: 10000 }, async () => {
+    const events = [], exit = deferred()
+    const f = await fixture(environment(events, {
+      close: () => ({ result: Promise.resolve({ closed: true }), done: exit.promise, cancel() {} }),
+    }), failedExit ? ['computer', 'sample'] : ['sample'])
+    const records = f.root.get('harness.session-runs'), manager = f.root.get('harness.execution-environments')
+    const original = records[read]
+    let releaseFailed = false
+    try {
+      const run = await f.harness.startRun({ sessionId: f.session.id, parentNodeId: null, input: 'echo', idempotencyKey: 'read-failure' })
+      const toolCalls = [{ id: 'echo', name: 'sample_echo', arguments: { value: 'value' } }]
+      if (failedExit) {
+        // The Computer target will exit, while the sample provider cannot prove exit.
+        writeFileSync(join(f.directory, 'environment.txt'), 'Computer bytes')
+        toolCalls.push({ id: 'read', name: 'read_file', arguments: { file_path: 'environment.txt' } })
+      }
+      f.llm.calls[0].result.resolve({ toolCalls })
+      f.llm.calls[0].done.resolve()
+      await until(() => f.llm.calls.length === 2)
+      const { agentId, functions } = await records.getRunEnvironmentAccess(run.id)
+      const scopes = toolCalls.map(call => {
+        const { environmentId, targetId } = functions.find(route => route.name === call.name).grant.tool
+        return JSON.stringify([run.id, 'scope', environmentId, targetId])
+      })
+      assert.deepEqual(await manager.outstandingScopes(agentId, scopes), new Set(scopes))
+      let reads = 0, settled = false
+      records[read] = async () => { reads++; throw new Error('storage unavailable') }
+      const waiting = f.harness.waitRun(run.id).finally(() => { settled = true })
+      void waiting.catch(() => {})
+      f.llm.calls[1].result.resolve('must not publish'); f.llm.calls[1].done.resolve()
+      await until(() => settled || events.some(event => event.kind === 'close'))
+      assert.equal(settled, false, 'a read failure must not bypass close or its actual exit')
+      assert.ok((await manager.outstandingTargetScopeRunIds()).includes(run.id))
+      if (failedExit) { releaseFailed = true; exit.reject(new Error('no exit proof')) }
+      else exit.resolve()
+      const finished = await waiting
+      assert.equal(reads, 1)
+      assert.equal(finished.status, 'failed')
+      assert.equal(finished.errorCategory, failedExit ? 'tool-cleanup-failure' : 'state-write-failure')
+      assert.equal(finished.resultNodeId, undefined)
+      assert.deepEqual(await manager.outstandingScopes(agentId, scopes), new Set(failedExit ? [scopes[0]] : []))
+      assert.deepEqual(events.map(event => event.kind), ['open', 'execute', 'cancel', 'close'])
+    } finally {
+      records[read] = original
+      exit.resolve()
+      await f.close(releaseFailed)
+    }
+  })
+}
+
+test('unwritable terminal state still closes resources and releases the program lease', { timeout: 5000 }, async () => {
+  const events = [], f = await isolatedRuntime(environment(events))
+  const records = f.root.get('harness.session-runs'), fault = new Error('durable storage unavailable')
+  try {
+    const program = { ...f.program, async execute(host) {
+      await host.executeTools([{ id: 'echo', name: 'sample_echo', arguments: { value: 'ok' } }], 'serial', 'sample')
+      records.loadRunResumeState = async () => { throw fault }
+      records.settleRun = async () => { events.push({ kind: 'commit' }); throw fault }
+      return { kind: 'completed', output: 'not published', resultRecordIds: ['response'] }
+    },
+    async close() { events.push({ kind: 'program-close' }); return f.program.close() },
+    release() { events.push({ kind: 'release' }) } }
+    await f.runtime.start({ runId: f.runId, program })
+    await assert.rejects(f.runtime.wait(f.runId), fault)
+    assert.deepEqual(events.map(event => event.kind), ['open', 'execute', 'cancel', 'close', 'program-close', 'commit', 'commit', 'release'])
+  } finally { await f.close(true) }
+})
+
+for (const fault of ['proposal', 'commit', 'acknowledgement']) {
+  test(`a lost settlement ${fault} cannot cancel or reopen an already closed environment`, { timeout: 10000 }, async () => {
+    const events = [], f = await fixture(environment(events))
+    try {
+      const run = await f.harness.startRun({ sessionId: f.session.id, parentNodeId: null, input: 'echo', idempotencyKey: 'settle' })
+      const records = f.root.get('harness.session-runs'), method = fault === 'proposal' ? 'saveRunResume' : 'settleRun'
+      const original = records[method].bind(records)
+      let injected = false
+      records[method] = async (...args) => {
+        if (injected || fault === 'proposal' && args[2].stage !== 'settling') return original(...args)
+        injected = true
+        if (fault === 'acknowledgement') await original(...args)
+        throw new Error('lost settlement')
+      }
+      f.llm.calls[0].result.resolve({ toolCalls: [{ id: 'echo', name: 'sample_echo', arguments: { value: 'value' } }] })
+      f.llm.calls[0].done.resolve()
+      await until(() => f.llm.calls.length === 2)
+      f.llm.calls[1].result.resolve('once'); f.llm.calls[1].done.resolve()
+      const settled = await f.harness.waitRun(run.id)
+      assert.equal(injected, true)
+      assert.equal(settled.status, fault === 'acknowledgement' ? 'completed' : 'failed')
+      assert.equal(settled.errorCategory, fault === 'acknowledgement' ? undefined : 'state-write-failure')
+      assert.equal((await f.harness.listNodes(f.session.id, null)).nodes.length, fault === 'acknowledgement' ? 1 : 0)
+      assert.deepEqual(events.map(event => event.kind), ['open', 'execute', 'close'])
+    } finally { await f.close() }
+  })
+}
+
 test('custom environment cleanup failure preserves partial facts and prevents a successful node', { timeout: 15000 }, async () => {
   const events = [], partial = { remaining: 'resource-1' }
   const f = await fixture(environment(events, { close: () => {

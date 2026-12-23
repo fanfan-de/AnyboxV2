@@ -72,6 +72,76 @@ const recordedTraceView = (id, text = 'Recorded model output') => ({ envelopeVer
 const flushReads = () => new Promise(resolve => setImmediate(resolve))
 const seedTraceRuns = (f, ids) => ids.forEach((id, index) => f.rows.set(id, { ...recordedTraceRun(id, 'other-parent'), createdAt: `2026-10-02T01:00:0${index}.000Z` }))
 
+async function historyReads(t) {
+  const f = fixture(), a = f.make('a'), requests = []
+  await f.load(a); t.after(() => a.dispose())
+  for (const id of ['one', 'two', 'three', 'four']) a.protocolView(recordedTraceView(id))
+  f.intercept((url, _body, signal) => {
+    if (!url.includes('/view?')) return
+    const gate = deferred()
+    requests.push({ url, signal, ...gate })
+    return gate.promise // Intentionally delay even after cancellation, as a slow transport may do.
+  })
+  const read = (id, signal = new AbortController().signal, query = { history: '1' }) =>
+    a.readHistory(id, new URLSearchParams(query), signal)
+  return { f, a, requests, read }
+}
+
+test('history pages and text segments across turns share two slots and release them on errors', async t => {
+  const { read, requests } = await historyReads(t)
+  const one = read('one'), two = read('two', undefined, { record: '5', block: '1', part: '0', offset: '8000' })
+  const three = read('three'), four = read('four')
+  await flushReads()
+  assert.deepEqual(requests.map(item => item.url), ['/runs/one/view?history=1', '/runs/two/view?record=5&block=1&part=0&offset=8000'])
+  requests[1].reject(new Error('offline'))
+  await assert.rejects(two, /offline/); await flushReads()
+  assert.deepEqual(requests.slice(2).map(item => item.url), ['/runs/three/view?history=1'])
+  requests[0].resolve('first'); await flushReads()
+  assert.equal(requests[3].url, '/runs/four/view?history=1')
+  requests[2].resolve('third'); requests[3].resolve('fourth')
+  assert.deepEqual(await Promise.all([one, three, four]), ['first', 'third', 'fourth'])
+})
+
+test('history cancellation drops queued work and retains an in-flight slot until the transport exits', async t => {
+  const { read, requests } = await historyReads(t)
+  const active = new AbortController(), queued = new AbortController()
+  await assert.rejects(read('unknown'), { name: 'AbortError' })
+  await assert.rejects(read('one', AbortSignal.abort()), { name: 'AbortError' })
+  const first = assert.rejects(read('one', active.signal), { name: 'AbortError' })
+  const second = read('two')
+  const third = assert.rejects(read('three', queued.signal), { name: 'AbortError' })
+  const fourth = read('four')
+  queued.abort(); await third
+  active.abort(); await flushReads()
+  assert.equal(requests[0].signal.aborted, true)
+  assert.equal(requests[1].signal.aborted, false)
+  assert.equal(requests.length, 2)
+  requests[0].resolve('stale'); await first; await flushReads()
+  assert.deepEqual(requests.slice(2).map(item => item.url), ['/runs/four/view?history=1'])
+  requests[1].resolve('second'); requests[2].resolve('fourth')
+  assert.deepEqual(await Promise.all([second, fourth]), ['second', 'fourth'])
+})
+
+test('detaching invalidates active and queued history reads without cancelling runs or leaking stale results on reattach', async t => {
+  const { f, a, read, requests } = await historyReads(t)
+  const stale = ['one', 'two', 'three'].map(id => assert.rejects(read(id), { name: 'AbortError' }))
+  a.detach()
+  await stale[2]
+  await assert.rejects(read('four'), { name: 'AbortError' })
+  assert.equal(requests.length, 2)
+  assert.ok(requests.every(item => item.signal.aborted))
+  await f.load(a)
+  const fresh = read('one')
+  await flushReads()
+  assert.equal(requests.length, 2)
+  requests[0].resolve('late'); requests[1].resolve('late')
+  await Promise.all(stale); await flushReads()
+  assert.deepEqual(requests.slice(2).map(item => item.url), ['/runs/one/view?history=1'])
+  requests[2].resolve('fresh')
+  assert.equal(await fresh, 'fresh')
+  assert.equal(f.calls.some(call => call.url.endsWith('/cancel')), false)
+})
+
 test('SSE incompatibility shows an upgrade notice once without refreshing or replacing safe history', async t => {
   const f = fixture(), a = f.make('a')
   let emissions = 0; a.attach(() => { emissions++ }); await a.refresh(); await flushReads(); t.after(() => a.dispose())
@@ -465,7 +535,8 @@ test('user actions during a result read prevent a late automatic position change
       if (action === 'file') a.setFiles([{ id: 'new-file', selection: { kind: 'project-file', path: 'next.txt' } }])
       if (action === 'navigate') await a.navigate(null)
       if (action === 'focus') a.focusRun(run.id)
-      if (action === 'detach') { a.detach(); assert.equal(request.signal.aborted, true) }
+      if (action === 'detach') a.detach()
+      if (['navigate', 'focus', 'detach'].includes(action)) assert.equal(request.signal.aborted, true)
       path.resolve([f.nodes.get(`node-${run.id}`)]); await refresh
       assert.equal(a.snapshot().position.viewNodeId, null)
       assert.equal(a.snapshot().position.follow, undefined)
@@ -699,12 +770,189 @@ test('unknown legacy pending restores input for explicit confirmation, never pos
   a.detach()
 })
 
+const summaryOf = ({ input, output, modelSnapshot, images, files, error, ...facts }) => ({ ...facts, inputPreview: input.slice(0, 6) + '…' })
+
+test('Web reads summary pages and restores complete trajectory details only when needed', async t => {
+  const f = fixture(), a = f.make('a')
+  t.after(() => a.dispose())
+  seedTraceRuns(f, ['one', 'two'])
+  Object.assign(f.rows.get('two'), { output: 'hidden full text', files: [{ path: 'file' }] })
+  f.intercept(url => {
+    if (url === '/sessions/a/runs?summary=1') return { runs: [summaryOf(f.rows.get('one'))], nextCursor: 'one & two' }
+    if (url === '/sessions/a/runs?summary=1&cursor=one%20%26%20two') return { runs: [summaryOf(f.rows.get('two'))] }
+    if (url.endsWith('/view')) return recordedTraceView(url.split('/')[2])
+  })
+  await f.load(a)
+  assert.deepEqual(a.snapshot().runs.map(run => run.id), ['one', 'two'])
+  assert.equal(f.calls.filter(call => call.url.startsWith('/runs/')).length, 0)
+  a.setViewMode('runs'); a.setTraceViewport(['two']); await flushReads()
+  const detail = a.snapshot().runs[1]
+  assert.equal(detail.input, 'Input two')
+  assert.equal(detail.output, 'hidden full text')
+  assert.deepEqual(detail.files, [{ path: 'file' }])
+  assert.equal(f.calls.some(call => call.url.startsWith('/runs/one')), false)
+  await a.refresh()
+  assert.equal(a.snapshot().runs[1], detail, 'a summary never replaces the same revision of a full Run')
+  a.setTraceSearch('full text'); await flushReads()
+  assert.equal(a.snapshot().runs[0].input, 'Input one')
+  assert.equal(f.calls.filter(call => call.url === '/runs/two').length, 1)
+})
+
+test('wide native branches need no sibling bodies, keep expanded choices and regenerate only the original input', async t => {
+  const f = fixture(), a = f.make('a')
+  t.after(() => a.dispose())
+  const insert = id => {
+    const row = { ...recordedTraceRun(id), input: 'unabridged ' + id, resultNodeId: 'node-' + id }
+    f.rows.set(id, row)
+    f.nodes.set(row.resultNodeId, { sessionId: 'a', id: row.resultNodeId, parentId: null, sourceRunId: id, input: row.input, output: 'full text' })
+  }
+  for (let i = 1; i <= 55; i++) insert(String(i))
+  f.intercept(url => {
+    if (url === '/sessions/a/runs?summary=1') return { runs: [...f.rows.values()].map(summaryOf) }
+    if (url.endsWith('/view')) return recordedTraceView(url.split('/')[2])
+  })
+  await f.load(a)
+  assert.equal(a.snapshot().children.length, 50)
+  assert.ok(a.snapshot().moreChildren)
+  await a.moreChildren()
+  assert.equal(a.snapshot().children.length, 55)
+  assert.equal(a.snapshot().moreChildren, false)
+  insert('56')
+  a.notifyChange({ runId: '56', revision: 1 })
+  await flushReads()
+  assert.ok(a.snapshot().moreChildren)
+  await a.moreChildren()
+  assert.equal(a.snapshot().children.length, 56)
+  assert.equal(f.calls.some(call => call.url.includes('/nodes?')), false)
+  const selected = a.snapshot().children.find(node => node.id === 'node-42')
+  assert.notEqual(selected.input, 'unabridged 42')
+  await a.navigate(selected.id)
+  await a.regenerate(a.snapshot().path.at(-1))
+  assert.equal(f.calls.find(call => call.body?.idempotencyKey).body.input, 'unabridged 42')
+})
+
+test('a long Web path loads earlier turns on request and ignores a page delayed across navigation', async t => {
+  const f = fixture(), a = f.make('a', { position: { viewNodeId: 'last' } })
+  t.after(() => a.dispose())
+  const node = (id, parentId) => ({ id, parentId, sessionId: 'a', input: 'full input ' + id, output: 'answer ' + id, sourceRunId: null })
+  const first = node('first', null), second = node('second', 'first'), last = node('last', 'second')
+  let gate
+  f.intercept(url => {
+    if (url === '/sessions/a/runs?summary=1') return { runs: [] }
+    if (url.includes('/nodes/last/path?limit=')) return [last]
+    if (url.includes('/nodes/second/path?limit=')) return [second]
+    if (url.includes('/nodes/first/path?limit=')) return gate?.promise ?? [first]
+  })
+  await f.load(a)
+  assert.deepEqual(a.snapshot().path, [last])
+  assert.ok(a.snapshot().morePath)
+  await a.morePath()
+  const path = a.snapshot().path
+  assert.deepEqual(path, [second, last])
+  await a.refresh()
+  assert.equal(a.snapshot().path, path)
+  assert.equal(f.calls.filter(call => call.url.includes('/nodes/last/path')).length, 1)
+  gate = deferred()
+  const pending = a.morePath()
+  const request = f.calls.at(-1)
+  assert.match(request.url, /nodes\/first\/path/)
+  await a.navigate(null)
+  assert.equal(request.signal.aborted, true, 'navigation cancels the old path request')
+  gate.resolve([first]); await pending
+  assert.deepEqual(a.snapshot().path, [])
+  assert.equal(a.snapshot().morePath, false)
+})
+
+test('Run hints coalesce by ID, keep other branches cold, and reconcile hints arriving during reads', async t => {
+  const f = fixture(), a = f.make('a')
+  t.after(() => a.dispose())
+  seedTraceRuns(f, ['one', 'two'])
+  const gate = deferred(), entered = deferred()
+  let pause = true
+  f.intercept(url => {
+    if (url === '/sessions/a/runs?summary=1') return { runs: [...f.rows.values()].map(summaryOf) }
+    if (url === '/runs/one' && pause) { pause = false; entered.resolve(); return gate.promise }
+    if (url.endsWith('/view')) return recordedTraceView(url.split('/')[2])
+  })
+  await f.load(a)
+  const initial = a.snapshot(), timer = [...f.timers.values()][0]
+  f.calls.length = 0
+  const hint = revision => a.notifyChange({ runId: 'one', revision })
+  const changed = { ...f.rows.get('one'), revision: 2 }
+  hint(2); hint(2)
+  await entered.promise
+  f.rows.set('one', { ...changed, revision: 3 })
+  hint(3); hint(3)
+  gate.resolve(changed)
+  await flushReads()
+  assert.equal(a.snapshot().runs[0].revision, 3)
+  assert.equal(a.snapshot().runs[1], initial.runs[1])
+  assert.deepEqual(f.calls.map(call => call.url), ['/runs/one', '/runs/one'])
+  hint(2); await flushReads()
+  assert.equal(f.calls.length, 2)
+  assert.equal([...f.timers.values()][0], timer, 'a busy stream cannot postpone calibration')
+  a.notifyChange(); await flushReads()
+  assert.ok(f.calls.some(call => call.url === '/sessions/a/runs?summary=1'))
+})
+
+test('a Run listing is merged as a batch and unchanged polls keep list and row identity', async t => {
+  const f = fixture(), a = f.make('a')
+  t.after(() => a.dispose())
+  let keysRead = 0
+  const rows = Array.from({ length: 512 }, (_, index) => ({ ...recordedTraceRun(String(512 - index)),
+    createdAt: String(index % 7), revision: 5 }))
+  const expected = rows.slice().sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id))
+  const listing = () => rows.map(row => ({ ...row, get createdAt() { keysRead++; return row.createdAt } }))
+  f.intercept(url => url === '/sessions/a/runs?summary=1' ? listing() : undefined)
+  await f.load(a)
+  const first = a.snapshot().runs
+  assert.ok(keysRead < 64 * rows.length, `read ${keysRead} sort keys for ${rows.length} rows`)
+  assert.deepEqual(first.map(run => run.id), expected.map(run => run.id))
+  keysRead = 0
+  await a.refresh()
+  assert.ok(a.snapshot().runs === first)
+  assert.ok(keysRead <= 2 * rows.length)
+  // Overlap with a partial reply, including a stale duplicate and a different Session.
+  const changed = { ...first[9], revision: 6, output: 'newer' }
+  f.intercept(url => url === '/sessions/a/runs?summary=1'
+    ? [changed, { ...first[10] }, { ...first[9], revision: 4 }, { ...first[0], revision: 8, sessionId: 'foreign' }] : undefined)
+  await a.refresh()
+  const next = a.snapshot().runs
+  assert.equal(next.length, first.length)
+  assert.equal(next[9].output, 'newer')
+  assert.ok(next.every((run, index) => index === 9 || run === first[index]))
+})
+
+test('unchanged Run revisions preserve events but still accept later polling and SSE frames', async t => {
+  const f = fixture(), a = f.make('a')
+  t.after(() => a.dispose())
+  const row = { ...recordedTraceRun('live'), status: 'running' }
+  f.rows.set(row.id, row)
+  let revision = 1
+  const frame = () => ({ ...recordedTraceView(row.id, `text ${revision}`), status: 'provisional', viewRevision: revision })
+  f.intercept(url => url === '/runs/live/view' ? frame() : undefined)
+  await f.load(a)
+  const first = a.snapshot(), initialEvents = first.events.get(row.id)
+  assert.equal(first.views.get(row.id).viewRevision, 1)
+  revision++
+  await a.refresh()
+  assert.equal(a.snapshot().views.get(row.id).viewRevision, 2)
+  assert.equal(a.snapshot().runs, first.runs)
+  assert.equal(a.snapshot().events.get(row.id), initialEvents)
+  revision++
+  a.protocolView(frame())
+  assert.equal(a.snapshot().views.get(row.id).viewRevision, 3)
+  row.updatedAt = 'takeover'
+  await a.refresh()
+  assert.equal(a.snapshot().runs[0].updatedAt, 'takeover')
+})
+
 test('refresh merges monotone run revisions and uses one fallback timer', async () => {
   const f = fixture(), a = f.make('a'); await f.load(a)
   a.setDraft('one'); await a.submit()
   const run = a.snapshot().runs[0]
   f.finish(run.id); await a.refresh()
-  f.intercept(url => url === '/sessions/a/runs' ? [{ ...run, status: 'running', revision: 1 }] : undefined)
+  f.intercept(url => url === '/sessions/a/runs?summary=1' ? [{ ...run, status: 'running', revision: 1 }] : undefined)
   f.hide(); await a.refresh()
   assert.equal(a.snapshot().runs[0].status, 'completed')
   assert.equal(f.timers.size, 1)
@@ -719,7 +967,7 @@ test('live changes use a calibration timer and retain notifications during an in
   const first = deferred(), entered = deferred()
   let listing = 0
   f.intercept(url => {
-    if (url === '/sessions/a/runs' && ++listing === 1) { entered.resolve(); return first.promise }
+    if (url === '/sessions/a/runs?summary=1' && ++listing === 1) { entered.resolve(); return first.promise }
   })
   const refresh = a.refresh(); await entered.promise
   f.rows.set('new', { id: 'new', sessionId: 'a', revision: 2, status: 'running', createdAt: '0' })
@@ -1198,6 +1446,111 @@ test('a Run declares it can answer only when the device supports ask_user, and t
   assert.equal(a.snapshot().draft, '')
   await a.answerQuestion('SQLite')
   assert.deepEqual(answers, ['PostgreSQL please', 'SQLite'])
+})
+
+async function delayedAnswer(t, { requestId = 'q', operationId, reused = false } = {}) {
+  const f = fixture(), drafts = createDraftStore(f.store), response = deferred(), a = f.make('a', { drafts })
+  const started = { seq: 1, at: '2026-12-20T00:00:00.000Z', kind: 'tool-started', requestId,
+    name: 'ask_user', arguments: { question: 'Which database?', options: ['SQLite', 'MySQL'] } }
+  const prior = reused ? [started, { seq: 2, at: started.at, kind: 'tool-observed', requestId, name: started.name, result: { answer: 'MySQL' } }] : []
+  t.after(() => { response.resolve(); a.dispose() })
+  f.rows.set('waiting', { ...recordedTraceRun('waiting'), status: 'running' })
+  f.intercept(url => {
+    if (url === '/runs/waiting/events?afterSeq=0') return [...prior, { ...started, seq: prior.length + 1, ...(operationId ? { operationId } : {}) }]
+    if (url === '/runs/waiting/view') return { ...recordedTraceView('waiting'), status: 'provisional' }
+    if (url.endsWith('/answer')) return response.promise
+  })
+  await f.load(a)
+  drafts.set('a', null, draftFromInput('SQLite', [imageRef('photo')], [fileRef]))
+  return { f, drafts, a, response }
+}
+
+test('a delayed answer confirmation never erases later edits, even if the text was restored', async t => {
+  for (const restored of [false, true]) await t.test(restored ? 'edited back' : 'new draft', async t => {
+    const { f, a, response } = await delayedAnswer(t)
+    const sending = a.submit()
+    assert.equal(a.snapshot().answering, true)
+    assert.deepEqual(f.calls.at(-1).body, { answer: 'SQLite' })
+    a.setDraft('Follow-up draft')
+    if (restored) a.setDraft('SQLite')
+    response.resolve({ requestId: 'q', answer: 'SQLite' }); await sending
+    const expected = draftFromInput(restored ? 'SQLite' : 'Follow-up draft', [imageRef('photo')], [fileRef])
+    assert.equal(a.snapshot().draft, expected.text)
+    assert.deepEqual(createDraftStore(f.store).get('a', null), expected)
+  })
+})
+
+test('a new server binds the answer by operation even when the model reuses a path-like ID', async t => {
+  const requestId = '../地区/%2F', operationId = 'waiting:batch:2:0'
+  const { f, a, response } = await delayedAnswer(t, { requestId, operationId, reused: true })
+  const sending = a.submit()
+  assert.equal(f.calls.at(-1).url, '/runs/waiting/questions/answer')
+  assert.deepEqual(f.calls.at(-1).body, { operationId, answer: 'SQLite' })
+  a.setDraft('Follow-up draft')
+  response.resolve({ operationId, requestId, answer: 'SQLite' }); await sending
+  assert.equal(a.snapshot().draft, 'Follow-up draft')
+  assert.equal(a.snapshot().notice, '')
+})
+
+test('the composer preserves text after a mismatched confirmation and never retries by model ID', async t => {
+  for (const wrong of [{ operationId: 'old' }, { operationId: undefined }, { requestId: 'other' }, { answer: 'different' }]) {
+    const { f, a, response } = await delayedAnswer(t, { operationId: 'current' })
+    response.resolve({ requestId: 'q', operationId: 'current', answer: 'SQLite', ...wrong })
+    await a.submit()
+    assert.equal(a.snapshot().draft, 'SQLite')
+    assert.match(a.snapshot().notice, /确认/)
+    assert.deepEqual(f.calls.filter(call => call.body).map(call => call.url), ['/runs/waiting/questions/answer'])
+  }
+  const { a, response } = await delayedAnswer(t)
+  response.resolve({ requestId: 'other', answer: 'SQLite' }); await a.submit()
+  assert.equal(a.snapshot().draft, 'SQLite')
+  assert.match(a.snapshot().notice, /确认/)
+})
+
+test('an unavailable operation endpoint never triggers a fallback request by model ID', async t => {
+  const { f, a, response } = await delayedAnswer(t, { operationId: 'current' })
+  response.reject(Object.assign(new Error('not found'), { status: 404, code: 'not-found' }))
+  await a.submit()
+  assert.equal(a.snapshot().draft, 'SQLite')
+  assert.deepEqual(f.calls.filter(call => call.body).map(call => call.url), ['/runs/waiting/questions/answer'])
+})
+
+test('legacy questions with reused or unsafe request IDs cannot send an answer', async t => {
+  for (const requestId of ['q', '.', '..', 'a/b', 'a\\b', 'a\0b', 'h:aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee:q']) {
+    const { f, a, response } = await delayedAnswer(t, { requestId, reused: requestId === 'q' })
+    response.resolve({ requestId, answer: 'SQLite' })
+    await a.submit()
+    assert.equal(f.calls.some(call => call.body), false, requestId)
+    assert.equal(a.snapshot().draft, 'SQLite')
+    assert.match(a.snapshot().notice, /升级/)
+  }
+})
+
+test('an answer clears only its original branch text and keeps current attachments', async t => {
+  const { f, a, drafts, response } = await delayedAnswer(t, { operationId: 'current' })
+  const sending = a.submit()
+  const files = [{ id: 'updated', selection: { kind: 'project-file', path: 'next.txt' } }]
+  a.setFiles(files)
+  f.nodes.set('next', { id: 'next', sessionId: 'a', parentId: null, input: 'previous', output: 'result' })
+  await a.navigate('next')
+  a.setDraft('SQLite')
+  response.resolve({ operationId: 'current', requestId: 'q', answer: 'SQLite' }); await sending
+  assert.equal(a.snapshot().draft, 'SQLite')
+  assert.deepEqual(drafts.get('a', null), { ...draftFromInput('', [imageRef('photo')]), files })
+})
+
+test('suggestion buttons and failed answer requests leave the composer intact', async t => {
+  const { a, drafts, response } = await delayedAnswer(t)
+  const original = drafts.get('a', null)
+  const click = a.answerQuestion('SQLite')
+  assert.equal(a.snapshot().answering, true)
+  response.resolve({ requestId: 'q', answer: 'SQLite' }); await click
+  assert.deepEqual(drafts.get('a', null), original)
+  const retry = await delayedAnswer(t)
+  const sending = retry.a.submit()
+  retry.response.reject(new Error('offline')); await sending
+  assert.equal(retry.a.snapshot().notice, 'offline')
+  assert.deepEqual(retry.drafts.get('a', null), original)
 })
 
 test('a lost answer race keeps the draft and explains that the question is already settled', async t => {

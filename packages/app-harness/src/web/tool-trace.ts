@@ -45,6 +45,7 @@ export function isPatchResult(value: unknown): value is ApplyPatchResult {
 
 function genericTrace(call: ToolTrace, result: JsonValue): LibraryToolTrace {
   return { id: call.id, name: call.name, state: libraryState(call, result), result,
+    ...(call.operationId === undefined ? {} : { operationId: call.operationId }),
     arguments: isBashTrace(call) ? { command: call.command } : isApplyPatchTrace(call) ? { patch: call.patch } : call.arguments,
     ...(call.workspace ? { workspace: call.workspace } : {}),
     ...(call.environmentTool ? { environmentTool: call.environmentTool } : {}),
@@ -58,14 +59,21 @@ function genericTrace(call: ToolTrace, result: JsonValue): LibraryToolTrace {
 export function toolTrace(run: Pick<RunView, 'status'>, events: readonly RunEventView[]): readonly ToolTrace[] {
   const calls: ToolTrace[] = []
   const timestamp = (at: unknown): string | undefined => typeof at === 'string' && Number.isFinite(Date.parse(at)) ? at : undefined
-  const latest = (id: string, name: ToolTrace['name']) =>
-    [...calls].reverse().find(call => call.id === id && call.name === name)
+  // Only starts written before the upgrade need matching by event order.
+  const latest = (event: Extract<RunEventView, { kind: 'tool-started' | 'tool-observed' | 'tool-failed' }>) => {
+    for (let i = calls.length - 1; i >= 0; i--) {
+      const call = calls[i]!
+      if (call.id === event.requestId && call.name === event.name &&
+        (call.operationId === undefined || call.operationId === event.operationId)) return call
+    }
+  }
   for (const [eventIndex, event] of events.entries()) {
     if (event.kind === 'model-tool-calls') {
       for (const call of event.calls) calls.push({ ...call, state: 'queued', eventIndex })
     } else if (event.kind === 'tool-started') {
-      const call = latest(event.requestId, event.name)
+      const call = latest(event)
       if (call?.state === 'queued') {
+        if (event.operationId !== undefined) call.operationId = event.operationId
         if (event.workspace) call.workspace = event.workspace
         if (event.environmentTool) call.environmentTool = event.environmentTool
         call.state = 'running'
@@ -73,13 +81,14 @@ export function toolTrace(run: Pick<RunView, 'status'>, events: readonly RunEven
       }
       else if (call?.state !== 'running') {
         const started = { id: event.requestId, state: 'running' as const, eventIndex, startedAt: timestamp(event.at),
+          ...(event.operationId === undefined ? {} : { operationId: event.operationId }),
           ...(event.workspace ? { workspace: event.workspace } : {}), ...(event.environmentTool ? { environmentTool: event.environmentTool } : {}) }
         calls.push('command' in event ? { ...started, name: 'bash', command: event.command } : 'patch' in event
           ? { ...started, name: 'apply_patch', patch: event.patch, patchTruncated: event.patchTruncated }
           : { ...started, name: event.name, arguments: event.arguments, ...(event.patchTruncated ? { patchTruncated: true } : {}) })
       }
     } else if (event.kind === 'tool-observed') {
-      const call = latest(event.requestId, event.name)
+      const call = latest(event)
       if (!call || call.state !== 'running') continue
       call.finishedAt = timestamp(event.at)
       if (isBashTrace(call) && 'stdout' in event) {
@@ -101,8 +110,8 @@ export function toolTrace(run: Pick<RunView, 'status'>, events: readonly RunEven
         calls[calls.indexOf(call)] = generic
       }
     } else if (event.kind === 'tool-failed') {
-      const call = latest(event.requestId, event.name)
-      if (!call) continue
+      const call = latest(event)
+      if (!call || event.operationId !== undefined && call.state !== 'running') continue
       call.state = 'failed'
       call.category = event.category
       call.finishedAt = timestamp(event.at) ?? call.finishedAt

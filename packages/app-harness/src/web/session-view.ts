@@ -3,10 +3,11 @@ import { createFileView } from './file-view.js'
 import { createSkillPicker } from './skills-client.js'
 import type { FilePreviewRequest } from './file-sidebar.js'
 import type { FileRef } from '../core/project-files/domain.js'
+import type { ProtocolViewSnapshot } from '../core/view/types.js'
 import { canUseModel, modelAvailability, type ModelsCatalog } from './models-client.js'
-import type { Api, ImageRef, SessionViewMode } from './client-types.js'
+import type { Api, ImageRef, RunEventView, RunView, SessionViewMode } from './client-types.js'
 import { imageURL } from './image-client.js'
-import type { SessionController } from './session-client.js'
+import type { SessionController, SessionSnapshot } from './session-client.js'
 import { isActive, isUnsuccessful } from './session-client.js'
 import type { Pane } from './workspace-layout.js'
 import { createTrajectoryView } from './trajectory-view.js'
@@ -14,7 +15,7 @@ import { conversationTree } from './conversation-tree.js'
 import { createConversationTreeView } from './conversation-tree-view.js'
 import { getProtocolWebModule, type MountedProtocolTurn } from './protocols/modules.js'
 import { renderMarkdown } from './markdown.js'
-import { protocolToolContext, toolContextReadiness } from './tool-call-view.js'
+import { protocolToolContext, toolContextReadiness, type ProtocolToolContext } from './tool-call-view.js'
 import { contextUsage, contextCompactionAction, createContextUsageView } from './context-usage.js'
 import { createModelPicker, type ModelPickerChoice } from './model-picker.js'
 export { createToolCallCard } from './tool-call-view.js'
@@ -33,6 +34,41 @@ export interface SessionPanel {
   resizeInput(): void
   closeContextUsage(): void
   dispose(): SessionScrollPosition
+}
+
+const unchanged = (previous: readonly unknown[], next: readonly unknown[]): boolean =>
+  previous.length === next.length && next.every((value, index) => value === previous[index])
+
+function elementAnchor(transcript: HTMLElement, element: Element) {
+  const offset = element.getBoundingClientRect().top - transcript.getBoundingClientRect().top
+  return () => transcript.contains(element)
+    ? transcript.scrollTop + element.getBoundingClientRect().top - transcript.getBoundingClientRect().top - offset
+    : undefined
+}
+
+/** A visible line survives inserts above it. If Markdown replaces the line, fall back to the mounted block. */
+function readingAnchor(transcript: HTMLElement): (() => number | undefined) | undefined {
+  const { left, width, top, height } = transcript.getBoundingClientRect()
+  const x = left + width / 2, y = top + Math.min(24, height / 2)
+  const point = document.caretPositionFromPoint?.(x, y)
+  const caret = point && point.offsetNode !== transcript && transcript.contains(point.offsetNode) ? point : undefined
+  let hit = caret?.offsetNode.parentElement ?? document.elementFromPoint?.(x, y)
+  // The first probe can land in the gap between turns.
+  if (hit === transcript) hit = document.elementFromPoint?.(x, top + height / 2)
+  if (!hit || hit === transcript || !transcript.contains(hit)) return
+  // Branch controls and the earlier-page button are rebuilt as turns arrive.
+  // The message immediately below them belongs to an immutable path node.
+  const following = hit.closest('.node-actions, [data-more-path]')?.nextElementSibling
+  if (following) return elementAnchor(transcript, following)
+  const block = hit.closest('.native-history-segment, .native-text, .protocol-block, .message, .native-exchange, .native-history-page') ?? hit
+  const offset = block.getBoundingClientRect().top - top
+  const line = caret?.getClientRect?.()
+  return () => {
+    if (!transcript.contains(block)) return
+    const current = line && caret && transcript.contains(caret.offsetNode) && caret.getClientRect()
+    const delta = current && line ? current.top - line.top + top : block.getBoundingClientRect().top - offset
+    return transcript.scrollTop + delta - transcript.getBoundingClientRect().top
+  }
 }
 
 export function createSessionPanel(pane: Pane, projectName: string, controller: SessionController,
@@ -67,6 +103,9 @@ export function createSessionPanel(pane: Pane, projectName: string, controller: 
     <div class="archive-banner" hidden><span>此会话已归档，仅供查看。</span><button type="button" data-restore-session>恢复会话</button></div>
     <div class="pane-notice notice" role="alert" hidden></div>
     <div class="transcript" role="log" aria-label="对话内容" aria-live="polite" tabindex="0" hidden></div>
+    <div class="transcript-navigation"><button type="button" class="follow-latest" aria-label="回到底部" title="回到底部" hidden>
+      <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14m-6-6 6 6 6-6"/></svg>
+    </button></div>
     <div class="run-history" role="tabpanel" aria-label="轨迹" tabindex="0" hidden inert></div>
     <div class="empty-state">
       <svg class="empty-logo" aria-hidden="true" viewBox="0 0 128 128"><use href="#agent--anybox-mark"/></svg>
@@ -101,6 +140,7 @@ export function createSessionPanel(pane: Pane, projectName: string, controller: 
   get('strong').textContent = '新建会话'
   get('small').textContent = projectName
   const transcript = get<HTMLElement>('.transcript'), messageInput = get<HTMLTextAreaElement>('textarea')
+  const latest = get<HTMLButtonElement>('.follow-latest')
   const runHistory = get<HTMLElement>('.run-history'), viewSwitch = get<HTMLElement>('.session-view-switch')
   const viewButtons = [...viewSwitch.querySelectorAll<HTMLButtonElement>('[data-view-mode]')]
   const compose = get<HTMLFormElement>('form'), cancel = get<HTMLButtonElement>('.cancel-button')
@@ -110,12 +150,20 @@ export function createSessionPanel(pane: Pane, projectName: string, controller: 
   const questionPanel = get<HTMLElement>('.question-panel'), questionText = get<HTMLElement>('.question-text')
   const questionOptions = get<HTMLElement>('.question-options'), defaultPlaceholder = messageInput.getAttribute('placeholder') ?? ''
   let questionKey = ''
-  let contentKey = '', savedScroll = { ...initialScroll }
+  let layout: readonly unknown[] = [], savedScroll = { ...initialScroll }, deferred = false
+  let dialoguePath: SessionSnapshot['path'] = []
   let dialogueAtBottom = initialScroll.dialogue === 0, dialogueNeedsBottom = dialogueAtBottom
+  let scrollRemainder = 0
   let dialogueScrollReady = false, runsScrollReady = false
+  let unseenRun: string | undefined, expandedControl: HTMLButtonElement | undefined
   let visibleMode: SessionViewMode = controller.snapshot().position.viewMode === 'runs' ? 'runs' : 'dialogue'
   let locateRunId: string | undefined
   const turns = new Map<string, MountedProtocolTurn>()
+  let visibleTurns = new Map<string, {
+    run?: RunView; events?: readonly RunEventView[]; toolContext?: ProtocolToolContext; view: ProtocolViewSnapshot
+  }>()
+  let runList: SessionSnapshot['runs'] | undefined, runsById = new Map<string, RunView>()
+  let branchChoices: readonly unknown[] = []
   let renderNodes: Node[] = []
   const active = isActive
   const listeners = new AbortController(), options = { signal: listeners.signal }
@@ -141,6 +189,83 @@ export function createSessionPanel(pane: Pane, projectName: string, controller: 
   }
   const measurable = (container: HTMLElement): boolean => !element.hidden && element.isConnected &&
     element.clientWidth > 0 && element.clientHeight > 0 && !container.hidden && container.clientWidth > 0 && container.clientHeight > 0
+  const canRender = () => !document.hidden && !element.hidden && (!element.isConnected || (element.clientWidth > 0 && element.clientHeight > 0))
+  const isReading = () => !dialogueAtBottom
+  const distanceToBottom = () => transcript.scrollHeight - transcript.clientHeight - transcript.scrollTop
+  const updateShortcut = (gap: number) => {
+    // The transcript has 32px of bottom padding. Small shifts pause auto-follow without adding a floating control.
+    // A held live frame can have unread output even a few pixels from the old bottom.
+    const held = unseenRun && turns.get(unseenRun)?.hasPending
+    if (dialogueAtBottom || !held && gap <= 32) unseenRun = undefined
+    const hidden = transcript.hidden || dialogueAtBottom || !held && gap <= 48
+    if (latest.hidden !== hidden) latest.hidden = hidden
+    const label = unseenRun ? '有新动态，回到底部' : '回到底部'
+    if (latest.title !== label) {
+      latest.title = label
+      latest.setAttribute('aria-label', label)
+      latest.classList.toggle('has-activity', Boolean(unseenRun))
+    }
+  }
+  const resume = () => {
+    dialogueAtBottom = true
+    scrollRemainder = 0
+    expandedControl = undefined
+    updateShortcut(0)
+    for (const id of visibleTurns.keys()) turns.get(id)?.follow?.()
+    transcript.scrollTop = transcript.scrollHeight
+    savedScroll.dialogue = transcript.scrollTop
+  }
+  const captureDialogue = (disclosure = false) => {
+    if (!dialogueScrollReady || !measurable(transcript)) return
+    const moved = transcript.scrollTop !== savedScroll.dialogue
+    if (moved && !disclosure) expandedControl = undefined
+    savedScroll.dialogue = transcript.scrollTop
+    const gap = distanceToBottom()
+    if (moved || disclosure) {
+      scrollRemainder = 0
+      if (gap <= 2 && !dialogueAtBottom) { resume(); return }
+      dialogueAtBottom = gap <= 2
+    }
+    updateShortcut(gap)
+  }
+  transcript.addEventListener('scroll', () => captureDialogue(), { ...options, passive: true })
+  latest.addEventListener('click', () => { resume(); transcript.focus({ preventScroll: true }) }, options)
+  const resize = typeof ResizeObserver === 'undefined' ? undefined : new ResizeObserver(() => {
+    if (listeners.signal.aborted || !dialogueScrollReady || document.hidden || deferred || !measurable(transcript)) return
+    if (dialogueAtBottom) {
+      transcript.scrollTop = transcript.scrollHeight
+      savedScroll.dialogue = transcript.scrollTop
+    }
+    updateShortcut(distanceToBottom())
+  })
+  resize?.observe(transcript)
+  document.addEventListener?.('visibilitychange', () => { if (deferred && canRender()) panel.render() }, options)
+  // Layout uses fractional pixels. Carry rounding across independently arriving answers,
+  // but never carry a clamp at the top or bottom into a later user scroll.
+  const positionDialogue = (top: number) => {
+    const target = top + (dialogueAtBottom ? 0 : scrollRemainder)
+    transcript.scrollTop = target
+    savedScroll.dialogue = transcript.scrollTop
+    const remainder = target - savedScroll.dialogue
+    scrollRemainder = Math.abs(remainder) < 1 ? remainder : 0
+  }
+  const preserveScroll = (mutate: () => void, prepend?: HTMLElement) => {
+    if (!measurable(transcript)) { mutate(); return }
+    captureDialogue()
+    // A disclosure can open on a short preview before the full text arrives asynchronously.
+    const pending = expandedControl && transcript.contains(expandedControl) ? expandedControl : undefined
+    // If the reader has reached the loading edge itself, anchor the following content.
+    // Otherwise the header above it can hold the edge in view and fetch the entire Run.
+    const edge = !dialogueAtBottom && !pending && prepend ? prepend.getBoundingClientRect() : undefined
+    const atEdge = edge && edge.bottom >= transcript.getBoundingClientRect().top
+    const anchor = pending ? elementAnchor(transcript, pending) : dialogueAtBottom || atEdge ? undefined : readingAnchor(transcript)
+    mutate()
+    const added = atEdge ? prepend!.getBoundingClientRect().height - edge.height : 0
+    positionDialogue(anchor?.() ?? (dialogueAtBottom ? transcript.scrollHeight : savedScroll.dialogue + added))
+    const gap = distanceToBottom()
+    if (pending && gap > 2) { dialogueAtBottom = false; expandedControl = undefined }
+    updateShortcut(gap)
+  }
   const selectMode = (mode: SessionViewMode): void => { panel.captureScroll(); controller.setViewMode(mode) }
   const treeContainer = get<HTMLElement>('.conversation-tree-panel'), treeToggle = get<HTMLButtonElement>('[data-toggle-tree]')
   treeContainer.id = `agent--conversation-tree-${pane.id}`
@@ -246,9 +371,11 @@ export function createSessionPanel(pane: Pane, projectName: string, controller: 
     messageInput.style.height = 'auto'
     if (messageInput.scrollHeight) messageInput.style.height = `${Math.min(messageInput.scrollHeight, 200)}px`
   }
+  const questionRenderKey = (state: ReturnType<SessionController['snapshot']>) =>
+    JSON.stringify([state.question, state.answering, Boolean(state.pending)])
   const renderQuestion = (state: ReturnType<SessionController['snapshot']>): void => {
     const question = state.question
-    const key = JSON.stringify([question?.runId, question?.requestId, question?.question, question?.options, state.answering])
+    const key = questionRenderKey(state)
     if (key === questionKey) return
     questionKey = key
     questionPanel.hidden = !question
@@ -261,9 +388,17 @@ export function createSessionPanel(pane: Pane, projectName: string, controller: 
     }))
     messageInput.setAttribute('placeholder', question ? '输入回答，按 Enter 发送' : defaultPlaceholder)
   }
+  // A trace refresh can have the next operation in memory while the previous question is still on screen.
+  const questionIsCurrent = () => {
+    if (questionKey === questionRenderKey(controller.snapshot())) return true
+    panel.render()
+    return false
+  }
   questionOptions.addEventListener('click', event => {
     const button = (event.target as HTMLElement).closest<HTMLButtonElement>('button[data-answer-option]')
-    if (button && !button.disabled && button.dataset.answerOption !== undefined) void controller.answerQuestion(button.dataset.answerOption)
+    if (button && !button.disabled && button.dataset.answerOption !== undefined && questionOptions.contains(button) && questionIsCurrent()) {
+      void controller.answerQuestion(button.dataset.answerOption)
+    }
   }, options)
   const updateSend = (): void => {
     const state = controller.snapshot()
@@ -279,16 +414,35 @@ export function createSessionPanel(pane: Pane, projectName: string, controller: 
     if (fileView.keydown(event) || skillPicker?.keydown(event)) return
     if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) { event.preventDefault(); compose.requestSubmit() }
   }, options)
-  compose.addEventListener('submit', event => { event.preventDefault(); if (!send.disabled) void controller.submit() }, options)
+  compose.addEventListener('submit', event => { event.preventDefault(); if (!send.disabled && questionIsCurrent()) void controller.submit() }, options)
   cancel.addEventListener('click', () => { const id = controller.snapshot().run?.id; if (id) void controller.cancel(id) }, options)
   emptyBranches.addEventListener('click', event => {
     const button = (event.target as HTMLElement).closest<HTMLButtonElement>('button[data-view-node]')
     if (button?.dataset.viewNode) void controller.navigate(button.dataset.viewNode)
   }, options)
+  let beforeDisclosure: ReturnType<typeof elementAnchor> | undefined
+  transcript.addEventListener('click', event => {
+    const button = (event.target as HTMLElement).closest<HTMLButtonElement>('.native-disclosure-toggle')
+    beforeDisclosure = button && measurable(transcript) ? elementAnchor(transcript, button) : undefined
+  }, { ...options, capture: true })
   const contentAction = (event: MouseEvent): void => {
     const button = (event.target as HTMLElement).closest<HTMLButtonElement>('button')
     if (!button) return
+    if (button.classList.contains('native-disclosure-toggle')) {
+      // The target handler has now changed the layout. Keep the clicked header at its old screen position.
+      const position = beforeDisclosure?.()
+      beforeDisclosure = undefined
+      if (position !== undefined) transcript.scrollTop = position
+      expandedControl = button.getAttribute('aria-expanded') === 'true' ? button : undefined
+      captureDialogue(true)
+      return
+    }
     const data = button.dataset
+    if (data.morePath) {
+      button.disabled = true
+      void controller.morePath().finally(() => { button.disabled = false })
+      return
+    }
     if (data.focusRun || data.showRun) {
       const id = data.focusRun ?? data.showRun!
       locateRunId = id
@@ -299,6 +453,7 @@ export function createSessionPanel(pane: Pane, projectName: string, controller: 
     if (data.compactContext) void controller.compactContext()
     if (data.viewNode) { selectMode('dialogue'); void controller.navigate(data.viewNode) }
     if (data.locateNode) { treeOpen = true; panel.render(); treeView.locate(data.locateNode) }
+    if (!data.editNode && !data.regenerateNode) return
     const node = controller.snapshot().path.find(item => item.id === (data.editNode ?? data.regenerateNode))
     if (node && !controller.snapshot().session?.archivedAt && controller.snapshot().session?.historyMode !== 'dialogue-v1' && data.editNode) void controller.navigate(node.parentId, node.input, node.images, node.files).then(() => messageInput.focus())
     if (node && data.regenerateNode) void controller.regenerate(node)
@@ -320,7 +475,7 @@ function imagePreview(image: ImageRef, index: number): HTMLAnchorElement {
   link.append(preview)
   return link
 }
-function addMessage(role: 'user' | 'assistant', content: string, isPending = false, images: readonly ImageRef[] = [], files: readonly FileRef[] = []): void {
+function messageElement(role: 'user' | 'assistant', content: string, isPending = false, images: readonly ImageRef[] = [], files: readonly FileRef[] = []): HTMLElement {
   const item = document.createElement('div')
   item.className = `message ${role}${isPending ? ' pending' : ''}`
   const label = document.createElement('span')
@@ -335,29 +490,28 @@ function addMessage(role: 'user' | 'assistant', content: string, isPending = fal
     images.forEach((image, index) => gallery.append(imagePreview(image, index)))
     item.append(gallery)
   }
-  renderNodes.push(item)
+  return item
 }
 
+  const messages = new WeakMap<SessionSnapshot['path'][number], { user: HTMLElement; assistant?: HTMLElement }>()
   const panel: SessionPanel = {
     element,
     resizeInput,
     closeContextUsage() { usageView.close(); modelPicker.close() },
     captureScroll() {
-      if (dialogueScrollReady && measurable(transcript)) {
-        savedScroll.dialogue = transcript.scrollTop
-        dialogueAtBottom = transcript.scrollHeight - transcript.clientHeight - transcript.scrollTop < 72
-      }
+      captureDialogue()
       if (runsScrollReady && measurable(traceScroll)) savedScroll.runs = traceScroll.scrollTop
       return { ...savedScroll }
     },
     restoreScroll(position) {
       savedScroll = { ...position }
+      if (deferred && canRender()) { panel.render(); return }
       if (measurable(transcript)) {
-        transcript.scrollTop = dialogueNeedsBottom ? transcript.scrollHeight : savedScroll.dialogue
-        savedScroll.dialogue = transcript.scrollTop
+        positionDialogue(dialogueNeedsBottom ? transcript.scrollHeight : savedScroll.dialogue)
         dialogueNeedsBottom = false
         dialogueScrollReady = true
-      }
+        updateShortcut(distanceToBottom())
+      } else latest.hidden = true
       if (measurable(traceScroll)) {
         traceScroll.scrollTop = savedScroll.runs ?? traceScroll.scrollHeight
         if (locateRunId) {
@@ -368,7 +522,10 @@ function addMessage(role: 'user' | 'assistant', content: string, isPending = fal
       }
     },
     render() {
-      panel.captureScroll()
+      if (!canRender()) { trajectory.suspend(); deferred = true; return }
+      if (!deferred) panel.captureScroll()
+      deferred = false
+      const anchor = !dialogueAtBottom && measurable(transcript) ? readingAnchor(transcript) : undefined
       const state = controller.snapshot()
       const workspaceLabel = get<HTMLElement>('.composer-workspaces'), bindings = state.session?.workspaceBindings ?? []
       workspaceLabel.hidden = bindings.length < 2
@@ -376,9 +533,9 @@ function addMessage(role: 'user' | 'assistant', content: string, isPending = fal
       workspaceLabel.title = bindings.map(item => `${item.name} · ${item.path}`).join('\n')
       const compaction = contextCompactionAction(state)
       usageView.render(contextUsage(state, models?.snapshot().models), compaction)
-      const tree = conversationTree(state)
       visibleMode = state.position.viewMode === 'runs' ? 'runs' : 'dialogue'
       const records = visibleMode === 'runs'
+      if (!records && !runHistory.hidden) trajectory.suspend()
       runHistory.hidden = !records
       runHistory.inert = !records
       compose.hidden = records
@@ -394,7 +551,8 @@ function addMessage(role: 'user' | 'assistant', content: string, isPending = fal
       treeToggle.setAttribute('aria-expanded', String(showTree))
       treeToggle.setAttribute('aria-label', showTree ? '关闭分支总览' : '打开分支总览')
       treeToggle.title = showTree ? '关闭分支总览' : '打开分支总览'
-      if (showTree) treeView.update(state, tree)
+      const openedTree = showTree ? conversationTree(state) : undefined
+      if (openedTree) treeView.update(state, openedTree)
       for (const button of viewButtons) {
         const selected = button.dataset.viewMode === visibleMode
         button.setAttribute('aria-selected', String(selected))
@@ -487,13 +645,14 @@ function addMessage(role: 'user' | 'assistant', content: string, isPending = fal
         hint.hidden = !hint.textContent
         if (state.images.length && !imageModelReady()) { hint.textContent = '当前模型不支持图片，请切换支持图片的模型，或移除图片后发送。'; hint.hidden = false }
       }
-      get('.branch-position').textContent = state.position.viewNodeId ? `第 ${state.path.length} 轮` : '会话起点'
+      get('.branch-position').textContent = !state.position.viewNodeId ? '会话起点'
+        : state.morePath ? `最近 ${state.path.length} 轮` : `第 ${state.path.length} 轮`
       get<HTMLButtonElement>('[data-go-root]').disabled = state.loading || !state.position.viewNodeId
       get<HTMLButtonElement>('[data-go-parent]').disabled = state.loading || !state.position.viewNodeId
       get('[data-more-children]').hidden = !state.moreChildren
-      const choices = JSON.stringify([readOnly, state.children.map(node => [node.id, node.input, node.images?.length])])
-      if (branchSelect.dataset.choices !== choices) {
-        branchSelect.dataset.choices = choices
+      const choices = [readOnly, state.children]
+      if (!unchanged(branchChoices, choices)) {
+        branchChoices = choices
         const placeholder = document.createElement('option')
         placeholder.value = ''
         placeholder.textContent = state.children.length ? `后续分支（${state.children.length}）` : '暂无后续分支'
@@ -532,26 +691,73 @@ function addMessage(role: 'user' | 'assistant', content: string, isPending = fal
       empty.classList.toggle('has-branches', !emptyBranches.hidden)
       get('.empty-state h2').textContent = state.loading ? '正在打开对话…' : readOnly ? state.session?.archivedAt ? '已归档会话' : '旧版会话历史' : state.children.length ? '从这里，继续你的想法' : activeCount ? 'Agent 正在思考…' : state.runs.length ? '你正在会话起点' : '有什么想法？'
       get('.empty-state > p').textContent = state.loading ? '正在读取会话内容。' : readOnly ? state.children.length ? '选择已有分支，查看保存的对话。' : state.session?.archivedAt ? '恢复此会话后可继续使用。' : '此会话仅供查看；请新建会话继续使用。' : state.children.length ? '选择已有分支，或输入消息开启新的分支。' : activeCount ? '当前任务正在运行，回答完成后即可查看。' : state.runs.length ? '输入消息，从这里开启一个新的分支。' : '从这里开始，与 Anybox Harness 一起完成。'
-      trajectory.update(state)
-      const key = JSON.stringify([state.path, state.children, state.runs, [...state.events], [...state.expanded], state.pending, state.position.focusedRunId, state.position.follow, state.busy, readOnly, state.session?.historyMode, [...state.views], state.traceLoading && [...state.traceLoading.states], state.summaries && [...state.summaries]])
-      if (key === contentKey) { panel.restoreScroll(savedScroll); return }
-      contentKey = key
-      const content = records ? runHistory : transcript
-      const focused = content.contains(document.activeElement) ? document.activeElement as HTMLButtonElement : undefined
+      if (records) {
+        trajectory.update(state)
+        panel.restoreScroll(savedScroll)
+        return
+      }
+      if (runList !== state.runs) {
+        runList = state.runs
+        runsById = new Map(runList.map(run => [run.id, run]))
+      }
+      // Path, Runs and event arrays are replaced by the controller. The surrounding maps are mutable.
+      // Compare only layout dependencies, then route new views directly to their mounted Turns.
+      const structure: unknown[] = [state.path, state.morePath, state.runs, state.children, state.pending, state.busy, state.loading, readOnly, state.session?.historyMode]
+      for (const node of state.path) {
+        const id = node.sourceRunId, marker = id && runsById.get(id)?.compactionId
+        structure.push(id && state.views.has(id), id && !state.views.has(id) && state.traceLoading?.states.get(id), marker && state.summaries?.get(marker))
+      }
+      for (const run of progressRuns) structure.push(run.id, run.status, run.compactionId && state.summaries?.get(run.compactionId))
+      const previousTurns = visibleTurns
+      const updateTurn = (runId: string): MountedProtocolTurn | undefined => {
+        const view = state.views.get(runId)
+        if (!view) return
+        const run = runsById.get(runId), events = state.events.get(runId)
+        const readiness = toolContextReadiness(state.traceLoading?.states.get(runId), Boolean(events))
+        const previous = visibleTurns.get(runId)
+        const sameFacts = previous && previous.run === run && previous.events === events &&
+          (!run || previous.toolContext?.runStatus === run.status && previous.toolContext.readiness === readiness)
+        let turn = turns.get(runId)
+        if (sameFacts && previous.view === view) return turn
+        const module = getProtocolWebModule(view.protocolId)
+        if (!module) return
+        const shown = previousTurns.get(runId)
+        if (!dialogueAtBottom && shown && (active(shown.run) || shown.view.status === 'provisional') &&
+          (view.viewRevision > shown.view.viewRevision || shown.view.status !== view.status ||
+            run && shown.run && run.revision > shown.run.revision)) unseenRun = runId
+        const toolContext = sameFacts ? previous.toolContext : run ? protocolToolContext(run, events ?? [], readiness) : undefined
+        const turnOptions = { toolContext, presentation: 'compact' as const, history: controller.readHistory, preserveScroll,
+          reading: isReading(), viewport: transcript, isReading }
+        if (!turn) { turn = module.mount(view, turnOptions); turns.set(runId, turn) }
+        else turn.update(view, turnOptions)
+        visibleTurns.set(runId, { run, events, toolContext, view })
+        return turn
+      }
+      const prepended = state.path.length - dialoguePath.length
+      const oldHeight = prepended > 0 && dialoguePath.length && dialoguePath[0]?.id === state.path[prepended]?.id
+        ? transcript.scrollHeight : undefined
+      dialoguePath = state.path
+      const restoreDialogue = () => {
+        if (unseenRun && !visibleTurns.has(unseenRun)) unseenRun = undefined
+        if (expandedControl && !transcript.contains(expandedControl)) expandedControl = undefined
+        if (dialogueAtBottom) dialogueNeedsBottom = true
+        else savedScroll.dialogue = anchor?.() ?? savedScroll.dialogue + (oldHeight === undefined ? 0 : transcript.scrollHeight - oldHeight)
+        panel.restoreScroll(savedScroll)
+      }
+      if (unchanged(layout, structure)) {
+        for (const id of visibleTurns.keys()) updateTurn(id)
+        restoreDialogue()
+        return
+      }
+      layout = structure
+      visibleTurns = new Map()
+      const tree = openedTree ?? conversationTree(state)
+      const focused = transcript.contains(document.activeElement) ? document.activeElement as HTMLButtonElement : undefined
       const focusedData = focused && Object.keys(focused.dataset).length ? JSON.stringify(focused.dataset) : undefined
       renderNodes = []
       const appendTurn = (runId: string | null): boolean => {
-        if (!runId) return false
-        const view = state.views.get(runId)
-        if (!view) return false
-        const module = getProtocolWebModule(view.protocolId)
-        if (!module) return false
-        let turn = turns.get(runId)
-        const run = state.runs.find(value => value.id === runId)
-        const toolContext = run ? protocolToolContext(run, state.events.get(runId) ?? [],
-          toolContextReadiness(state.traceLoading?.states.get(runId), state.events.has(runId))) : undefined
-        if (!turn) { turn = module.mount(view, { toolContext, presentation: 'compact' }); turns.set(runId, turn) }
-        else turn.update(view, { toolContext, presentation: 'compact' })
+        const turn = runId && updateTurn(runId)
+        if (!turn) return false
         renderNodes.push(turn.element)
         return true
       }
@@ -564,14 +770,24 @@ function addMessage(role: 'user' | 'assistant', content: string, isPending = fal
       }
       /** A Run that started from a summary shows where the model's view of the conversation begins. */
       const appendMarker = (runId: string | null | undefined): void => {
-        const id = state.runs.find(value => value.id === runId)?.compactionId
+        const id = runId && runsById.get(runId)?.compactionId
         if (id) renderNodes.push(compactionMarker(id, state.summaries?.get(id)))
+      }
+      if (state.morePath) {
+        const earlier = action('加载更早的对话', 'morePath', 'true')
+        earlier.disabled = state.loading
+        renderNodes.push(earlier)
       }
       for (const node of state.path) {
         appendMarker(node.sourceRunId)
-        addMessage('user', node.input, false, node.images, node.files)
+        let message = messages.get(node)
+        if (!message) {
+          message = { user: messageElement('user', node.input, false, node.images, node.files) }
+          messages.set(node, message)
+        }
+        renderNodes.push(message.user)
         if (!appendTurn(node.sourceRunId)) {
-          if (state.session?.historyMode === 'dialogue-v1') addMessage('assistant', node.output)
+          if (state.session?.historyMode === 'dialogue-v1') renderNodes.push(message.assistant ??= messageElement('assistant', node.output))
           else {
             const message = document.createElement('p'), loading = node.sourceRunId ? state.traceLoading?.states.get(node.sourceRunId) : undefined
             message.className = 'native-display-missing streaming-label'; message.setAttribute('role', 'status')
@@ -605,7 +821,7 @@ function addMessage(role: 'user' | 'assistant', content: string, isPending = fal
       }
       for (const run of progressRuns) {
         appendMarker(run.id)
-        addMessage('user', run.input, false, run.images, run.files)
+        renderNodes.push(messageElement('user', run.input, false, run.images, run.files))
         if (isUnsuccessful(run)) {
           const label = document.createElement('p'); label.className = 'streaming-label'; label.setAttribute('role', 'status')
           label.textContent = `${run.status === 'failed' ? '运行失败' : run.status === 'cancelled' ? '已取消' : '意外中断'} · 已保留未完成内容`
@@ -617,8 +833,17 @@ function addMessage(role: 'user' | 'assistant', content: string, isPending = fal
           renderNodes.push(label)
         }
       }
-      if (state.pending && !state.runs.some(item => item.id === state.pending?.runId)) addMessage('user', state.pending.input, true, state.pending.images, state.pending.files)
+      if (state.pending && !state.runs.some(item => item.id === state.pending?.runId)) renderNodes.push(messageElement('user', state.pending.input, true, state.pending.images, state.pending.files))
       // Move only changed siblings; protocol components retain their DOM and local state.
+      let detached = turns.size - visibleTurns.size
+      if (detached > 64) {
+        for (const [id, turn] of turns) {
+          if (visibleTurns.has(id)) continue
+          turn.dispose()
+          turns.delete(id)
+          if (--detached <= 64) break
+        }
+      }
       const retainedNodes = new Set(renderNodes)
       for (const child of Array.from(transcript.childNodes)) if (!retainedNodes.has(child)) child.remove()
       let cursor: ChildNode | null = transcript.firstChild
@@ -627,13 +852,18 @@ function addMessage(role: 'user' | 'assistant', content: string, isPending = fal
         else transcript.insertBefore(node, cursor)
       }
       while (cursor) { const next: ChildNode | null = cursor.nextSibling; cursor.remove(); cursor = next }
-      if (dialogueAtBottom) dialogueNeedsBottom = true
-      panel.restoreScroll(savedScroll)
-      if (focused?.isConnected && content.contains(focused)) focused.focus({ preventScroll: true })
-      else if (focusedData) [...content.querySelectorAll('button')].find(button => JSON.stringify(button.dataset) === focusedData)?.focus({ preventScroll: true })
+      restoreDialogue()
+      if (focused?.isConnected && transcript.contains(focused)) focused.focus({ preventScroll: true })
+      else if (focusedData) [...transcript.querySelectorAll('button')].find(button => JSON.stringify(button.dataset) === focusedData)?.focus({ preventScroll: true })
     },
     setProjectName(name) { get('small').textContent = name; element.setAttribute('aria-label', `${name} · 会话 ${(splitScopedId(pane.sessionId)?.id ?? pane.sessionId).slice(0, 8)}`) },
-    dispose() { const scroll = panel.captureScroll(); fileView.dispose(); skillPicker?.dispose(); trajectory.dispose(); treeView.dispose(); listeners.abort(); for (const turn of turns.values()) turn.dispose(); turns.clear(); markers.clear(); return scroll },
+    dispose() {
+      const scroll = panel.captureScroll()
+      fileView.dispose(); skillPicker?.dispose(); trajectory.dispose(); treeView.dispose(); resize?.disconnect(); listeners.abort()
+      for (const turn of turns.values()) turn.dispose()
+      turns.clear(); visibleTurns.clear(); markers.clear(); runsById.clear()
+      return scroll
+    },
   }
   panel.render()
   return panel

@@ -17,7 +17,7 @@ import { mcpEnvironmentServiceKey } from '../packages/app-harness/dist/core/tool
 import { controlledModels, deferred } from './helpers/controlled-models.mjs'
 
 const agents = [{ id: 'assistant', modelId: 'default', instructions: 'Test.' }]
-async function fixture(t) {
+async function fixture(t, integration) {
   const directory = await mkdtemp(join(tmpdir(), 'anybox-product-runtime-'))
   const root = new Context()
   const config = parseHarnessServerConfig({ ANYBOX_HARNESS_DATABASE: join(directory, 'harness.sqlite'), ANYBOX_MODELS_DATABASE: join(directory, 'models.sqlite') })
@@ -27,7 +27,7 @@ async function fixture(t) {
     openEntry(namespace, id) { const key = `${namespace}:${id}`; return {
       getPassword: async () => secrets.get(key), setPassword: async value => { secrets.set(key, value) }, deleteCredential: async () => secrets.delete(key),
     } },
-  } })
+  } }, integration)
   t.after(async () => { runtime.closeAdmission(); await runtime.awaitIdle(); await root.fiber.dispose(); await rm(directory, { recursive: true, force: true }) })
   return { root, config, runtime, directory }
 }
@@ -123,6 +123,31 @@ test('Run admission protects preparation and real exit, and installation close l
   assert.equal(root.get('harness.runs'), undefined)
   assert.equal(root.get('computer.worker'), undefined); assert.equal(root.get('harness.computer-operations'), undefined)
   assert.equal(root.fiber.state, FiberState.ACTIVE)
+})
+
+test('the stop guard and shutdown resolve the bound Run admission service', async t => {
+  const bound = 'test.harness-admission'
+  let guard
+  const { root, runtime } = await fixture(t, { serviceBindings: { [runAdmissionServiceKey]: bound },
+    registerStopGuard(callback) { guard = callback; return () => { guard = undefined } } })
+  await runtime.open()
+  const port = root.get(bound)
+  const pending = root.get('harness.runs').startRun({ sessionId: 'missing', parentNodeId: null, input: 'test', idempotencyKey: 'test' })
+  const busy = port.busy(), pause = guard()
+  pause?.()
+  await assert.rejects(pending, /unknown session/)
+  assert.equal(busy, true)
+  assert.equal(pause, undefined)
+  await root.get('harness.runs').waitRun('missing')
+  const resume = port.pauseIfIdle()
+  assert.equal(typeof resume, 'function')
+  resume()
+  const close = port.closeAdmission.bind(port)
+  let closed = 0
+  port.closeAdmission = () => { closed++; close() }
+  runtime.closeAdmission()
+  assert.equal(closed, 1)
+  assert.equal(port.pauseIfIdle(), undefined)
 })
 
 test('startup failure cleans every registered Fiber and effect, and requires explicit retry', async () => {

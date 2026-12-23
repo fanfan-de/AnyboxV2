@@ -28,7 +28,7 @@ async function promptly(work) {
   finally { clearTimeout(timer) }
 }
 
-test('worker authorization and orphan draining do not block another Run wait; abort detaches recovery observers without cancelling worker execution', { timeout: 10000 }, async t => {
+async function recoveringWorker(t) {
   const directory = realpathSync(mkdtempSync(join(tmpdir(), 'anybox-run-wait-'))), root = new Context()
   const enumeration = deferred(), releaseEnumeration = deferred(), authorizing = deferred(), releaseAuthorization = deferred(), draining = deferred(), releaseDrain = deferred()
   let closing
@@ -94,6 +94,31 @@ test('worker authorization and orphan draining do not block another Run wait; ab
   await root.installComponent(createRunComponent(inputs, agents))
   const runs = root.get('harness.runs')
   await enumeration.promise
+  return { root, runs, worker, finished, currentRecords, releaseEnumeration, authorizing, releaseAuthorization, draining, releaseDrain,
+    get executions() { return executions }, get cancellations() { return cancellations },
+    close() { return closing ??= root.fiber.dispose() } }
+}
+
+for (const boundary of ['enumeration', 'worker authorization']) {
+  test(`closing during ${boundary} drains the original Computer scope without another tool execution`, { timeout: 10000 }, async t => {
+    const f = await recoveringWorker(t)
+    if (boundary === 'worker authorization') { f.releaseEnumeration.resolve(); await f.authorizing.promise }
+    f.root.get('harness.run-admission').closeAdmission()
+    f.releaseEnumeration.resolve()
+    f.releaseAuthorization.resolve()
+    const recovered = await f.runs.waitRun('recovering')
+    assert.equal(recovered.status, 'cancelled')
+    assert.equal(recovered.resultNodeId, undefined)
+    assert.equal(f.executions, 1)
+    assert.equal(f.worker.records.get('recovering:computer-cancel').state, 'succeeded')
+    assert.equal(f.worker.records.get('recovering:computer-close-scope').state, 'succeeded')
+    assert.equal((await f.currentRecords.getRunExecution('recovering')).toolCalls, 1)
+  })
+}
+
+test('worker authorization and orphan draining do not block another Run wait; abort detaches recovery observers without cancelling worker execution', { timeout: 10000 }, async t => {
+  const f = await recoveringWorker(t)
+  const { root, runs, worker, finished, currentRecords, releaseEnumeration, authorizing, releaseAuthorization, draining, releaseDrain } = f
   const beforeReady = new AbortController(), beforeReadyWait = runs.waitRun('finished', beforeReady.signal), firstReason = new Error('detach before registration')
   const firstRejected = assert.rejects(beforeReadyWait, error => error === firstReason)
   beforeReady.abort(firstReason); await promptly(firstRejected)
@@ -103,17 +128,17 @@ test('worker authorization and orphan draining do not block another Run wait; ab
   const secondRejected = assert.rejects(recoveryWait, error => error === secondReason)
   await new Promise(resolve => setImmediate(resolve))
   duringHandoff.abort(secondReason); await promptly(secondRejected)
-  assert.equal(cancellations, 0); assert.equal(executions, 1)
+  assert.equal(f.cancellations, 0); assert.equal(f.executions, 1)
   assert.equal(worker.records.get('original-operation').executeCount, 1)
   assert.equal((await currentRecords.getRun('recovering')).status, 'running')
   releaseAuthorization.resolve()
   const recovered = await promptly(runs.waitRun('recovering'))
   assert.equal(recovered.status, 'completed'); assert.equal(recovered.output, 'original answer')
-  assert.equal(executions, 1); assert.equal(cancellations, 0)
+  assert.equal(f.executions, 1); assert.equal(f.cancellations, 0)
   assert.equal((await currentRecords.getRunExecution('recovering')).toolCalls, 1)
   assert.equal((await root.get('harness.sessions').getRunEvents('recovering')).filter(event => event.kind === 'terminal').length, 1)
   let closed = false
-  closing = root.fiber.dispose().then(() => { closed = true })
+  const closing = f.close().then(() => { closed = true })
   await new Promise(resolve => setImmediate(resolve))
   assert.equal(closed, false, 'component exit must still join the independent orphan drain')
   releaseDrain.resolve(); await closing

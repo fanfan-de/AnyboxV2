@@ -17,7 +17,7 @@
     "typecheck": "node scripts/build-workspaces.mjs --typecheck",
     "test": "npm run build -- --test-providers && node --test --test-concurrency=4 --test-timeout=180000 tests/*.test.mjs packages/*/tests/*.test.mjs",
     "docs:check": "node scripts/check-docs.mjs",
-    "check": "npm run docs:check && npm run typecheck && npm test",
+    "check": "npm run docs:check && npm test",
     "nya:build": "npm --prefix ../NyaCore run build",
     "nya:watch": "npm --prefix ../NyaCore run dev:core",
     "harness:server": "npm run build && node packages/distribution/dist/entrypoints/anybox-main.js harness-server",

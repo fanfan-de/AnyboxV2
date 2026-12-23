@@ -37,13 +37,19 @@ program 的退出报告在新 Run 每次干净退出时给出 `estimatedContinua
 
 首次执行按协议编码固定 Prompt、当前输入与工具声明；有父历史时只编码新增输入，工具和原生上下文由恢复状态提供。program 的 `execute(host)` 最多调用一次，通过 `createExchangeRunner` 运行协议 Loop。共享管道只负责准备交换、把请求和结果交给 host.perform、串行工具及安全展示，不决定停止语义。
 
-工具调用先经过纯名称/参数批次预检。原生调用 ID 必须合法、唯一且在长度上限内；在此基础上，未知或未选择的调用名、已选择工具的参数 schema 错误会作为可修正反馈交回模型，继续由各协议编码下一轮工具结果，而不立即终止 Run。反馈保持每个原始 ID；整批中已经合法的同伴调用也返回 `batch-rejected`，整批不产生工具资源、工具操作声明或业务副作用。调用名精确匹配本 Session 固定声明。多工作区会话在声明中保存每台 Computer 的模型别名，例如 `main__exec_command`。四种协议的工具调用、结果配对和跨 API 历史都沿用该别名。原契约负责参数校验，分派器依据受信映射选择工作区。
+工具调用先经过纯名称/参数批次预检。原生调用 ID 必须合法、在同一批内唯一且在长度上限内。未知或未选择的调用名、已选择工具的参数 schema 错误会作为可修正反馈交回模型，继续由各协议编码下一轮工具结果。反馈保持每个原始 ID，整批中已经合法的同伴调用也返回 `batch-rejected`，整批不产生工具资源、工具操作声明或业务副作用。调用名精确匹配本 Session 固定声明。多工作区会话在声明中保存每台 Computer 的模型别名，例如 `main__exec_command`。四种协议的工具调用、结果配对和跨 API 历史都沿用该别名。原契约负责参数校验，分派器依据受信映射选择工作区。
+
+仅在本轮输入启用[内置提问](run-runtime.md#向用户提问)时，预检还要求 `ask_user.question` 去掉首尾空白后有内容。纯空白返回 `invalid-arguments`，提示模型补充问题正文，计入同一纠错额度。同名环境工具仍按自身声明校验。此规则保留 v1 声明和受管工具指纹。恢复时若回放响应的 exchangeId 与已登记批次一致，该批次可能已执行部分调用，须交给 Runtime 按原操作接续，不能将整批报告为未执行。
 
 反馈 JSON 为 `{error:{code:'invalid-tool-request',reason,message,executed:false,availableTools,schema?}}`。reason 是 `unknown-tool`、`invalid-arguments` 或同批同伴的 `batch-rejected`；message 使用固定说明，availableTools 是实际声明的精确调用名，已选择工具的参数错误附相应 schema。Responses/Chat/Gemini 按原生工具结果结构传回 JSON，Anthropic 同时设置 `is_error:true`。缺失、重复、过长或损坏 ID、损坏原生响应/参数 JSON 仍为致命错误；存储、工具执行、超时、取消及清理故障不转换为预检反馈，也不自动重试副作用。
 
 每个 Run 最多返回三批预检拒绝反馈，第四批拒绝以 `invalid-tool-request` 结束；成功批次不重置累计数。计数位于既有不透明 protocolCursor 的可选 `toolRequestCorrections` 字段，旧游标缺省为零，并随下一次模型响应原子保存。恢复最后耐久响应时从已保存额度开始；在下一请求登记前崩溃会确定性地产生同一拒绝，不重复消耗额度，进入 model-pending 后仍不重发未知模型请求。该续轮语义写为 Loop 1.4.0，兼容读取 1.0.0 至 1.4.0，不新增数据库 schema、服务或组件。
 
 共享交换管道在 prepare 后立即发布白名单输入投影，响应增量及最终替换保留同一 exchange 的 inputs。持久记录投影按 exchange 合并 request/response，只有请求的失败也可展示。`projectNativeRequest` 只读取各协议明确的文本位置；确实包含初始化内容的首请求以接受时 Prompt 快照的 kind 区分 system/context，继承的 Prompt 不附加到后代的增量请求。工具返还、assistant 续轮、图片编码及未知内容块不成为用户文本；本轮 task-template 已执行一次，投影直接读取实际编码文本。没有快照的旧样本按明确原生 role 保守显示。
+
+[流式合并](../../../packages/app-harness/src/core/protocol-agents/stream-batch.ts)由当前模型调用持有，在构造整轮快照前，按协议将可公开的连续文本归入一批。首段和正文、推理之间的切换立即发布。后续正文等待最多 50 ms，推理等待最多 100 ms。定时器从该批首个待发事件起算，累计到 256 个事件或 16,000 个 UTF-16 代码单元则提前发布。工具、用量、状态等事件即时合入。完整响应校正临时展示，失败时发布已有的可展示片段，取消或调用退出撤销定时器和监听器。模型请求、落盘和退出边界不依赖显示节奏。见[合并与并发测试](../../../packages/app-harness/tests/stream-batch.test.mjs)。
+
+被裁过的正文、推理和摘要可带 `textOffset`，表示此字段首个保留字符在原文中的 UTF-16 偏移。只有追加事件继承偏移，完整替换重新计算。保留尾段时避开代理对中间位置。[历史页与分段](../../../packages/app-harness/src/core/protocol-agents/history.ts)复用四协议的输出白名单，查询范围见 [HTTP 手册](../web/harness-http.md#长任务回看)。
 
 inputs 与响应共用既有 48KiB 展示预算和唯一截断提示，裁剪后移除无法定位到正文的引用。展示信封仍为 1，`viewSchemaVersion` 为 2；四个协议各自定义带协议前缀的内容类型、纯投影和流式归约，公共层只固定分派、管理 exchange 与预算，不把语义不同的内容归并为 text/reasoning/tool/status。实时与持久投影使用相同身份和结构，保留父子顺序、消息阶段和原生停止状态；诊断仅显示已保存的白名单部分输出或状态。原生完整事实及私有 continuation 仍归 execution/Session，展示不作为恢复依据，不升级驱动、Loop 或原生记录版本。
 

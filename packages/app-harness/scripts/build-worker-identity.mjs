@@ -1,12 +1,13 @@
 import { createHash } from 'node:crypto'
-import { createRequire } from 'node:module'
+import { createRequire, isBuiltin } from 'node:module'
 import { readFile, readdir, realpath, mkdir, rename, rm, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { build } from 'esbuild'
 
 const root = fileURLToPath(new URL('..', import.meta.url))
 const receipt = join(root, 'dist/core/computer/worker-build.json')
-const hash = createHash('sha256').update('anybox-computer-worker-build-1\n')
+const hash = createHash('sha256').update('anybox-computer-worker-build-2\n')
 const skipped = new Set(['node_modules', 'src', 'scripts', 'test', 'tests', 'docs', 'examples', 'coverage', '.git', '.github', '.vscode'])
 
 async function include(path, label) {
@@ -36,14 +37,33 @@ async function dependency(name, parent, optional) {
   if (!optional) throw new Error(`Missing worker build dependency: ${name}`)
 }
 
-// The code loaded by a worker and its installed production dependencies determine
-// compatibility. Hash actual output bytes, including Nya and native executables;
-// timestamps, checkout paths, source maps and the receipt itself do not participate.
+// Trace both ends of local Computer calls. The CLI loads the server and client
+// lazily. The authority also constructs submissions and routes them to the client.
+// Use the graph only for discovery: hash shipped bytes, never a synthetic bundle.
+const main = 'dist/entrypoints/computer-worker-main.js'
+const { metafile, warnings } = await build({
+  absWorkingDir: root, entryPoints: [main, 'dist/core/computer/operations-component.js', 'dist/core/computer/worker-router.js'],
+  platform: 'node', format: 'esm', bundle: true, packages: 'external', treeShaking: false,
+  outdir: 'dist', write: false, metafile: true, logLevel: 'silent',
+  logOverride: { 'unsupported-dynamic-import': 'warning', 'unsupported-require-call': 'error' },
+})
+for (const { id, location, text } of warnings) {
+  // Only the device owner's external --tools module is chosen at runtime.
+  if (id === 'unsupported-dynamic-import' && location?.file === main &&
+    location.lineText.slice(location.column).startsWith('import(pathToFileURL(path).href)')) continue
+  throw new Error(`Untracked worker dependency (check dynamic imports) in ${location?.file}: ${text}`)
+}
 await include(join(root, 'package.json'), '@anybox/app-harness/package.json')
-await tree(join(root, 'dist/core'), '@anybox/app-harness/dist/core')
-await include(join(root, 'dist/entrypoints/computer-worker-main.js'), '@anybox/app-harness/dist/entrypoints/computer-worker-main.js')
-const seeds = ['@anybox/api-key-manager', '@anybox/application-api', '@anybox/computer-protocol', '@anybox/computer-runtime', '@anybox/computer-tools', '@anybox/execution-environments', '@anybox/storage-sqlite', '@anybox/tool-api', '@nya/core', 'sharp']
-const queue = seeds.map(name => ({ name, parent: root, label: name, optional: false })), visited = new Set()
+const seeds = new Set()
+for (const path of Object.keys(metafile.inputs).sort()) {
+  if (!path.startsWith('dist/')) throw new Error(`Worker code outside application output: ${path}`)
+  await include(join(root, path), `@anybox/app-harness/${path}`)
+  for (const item of metafile.inputs[path].imports) {
+    if (item.external && !isBuiltin(item.path)) seeds.add(item.path.split('/').slice(0, item.path.startsWith('@') ? 2 : 1).join('/'))
+  }
+}
+// Installed packages may locate native helpers and platform modules dynamically.
+const queue = [...seeds].sort().map(name => ({ name, parent: root, label: name, optional: false })), visited = new Set()
 for (let index = 0; index < queue.length; index++) {
   const item = queue[index], found = await dependency(item.name, item.parent, item.optional)
   if (!found || visited.has(found.location)) continue

@@ -3,14 +3,14 @@ import { assertRunGrants } from '@anybox/execution-environments/bindings'
 import { environmentError, type ExecutionEnvironmentManager } from '@anybox/execution-environments'
 import { modelsSettingsServiceKey, nativeSearchTool, type ModelsSettingsService } from '@anybox/models'
 import type { FileContent } from '../project-files/domain.js'
-import { skillsServiceKey, type SkillsPort } from '../skill/port.js'
+import { skillsServiceKey, type SkillDocument, type SkillsPort } from '../skill/port.js'
 import { prepareRunSkills, runSkills, skillSelection, withSkillTools } from '../skill/runtime.js'
 import { runBuiltinTools, withRunTools } from './builtin-tools.js'
-import { prepareRunQuestions, type QuestionAnswer } from './questions.js'
+import { prepareRunQuestions, type QuestionAnswer, type QuestionTarget } from './questions.js'
 import { inheritPortableScriptResults, inheritScriptResults, prepareRunScripts, scriptResults } from './scripts.js'
 import { scriptsServiceKey, type ScriptsPort } from '../script/port.js'
 import { describeToolResults } from '../tool-environments/results.js'
-import { legacyToolEnvironmentSnapshot } from '../tool-environments/history.js'
+import { legacyToolEnvironmentSnapshot, usesComputer } from '../tool-environments/history.js'
 import { mcpEnvironmentServiceKey } from '../tool-environments/mcp.js'
 import type { McpEnvironmentPort } from '@anybox/mcp-environment'
 import type { Component } from '@nya/core'
@@ -21,7 +21,7 @@ import type { RuntimeInputs } from '../contracts.js'
 import type { AgentDefinition } from '../agent/domain.js'
 import { agentPromptServiceKey } from '../agent/prompt-binding-component.js'
 import type { AgentPromptPort } from '../agent/prompt-binding-component.js'
-import { modelFailure, normalizeModelFailure } from './model.js'
+import { isModelFailure, modelFailure, normalizeModelFailure } from './model.js'
 import { validateToolSelection, legacyToolSelection } from '../tool/catalog.js'
 import { computerToolTarget, createComputerRunPreparation } from '../tool-environments/computer.js'
 import { projectServiceKey } from '../project/component.js'
@@ -35,7 +35,7 @@ import type { RunRuntimePort, RunCancelReason } from './runtime-component.js'
 import { protocolAgentServiceKey, runResumeCheckpoint } from './program.js'
 import type { ApplicationHistory, NativeHistory, ProtocolAgentPort, PrepareRunInput, PreparedRunProgram, NativeInitialization, NativeRunInput, RunResumeRecord } from './program.js'
 import { sessionServiceKey, sessionRunServiceKey } from '../session/port.js'
-import type { SessionPort, SessionRunPort } from '../session/port.js'
+import type { RunResumeCandidate, SessionPort, SessionRunPort } from '../session/port.js'
 import { createWaiters } from './waiters.js'
 import { computerOperationsServiceKey, type ComputerOperationsPort } from '../computer/operations-port.js'
 import { unitAttachmentsServiceKey } from '../unit/port.js'
@@ -60,7 +60,7 @@ export interface RunPort {
   startRun(input: RunInput): Promise<Run>
   cancelRun(id: string): Promise<Run | undefined>
   /** Answers the ask_user call that is waiting in an active Run. */
-  answerQuestion(runId: string, requestId: string, answer: string): Promise<QuestionAnswer>
+  answerQuestion(runId: string, target: QuestionTarget, answer: string): Promise<QuestionAnswer>
   waitRun(id: string, signal?: AbortSignal): Promise<Run | undefined>
   getView(id: string): JsonValue | undefined
 }
@@ -85,6 +85,26 @@ function serializedBytes(items: readonly unknown[]): number {
 
 function incompatibleHistory(error: unknown): boolean {
   return error instanceof Error && 'code' in error && error.code === 'history-incompatible'
+}
+
+// A claimed Run still needs its original scopes drained even if no exchange
+// can be prepared. A partially prepared program retains its own exit and lease.
+function cleanupOnlyProgram(resume: RunResumeRecord, signal: AbortSignal, error?: unknown, prepared?: PreparedRunProgram): PreparedRunProgram {
+  const { modelSnapshot, protocolBinding: binding, nativeInput: input } = resume.run
+  if (modelSnapshot?.schemaVersion !== 3 || !binding || !input) throw modelFailure('model-unavailable')
+  return {
+    binding, modelSnapshot, initialization: resume.initialization, input, signal,
+    async execute() {
+      return { kind: 'failed', category: 'dependency-unavailable', error: isUnitError(error)
+        ? 'accepted Run is bound to a unit attachment that is no longer valid'
+        : 'accepted Run cannot resume with the available protocol execution' }
+    },
+    async close() {
+      const report = prepared ? await prepared.close() : { records: [], checkpoint: runResumeCheckpoint(resume), cleanup: 'completed' as const }
+      return isModelFailure(error) && error.category === 'cleanup-failure' ? { ...report, cleanup: 'failed' } : report
+    },
+    release() { prepared?.release() },
+  }
 }
 
 /** Admission owns a prepared program until the Runtime synchronously accepts it. */
@@ -139,101 +159,125 @@ export function createRunComponent(inputs: RuntimeInputs, agents: readonly Agent
         }
       }
       const waitFor = createWaiters<Run>()
-      const waitForRecoveryReady = createWaiters<readonly Promise<unknown>[]>()
-      let accepting = true, pauseCount = 0
-      const resumeOne = async (candidate: RunResumeRecord): Promise<Run> => {
-        const id = candidate.run.id, controller = new AbortController()
-        opening.add(controller); owned.add(id)
-        let program: PreparedRunProgram | undefined, transferred = false, resumed: RunResumeRecord | undefined
+      const waitForRecoveryReady = createWaiters<void>()
+      let pauseCount = 0
+      const shutdown = new AbortController()
+      const isClosed = () => shutdown.signal.aborted || isHarnessServerClosing()
+      const shutdownReason = (): RunCancelReason => isHarnessServerClosing() || shutdown.signal.reason === 'owner-disposed'
+        ? 'owner-disposed' : 'dependency-unavailable'
+      // Register each branch as it starts. Neither a rejected sibling nor a later
+      // synchronous setup failure can detach it from the admission/exit barrier.
+      const trackRecovery = (task: Promise<unknown>) => {
+        admissions.add(task)
+        void task.then(() => admissions.delete(task), error => { cleanupFailures.push(error); admissions.delete(task) })
+      }
+      const closePrepared = async (program: PreparedRunProgram) => {
         try {
-          resumed = await records.claimRunResume(id, candidate.state.runOwnerEpoch, inputs.now())
-          if (resumed.initialization.schemaVersion !== 3 || resumed.initialization.toolEnvironments.environments.some(environment => environment.environmentId === 'computer')) {
-            await deps[computerOperationsServiceKey].authorizeRun(id,resumed.state.runOwnerEpoch,controller.signal)
+          const report = await program.close()
+          if (report.cleanup === 'completed') return report
+        } catch { /* Report the same cleanup failure for a rejected close and a failed exit. */ }
+        const failure = modelFailure('cleanup-failure')
+        cleanupFailures.push(failure)
+        throw failure
+      }
+      const discard = async (program: PreparedRunProgram) => {
+        try { await closePrepared(program) } finally { program.release() }
+      }
+      const prepareRecovery = async (resume: RunResumeRecord, signal: AbortSignal): Promise<{
+        program: PreparedRunProgram; skillDocuments?: readonly SkillDocument[]
+      }> => {
+        const { run, initialization, access, state } = resume
+        let program: PreparedRunProgram | undefined
+        try {
+          signal.throwIfAborted()
+          if (usesComputer(initialization)) {
+            await deps[computerOperationsServiceKey].authorizeRun(run.id, state.runOwnerEpoch, signal)
           }
-          if (resumed.initialization.schemaVersion === 3) {
+          if (initialization.schemaVersion === 3) {
             if (!environments) throw modelFailure('dependency-unavailable')
-            environments.validate(resumed.initialization.toolEnvironments)
+            environments.validate(initialization.toolEnvironments)
           }
-          // A revoked or re-scoped unit attachment never rebinds silently; the Run settles instead.
-          if (resumed.run.units) await attachments.verify(resumed.run.units)
-          if (resumed.state.conclusion && ['cleanup','settling'].includes(resumed.state.stage) || resumed.run.status === 'cancelling') {
-            const snapshot = resumed.run.modelSnapshot, binding = resumed.run.protocolBinding, input = resumed.run.nativeInput
-            if (snapshot?.schemaVersion !== 3 || !binding || !input) throw modelFailure('model-unavailable')
-            const checkpoint = runResumeCheckpoint(resumed)
-            program = { binding, modelSnapshot: snapshot, initialization: resumed.initialization, input, signal: controller.signal,
-              async execute() { throw modelFailure('dependency-unavailable') },
-              async close() { return { records: [], checkpoint, cleanup: 'completed' } }, release() {} }
-          } else {
-            if (manager && !resumed.access) throw environmentError('environment-target-unavailable', 409)
-            if (manager && resumed.access) assertRunGrants(await manager.get(resumed.access.agentId), resumed.access)
-            const { access, initialization } = resumed
-            program = await protocols.prepareResume({resume: resumed, signal: controller.signal,
-              managedTools: manager && access ? managedModelTools(manager, id, access, initialization, () => {
-                if (initialization.schemaVersion === 3) bindings?.assertCurrentTargetedAccess(initialization.toolEnvironments.environments, access)
-              }) : undefined})
+          // A revoked or re-scoped unit attachment never rebinds silently.
+          if (run.units) await attachments.verify(run.units)
+          if (state.conclusion && ['cleanup', 'settling'].includes(state.stage) || run.status === 'cancelling') {
+            return { program: cleanupOnlyProgram(resume, signal) }
           }
-          if (!program) throw modelFailure('model-unavailable')
-          // An already observed lookup reuses its original observation. Unobserved reads
-          // can only resolve the exact name and digest accepted before the restart.
+          if (manager && !access) throw environmentError('environment-target-unavailable', 409)
+          if (manager && access) assertRunGrants(await manager.get(access.agentId), access)
+          signal.throwIfAborted()
+          program = await protocols.prepareResume({ resume, signal,
+            managedTools: manager && access ? managedModelTools(manager, run.id, access, initialization, () => {
+              if (initialization.schemaVersion === 3) bindings?.assertCurrentTargetedAccess(initialization.toolEnvironments.environments, access)
+            }) : undefined })
+          // Only restore the exact Skill names and digests accepted before restart.
           const catalog = runSkills(program.input)?.catalog
-          const skillDocuments = assembly && catalog?.length && !resumed.state.conclusion && resumed.run.status === 'running'
-            ? await deps[skillsServiceKey].restore(catalog, controller.signal) : undefined
-          const started = runtime.start({runId:id, program, resume:resumed, access:resumed.access, skillDocuments}); transferred = true
+          const skillDocuments = !signal.aborted && assembly && catalog?.length && !state.conclusion && run.status === 'running'
+            ? await deps[skillsServiceKey].restore(catalog, signal) : undefined
+          return { program, skillDocuments }
+        } catch (error) {
+          return { program: cleanupOnlyProgram(resume, signal, error, program) }
+        }
+      }
+      const resumeOne = async ({ id, runOwnerEpoch }: RunResumeCandidate): Promise<Run> => {
+        const controller = new AbortController()
+        opening.add(controller)
+        const cancelTransfer = () => trackRecovery(runtime.cancel(id, shutdownReason()))
+        try {
+          const resume = await records.claimRunResume(id, runOwnerEpoch, inputs.now())
+          // Enumeration or ownership transfer can return after the shutdown snapshot.
+          if (isClosed()) controller.abort()
+          const prepared = await prepareRecovery(resume, controller.signal)
+          let started: Promise<Run>
+          try { started = runtime.start({ runId: id, resume, access: resume.access, ...prepared }) }
+          catch (error) { await discard(prepared.program); throw error }
+          owned.add(id)
+          // Ownership is synchronous. Cancel before the first operation can start,
+          // including while an already accepted intent is awaiting confirmation.
+          if (controller.signal.aborted || isClosed()) cancelTransfer()
+          else controller.signal.addEventListener('abort', cancelTransfer, { once: true })
           void runtime.wait(id).finally(() => owned.delete(id)).catch(() => {})
           return await started
-        } catch (error) {
-          if (program && !transferred) { try { await program.close() } finally { program.release() } }
-          if (resumed && !transferred) {
-            const snapshot = resumed.run.modelSnapshot, binding = resumed.run.protocolBinding, input = resumed.run.nativeInput
-            if (snapshot?.schemaVersion === 3 && binding && input) {
-              const failed: PreparedRunProgram = { binding,modelSnapshot:snapshot,initialization:resumed.initialization,input,signal:controller.signal,
-                async execute() { return {kind:'failed',category:'dependency-unavailable',error:isUnitError(error) ? 'accepted Run is bound to a unit attachment that is no longer valid' : 'accepted Run cannot resume with the available protocol execution'} },
-                async close() { return {records:[],checkpoint:runResumeCheckpoint(resumed!),cleanup:'completed'} }, release() {} }
-              const started = runtime.start({runId:id,program:failed,resume:resumed}); transferred = true
-              void runtime.wait(id).finally(() => owned.delete(id)).catch(() => {})
-              return await started
-            }
-          }
-          throw error
-        } finally { opening.delete(controller); if (!transferred) owned.delete(id) }
+        } finally {
+          opening.delete(controller)
+          controller.signal.removeEventListener('abort', cancelTransfer)
+        }
       }
-      // Initialization returns immediately; recovery is owned by the same admission/exit barriers as new Runs.
-      const stoppedRecovery = new AbortController()
       const recoveryReady = Promise.resolve().then(async () => {
         const candidates = await records.listRunResumes()
-        const tasks = candidates.map(candidate => {
-          const task = resumeOne(candidate); handoffs.set(candidate.run.id,task)
-          void task.finally(() => handoffs.delete(candidate.run.id)).catch(() => {})
-          return task
-        })
-        const runIds = candidates.map(candidate => candidate.run.id)
-        const stopped = await runtime.recoverStoppedScopes(runIds, stoppedRecovery.signal)
-        return [stopped.done, deps[computerOperationsServiceKey].recoverCancelledRuns([...runIds, ...stopped.runIds]), ...tasks]
+        for (const candidate of candidates) {
+          const task = resumeOne(candidate)
+          handoffs.set(candidate.id, task)
+          trackRecovery(task.finally(() => { handoffs.delete(candidate.id) }))
+        }
+        const runIds = candidates.map(candidate => candidate.id)
+        const stopped = await runtime.recoverStoppedScopes(runIds, shutdown.signal)
+        trackRecovery(stopped.done)
+        trackRecovery(deps[computerOperationsServiceKey].recoverCancelledRuns([...runIds, ...stopped.runIds]))
       })
-      const recovery = recoveryReady.then(tasks => Promise.all(tasks)).then(() => {})
-      admissions.add(recovery)
-      void recovery.finally(() => admissions.delete(recovery)).catch(error => { cleanupFailures.push(error) })
-      const stopPreparing = () => {
-        stoppedRecovery.abort()
+      trackRecovery(recoveryReady)
+      const stopPreparing = (reason: RunCancelReason) => {
+        if (shutdown.signal.aborted) return
+        shutdown.abort(reason)
         for (const controller of opening) controller.abort()
       }
+      const closeAdmission = () => stopPreparing('owner-disposed')
       ctx.effect(() => {
-        closingSignal?.addEventListener('abort', stopPreparing)
-        return () => { closingSignal?.removeEventListener('abort', stopPreparing) }
+        if (closingSignal?.aborted) closeAdmission()
+        else closingSignal?.addEventListener('abort', closeAdmission)
+        return () => { closingSignal?.removeEventListener('abort', closeAdmission) }
       }, 'observe host admission shutdown')
       ctx.effect(() => async () => {
-        accepting = false
         continuationCache.clear()
         cachedBytes = 0
-        stopPreparing()
-        const reason: RunCancelReason = isHarnessServerClosing() ? 'owner-disposed' : 'dependency-unavailable'
-        const initial = new Set(owned)
-        const first = Promise.allSettled([...initial].filter(id => !untransferred.has(id)).map(id => runtime.cancel(id, reason)))
-        await Promise.allSettled([...admissions])
+        const reason = shutdownReason()
+        stopPreparing(reason)
+        const initial = [...owned]
+        const cancelling = Promise.allSettled(initial.filter(id => !untransferred.has(id)).map(id => runtime.cancel(id, reason)))
+        // Late recoveries cancel at transfer and may register more work while we wait.
+        while (admissions.size) await Promise.allSettled([...admissions])
         const pending = [...new Set([...initial, ...owned])]
-        const cancelled = await Promise.allSettled(pending.filter(id => !initial.has(id)).map(id => runtime.cancel(id, reason)))
-        const joined = [...await Promise.allSettled(pending.map(id => runtime.wait(id))), ...cancelled, ...await first]
-        const failures = [...cleanupFailures, ...joined.flatMap(value => value.status === 'rejected' ? [value.reason] : [])]
+        const joined = [...await Promise.allSettled(pending.map(id => runtime.wait(id))), ...await cancelling]
+        const failures = [...new Set([...cleanupFailures, ...joined.flatMap(value => value.status === 'rejected' ? [value.reason] : [])])]
         if (failures.length === 1) throw failures[0]
         if (failures.length > 1) throw new AggregateError(failures, 'Run shutdown failed')
       }, 'stop admission and join accepted Runs')
@@ -241,14 +285,14 @@ export function createRunComponent(inputs: RuntimeInputs, agents: readonly Agent
       const admission: RunAdmissionPort = {
         busy,
         pauseIfIdle() {
-          if (!accepting || busy()) return undefined
+          if (isClosed() || busy()) return undefined
           pauseCount++
           let active = true
           return () => { if (active) { active = false; pauseCount-- } }
         },
-        closeAdmission() { accepting = false; stopPreparing() },
+        closeAdmission,
       }
-      const ensureOpen = () => { if (!accepting || pauseCount > 0 || isHarnessServerClosing()) throw new Error('run service is closing') }
+      const ensureOpen = () => { if (isClosed() || pauseCount > 0) throw new Error('run service is closing') }
       const service: RunPort = {
         startRun(raw) {
           ensureOpen()
@@ -407,11 +451,6 @@ export function createRunComponent(inputs: RuntimeInputs, agents: readonly Agent
               applicationHistory = await records.loadApplicationHistory(session.id, parentNodeId!, record.id)
               return prepareProgram({ ...preparation, applicationHistory })
             }
-            const discard = async (unused: PreparedRunProgram) => {
-              try {
-                if ((await unused.close()).cleanup !== 'completed') { const failure = modelFailure('cleanup-failure'); cleanupFailures.push(failure); throw failure }
-              } finally { unused.release() }
-            }
             const pressureOf = (prepared: PreparedRunProgram) =>
               contextPressure(contextBudget(prepared.modelSnapshot.limits?.context), prepared.estimatedInputTokens)
             let program = compaction ? await prepareCompacted(compaction) : await prepareFull()
@@ -430,11 +469,8 @@ export function createRunComponent(inputs: RuntimeInputs, agents: readonly Agent
             }
             let transferred = false
             untransferred.set(id, controller)
-            const closeUntransferred = async () => {
-              const report = await program.close()
-              if (report.cleanup !== 'completed') { const failure = modelFailure('cleanup-failure'); cleanupFailures.push(failure); throw failure }
-              return report
-            }
+            let closing: ReturnType<typeof closePrepared> | undefined
+            const closeUntransferred = () => closing ??= closePrepared(program)
             const boundary = compaction
             try {
               ensureOpen()
@@ -450,7 +486,7 @@ export function createRunComponent(inputs: RuntimeInputs, agents: readonly Agent
                 if (!accepted.created) return accepted.run
                 owned.add(id)
                 try {
-                  if (!accepting || controller.signal.aborted || program.signal.aborted) {
+                  if (isClosed() || controller.signal.aborted || program.signal.aborted) {
                     const report = await closeUntransferred()
                     return records.settleRun(id, { ...(isHarnessServerClosing() || controller.signal.aborted ? { kind: 'cancelled' as const }
                       : { kind: 'failed' as const, category: 'dependency-unavailable' as const, error: 'model dependency is unavailable' }), records: report.records }, inputs.now())
@@ -460,7 +496,7 @@ export function createRunComponent(inputs: RuntimeInputs, agents: readonly Agent
                     started = runtime.start({ runId: id, program, access, skillDocuments,
                       async onCompleted(settled, report) {
                         const { continuation, estimatedContinuationTokens } = report
-                        if (!accepting || !settled.resultNodeId || estimatedContinuationTokens === undefined) return
+                        if (isClosed() || !settled.resultNodeId || estimatedContinuationTokens === undefined) return
                         // The estimate of what the next Run on this node would send decides a background summary.
                         const next = contextPressure(contextBudget(program.modelSnapshot.limits?.context), estimatedContinuationTokens)
                         if (next !== 'below' && next !== 'unknown') {
@@ -469,7 +505,7 @@ export function createRunComponent(inputs: RuntimeInputs, agents: readonly Agent
                         }
                         if (!continuation) return
                         const ref = await records.getCompletedContextRef(session.id, settled.resultNodeId, settled.id)
-                        if (!accepting || ref === undefined) return
+                        if (isClosed() || ref === undefined) return
                         const parentBytes = cached?.bytes ?? (serializedBytes(history?.records ?? []) +
                           serializedBytes(applicationHistory?.events ?? history?.applicationPrefix ?? []) + serializedBytes([initialization]))
                         const bytes = parentBytes + serializedBytes(report.records)
@@ -512,12 +548,12 @@ export function createRunComponent(inputs: RuntimeInputs, agents: readonly Agent
           await runtime.cancel(id, 'user-requested')
           return records.getRun(id)
         },
-        async answerQuestion(runId, requestId, answer) {
+        async answerQuestion(runId, target, answer) {
           // A Run resumed after a restart owns its waiting question once the handoff settles.
           await waitForRecoveryReady(recoveryReady)
           const handoff = handoffs.get(runId)
           if (handoff) await handoff.catch(() => {})
-          return runtime.answer(runId, requestId, answer)
+          return runtime.answer(runId, target, answer)
         },
         async waitRun(id, signal) {
           signal?.throwIfAborted()

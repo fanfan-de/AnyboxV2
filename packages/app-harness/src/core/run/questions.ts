@@ -5,7 +5,9 @@ import { RunFailure } from './domain.js'
 /** Present only when the submitting client declared that it can answer. Older Runs never acquire the tool on resume. */
 export interface RunQuestions { readonly version: 1 }
 
-export interface QuestionAnswer { readonly requestId: string; readonly answer: string }
+/** A bare model call ID is accepted only for unambiguous legacy requests. */
+export type QuestionTarget = { readonly operationId: string } | string
+export interface QuestionAnswer { readonly operationId?: string; readonly requestId: string; readonly answer: string }
 
 export const questionLimits = Object.freeze({ answerBytes: 16_384 })
 
@@ -23,9 +25,9 @@ export const askUserTool: ToolDefinition = Object.freeze({
   },
 })
 
-export type QuestionErrorCode = 'run-not-found' | 'question-not-pending' | 'question-answered' | 'question-unavailable'
+export type QuestionErrorCode = 'run-not-found' | 'question-not-pending' | 'question-answered' | 'question-ambiguous' | 'question-unavailable'
 const statuses: Readonly<Record<QuestionErrorCode, number>> = {
-  'run-not-found': 404, 'question-not-pending': 409, 'question-answered': 409, 'question-unavailable': 503,
+  'run-not-found': 404, 'question-not-pending': 409, 'question-answered': 409, 'question-ambiguous': 409, 'question-unavailable': 503,
 }
 export function questionError(code: QuestionErrorCode): Error & { readonly code: QuestionErrorCode; readonly status: number } {
   return Object.assign(new Error(code), { name: 'RunQuestionError', code, status: statuses[code] })
@@ -50,6 +52,11 @@ export function withQuestionTools(tools: readonly ToolDefinition[], input: Nativ
   if (!extra.length) return tools
   if (tools.length + extra.length > 256 || tools.some(tool => tool.name === askUserTool.name)) throw new RunFailure('invalid-tool-request')
   return [...tools, ...extra]
+}
+
+/** Keep the v1 declaration (and its managed-tool fingerprint) stable. Clients display the trimmed question. */
+export function validateQuestionText(value: unknown): void {
+  if (typeof value !== 'string' || !value.trim()) throw new RunFailure('invalid-tool-request')
 }
 
 /** The answer becomes the tool observation verbatim, apart from surrounding whitespace. */

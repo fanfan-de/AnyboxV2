@@ -29,6 +29,7 @@ interface VisibleItem {
   readonly total: number
 }
 const rootKey = 'root'
+const guideDepth = 6
 
 /** Pane-local navigation renders durable nodes and keeps running attempts distinct. */
 export function createConversationTreeView(container: HTMLElement, actions: TreeActions): {
@@ -82,16 +83,18 @@ export function createConversationTreeView(container: HTMLElement, actions: Tree
   }
   const collect = (): readonly VisibleItem[] => {
     if (!tree) return []
-    const result: VisibleItem[] = [{ key: rootKey, id: null, depth: 0, guides: [], index: 0, total: 1 }]
+    const start = tree.before ?? null
+    const result: VisibleItem[] = [{ key: rootKey, id: start, depth: 0, guides: [], index: 0, total: 1 }]
     const seen = new Set<string>()
     const descendants = (id: string | null, depth: number, guides: readonly boolean[]): VisibleItem[] => {
       const nodes = tree!.children.get(id) ?? [], runs = tree!.activeRuns.get(id) ?? [], total = nodes.length + runs.length
+      const visible = guides.slice(1 - guideDepth)
       return [...nodes.map((node, index) => ({ key: `node:${node.id}`, id: node.id, node, depth,
-        guides: [...guides, index < total - 1], index, total: nodes.length })),
+        guides: [...visible, index < total - 1], index, total: nodes.length })),
       ...runs.map((run, index) => ({ key: `run:${run.id}`, id: run.id, run, depth,
-        guides: [...guides, nodes.length + index < total - 1], index, total: runs.length }))]
+        guides: [...visible, nodes.length + index < total - 1], index, total: runs.length }))]
     }
-    const pending = expanded.has(null) ? descendants(null, 1, []).reverse() : []
+    const pending = expanded.has(start) ? descendants(start, 1, []).reverse() : []
     while (pending.length) {
       const item = pending.pop()!
       if (seen.has(item.key)) continue
@@ -161,17 +164,20 @@ export function createConversationTreeView(container: HTMLElement, actions: Tree
       row.element.classList.toggle('is-root', root); row.element.classList.toggle('is-path', path)
       row.element.classList.toggle('is-current', active); row.element.classList.toggle('is-running', Boolean(run))
       row.element.classList.toggle('is-chain', Boolean(chain))
-      row.element.style.setProperty('--conversation-tree-depth', String(Math.min(item.depth, 6)))
-      const guideKey = item.guides.slice(-6).map(value => value ? '1' : '0').join('')
+      row.element.style.setProperty('--conversation-tree-depth', String(Math.min(item.depth, guideDepth)))
+      const guideKey = item.guides.map(value => value ? '1' : '0').join('')
       if (row.guides.dataset.guides !== guideKey) {
         row.guides.dataset.guides = guideKey
-        row.guides.replaceChildren(...item.guides.slice(-6).map((continuation, index, all) => {
+        row.guides.replaceChildren(...item.guides.map((continuation, index, all) => {
           const guide = document.createElement('i'); guide.style.setProperty('--conversation-tree-guide', String(index))
           guide.classList.toggle('continues', continuation); guide.classList.toggle('is-elbow', index === all.length - 1); return guide
         }))
       }
-      const label = root ? '会话起点' : chain ? `中间 ${chain.length} 轮` : run ? run.input.replace(/\s+/g, ' ').trim() || (run.files?.length ? `${run.files.length} 个文件` : run.images?.length ? `${run.images.length} 张图片` : '本轮输入') : conversationNodeLabel(item.node!)
-      const range = chain ? `第 ${chain[0]!.depth}–${chain.at(-1)!.depth} 轮连续对话` : ''
+      const origin = tree.before ? '更早的对话' : '会话起点'
+      const label = root ? origin : chain ? `中间 ${chain.length} 轮` : run ? run.input.replace(/\s+/g, ' ').trim() || (run.files?.length ? `${run.files.length} 个文件` : run.images?.length ? `${run.images.length} 张图片` : '本轮输入') : conversationNodeLabel(item.node!)
+      const prefix = tree.before ? '本段第' : '第'
+      const round = `${prefix} ${item.depth} 轮`
+      const range = chain ? `${prefix} ${chain[0]!.depth}–${chain.at(-1)!.depth} 轮连续对话` : ''
       row.toggle.hidden = !children; row.toggle.disabled = snapshot.loading
       row.toggle.setAttribute('aria-expanded', String(open)); row.toggle.title = chain ? `${open ? '收起' : '展开'}${range}` : `${open ? '折叠' : '展开'}后续分支`
       row.toggle.setAttribute('aria-label', `${row.toggle.title}：${label}`)
@@ -180,12 +186,12 @@ export function createConversationTreeView(container: HTMLElement, actions: Tree
       if (chain) row.button.setAttribute('aria-expanded', String(open)); else row.button.removeAttribute('aria-expanded')
       setText(row.label, label)
       setText(row.marker, root || run ? '' : chain ? '⋯' : String(item.depth))
-      row.marker.title = root ? '' : chain ? range : `第 ${item.depth} 轮`
+      row.marker.title = root ? '' : chain ? range : round
       row.current.hidden = !active
       row.version.hidden = !run && !chain && (root || item.total < 2)
       setText(row.version, chain ? open ? '收起' : '展开' : run ? run.status === 'cancelling' ? '取消中' : '进行中' : `${item.index + 1} / ${item.total}`)
       row.version.title = chain ? range : run ? '运行完成后才会创建对话节点；点击查看轨迹' : `同父节点的第 ${item.index + 1} 个分支，共 ${item.total} 个`
-      row.button.title = root ? '查看会话起点' : chain ? `${open ? '收起' : '展开'}${range}（${label}）` : run ? `查看运行轨迹：${label}` : `第 ${item.depth} 轮${item.total > 1 ? ` · 分支 ${item.index + 1} / ${item.total}` : ''}：${label}`
+      row.button.title = root ? `查看${origin}` : chain ? `${open ? '收起' : '展开'}${range}（${label}）` : run ? `查看运行轨迹：${label}` : `${round}${item.total > 1 ? ` · 分支 ${item.index + 1} / ${item.total}` : ''}：${label}`
       row.button.setAttribute('aria-label', row.button.title)
     }
     // Keep keyboard focus within the visible branch after its ancestor is collapsed.
@@ -194,7 +200,7 @@ export function createConversationTreeView(container: HTMLElement, actions: Tree
       target?.focus({ preventScroll: true })
     }
     const count = tree.nodes.size, activeCount = [...tree.activeRuns.values()].reduce((total, runs) => total + runs.length, 0)
-    setText(summary, `${count} 个轮次${activeCount ? ` · ${activeCount} 个运行中` : ''}`)
+    setText(summary, `${tree.before ? '本段 ' : ''}${count} 个轮次${activeCount ? ` · ${activeCount} 个运行中` : ''}`)
     empty.hidden = count > 0 || activeCount > 0
     locateButton.disabled = snapshot.loading
     position()
@@ -251,8 +257,12 @@ export function createConversationTreeView(container: HTMLElement, actions: Tree
   return {
     update(nextSnapshot, nextTree) {
       if (disposed) return
+      const boundaryChanged = tree?.before !== nextTree.before
       snapshot = nextSnapshot; tree = nextTree
-      if (!snapshot.loading && previousNodeId !== snapshot.position.viewNodeId) { previousNodeId = snapshot.position.viewNodeId; reveal(previousNodeId) }
+      if (!snapshot.loading && (boundaryChanged || previousNodeId !== snapshot.position.viewNodeId)) {
+        previousNodeId = snapshot.position.viewNodeId
+        reveal(previousNodeId)
+      }
       render()
     },
     locate,

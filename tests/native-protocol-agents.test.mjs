@@ -1,4 +1,5 @@
 import { createToolEnvironmentCatalog } from '@anybox/execution-environments/catalog'
+import { managedModelTools } from '@anybox/execution-environments/run-policy'
 import { bindComputerWorkspaces, computerToolEnvironmentCatalogEntry } from '../packages/app-harness/dist/core/tool-environments/computer.js'
 import { portableHistory } from '../packages/app-harness/dist/core/session/portable-history.js'
 import { encodePortableHistory } from '../packages/app-harness/dist/core/protocol-agents/portable-history.js'
@@ -20,6 +21,9 @@ import { decodeProtocolView } from '../packages/app-harness/dist/core/view/decod
 import { runViewEvent } from '../packages/app-harness/dist/core/run/notifications.js'
 import { createFixtureApplicationApiComponent } from './helpers/application-api.mjs'
 import { seedHarnessModel } from './helpers/configured-models.mjs'
+import { sessionInitialization } from './helpers/native-records.mjs'
+import { createExchangeRunner } from '../packages/app-harness/dist/core/protocol-agents/shared.js'
+import { askUserTool } from '../packages/app-harness/dist/core/run/questions.js'
 
 const factories = { responses: createResponsesProtocol, 'anthropic-messages': createAnthropicMessagesProtocol,
   'chat-completions': createChatCompletionsProtocol, 'gemini-interactions': createGeminiInteractionsProtocol }
@@ -1006,6 +1010,110 @@ async function untilEvent(f, runId, match) {
   assert.fail('the Run did not reach the expected event')
 }
 const asksUser = event => event.kind === 'tool-started' && event.call.name === 'ask_user'
+
+test('a blank built-in ask_user rejects the entire batch before any side effect and accepts a corrected question', async () => {
+  const directory = mkdtempSync(join(tmpdir(), 'anybox-ask-user-blank-batch-'))
+  const protocol = 'chat-completions'
+  const mixed = toolResponse(protocol, 'bash', 'companion', { command: 'printf ran > should-not-exist' })
+  mixed.choices[0].message.tool_calls.push(...toolResponse(protocol, 'ask_user', 'blank', { question: '   ' }).choices[0].message.tool_calls)
+  const state = { secrets: new Map(), requests: [], responses: [mixed,
+    toolResponse(protocol, 'ask_user', 'corrected', { question: '  Which database?  ' }), answer(protocol, 'chosen')] }
+  const f = await host(directory, protocol, state)
+  try {
+    const session = await f.harness.createSession(f.project.id, 'assistant', 'default')
+    const run = await f.harness.startRun({ sessionId: session.id, parentNodeId: null, input: 'Ask me', idempotencyKey: 'mixed', questions: true })
+    const started = await untilEvent(f, run.id, event => asksUser(event) || event.kind === 'terminal')
+    assert.equal(started.call?.id, 'corrected')
+    assert.equal(existsSync(join(directory, 'should-not-exist')), false)
+    const feedback = state.requests[1].messages.filter(message => message.role === 'tool')
+    assert.deepEqual(feedback.map(message => [message.tool_call_id, JSON.parse(message.content).error.reason]),
+      [['companion', 'batch-rejected'], ['blank', 'invalid-arguments']])
+    assert.ok(feedback.every(message => JSON.parse(message.content).error.executed === false))
+    await f.harness.answerQuestion(run.id, 'corrected', 'SQLite')
+    assert.equal((await f.harness.waitRun(run.id)).status, 'completed')
+    const events = await f.harness.getRunEvents(run.id)
+    assert.deepEqual(events.filter(event => event.kind === 'tool-started').map(event => event.call.id), ['corrected'])
+  } finally { await f.close(); rmSync(directory, { recursive: true, force: true }) }
+})
+
+test('a whitespace-only built-in ask_user never waits and consumes the normal correction budget', async () => {
+  const directory = mkdtempSync(join(tmpdir(), 'anybox-ask-user-blank-'))
+  const protocol = 'chat-completions'
+  const state = { secrets: new Map(), requests: [], responses: ['   ', '\t', '\r\n', '\u3000'].map((question, index) =>
+    toolResponse(protocol, 'ask_user', 'blank-' + index, { question })) }
+  const f = await host(directory, protocol, state)
+  try {
+    const session = await f.harness.createSession(f.project.id, 'assistant', 'default')
+    const run = await f.harness.startRun({ sessionId: session.id, parentNodeId: null, input: 'Ask me', idempotencyKey: 'blank', questions: true })
+    const event = await untilEvent(f, run.id, event => asksUser(event) || event.kind === 'terminal')
+    assert.equal(event.kind, 'terminal')
+    assert.equal(event.errorCategory, 'invalid-tool-request')
+    assert.equal(state.requests.length, 4)
+    for (const request of state.requests.slice(1)) {
+      const feedback = JSON.parse(request.messages.at(-1).content).error
+      assert.equal(feedback.reason, 'invalid-arguments')
+      assert.match(feedback.message, /non-whitespace/)
+    }
+  } finally { await f.close(); rmSync(directory, { recursive: true, force: true }) }
+})
+
+test('an environment ask_user with the same schema keeps its own whitespace semantics', async () => {
+  const calls = [{ id: 'env', name: 'ask_user', arguments: { question: '   ' } }]
+  const host = { signal: new AbortController().signal, async executeTools(requests) {
+    assert.deepEqual(requests, calls)
+    return [{ name: 'ask_user', result: 'environment result' }]
+  } }
+  const runner = createExchangeRunner({ capabilities: { tools: true } }, host, { runId: 'r', sessionId: 's' },
+    [], [], undefined, { allowedTools: [structuredClone(askUserTool)] })
+  assert.deepEqual(await runner.tools(calls), [{ name: 'ask_user', result: 'environment result' }])
+})
+
+for (const answered of [false, true]) test(`resuming an admitted legacy blank question ${answered ? 'reuses its answer' : 'fails without waiting or requesting a correction'}`, async () => {
+  const directory = mkdtempSync(join(tmpdir(), 'anybox-ask-user-legacy-'))
+  const protocol = 'chat-completions', id = 'old-question'
+  const call = { id: 'blank', name: 'ask_user', arguments: { question: '   ' } }
+  const state = { secrets: new Map(), requests: [], responses: [toolResponse(protocol, call.name, call.id, call.arguments), answer(protocol, 'done')] }
+  let f = await host(directory, protocol, state)
+  try {
+    const session = await f.harness.createSession(f.project.id, 'assistant', 'default')
+    const records = f.root.get('harness.session-runs'), initialization = sessionInitialization(session)
+    const access = { agentId: session.agentId, functions: [] }
+    const input = { sessionId: session.id, parentNodeId: null, input: 'Choose', idempotencyKey: id, questions: true }
+    const program = await f.root.get('harness.protocol-agents').prepare({ sessionId: session.id, runId: id, modelId: 'default',
+      initialization, signal: new AbortController().signal, managedTools: managedModelTools(f.root.get('harness.execution-environments'), id, access, initialization),
+      input: { schemaVersion: 3, raw: input.input, text: input.input, template: null, images: [], files: [], questions: { version: 1 } } })
+    try {
+      await records.registerRun(id, input, 'now', [], program.modelSnapshot, { binding: program.binding, initialization, input: program.input,
+        parentContextRef: null, access, selectionVersion: session.environmentSelection.version })
+      // Save a real protocol response, then reproduce the previous owner's admitted batch through the ledger ports.
+      await program.execute({ signal: program.signal, publish() {}, async perform(descriptor, start) {
+        await records.startOperation(id, descriptor, 'now', 1)
+        const model = start()
+        const reply = await model.result.finally(() => model.done)
+        await records.observeOperation(id, descriptor.id, { kind: 'value', ...descriptor.observe(reply) }, 'now', 1)
+        const operationId = `${id}:tool:${reply.exchangeId}:0`
+        await records.saveRunResume(id, 1, { batch: { id: reply.exchangeId, requests: [call], operationIds: [operationId] } }, 'now')
+        await records.startOperation(id, { id: operationId, kind: 'tool', tool: call,
+          intent: { name: call.name, requestId: call.id, arguments: call.arguments } }, 'now', 1)
+        if (answered) await records.observeOperation(id, operationId, { kind: 'value', tool: { name: call.name, result: { answer: 'SQLite' } } }, 'now', 1)
+        throw new Error('previous owner exited')
+      } })
+    } finally { try { await program.close() } finally { program.release() } }
+    const original = await f.harness.getRunEvents(id)
+    assert.equal(original.at(-1).kind, answered ? 'tool-observed' : 'tool-started')
+    await f.close()
+    f = await host(directory, protocol, state)
+    const terminal = await untilEvent(f, id, event => event.kind === 'terminal')
+    assert.equal(terminal.status, answered ? 'completed' : 'failed')
+    assert.equal(terminal.errorCategory, answered ? undefined : 'invalid-tool-request')
+    assert.equal(state.requests.length, answered ? 2 : 1)
+    if (answered) assert.deepEqual(JSON.parse(state.requests[1].messages.at(-1).content), { answer: 'SQLite' })
+    const events = await f.harness.getRunEvents(id)
+    assert.deepEqual(events.slice(0, original.length), original)
+    assert.equal(events.filter(asksUser).length, 1)
+    assert.deepEqual(events.filter(event => event.kind === 'tool-failed').map(event => event.category), answered ? [] : ['invalid-tool-request'])
+  } finally { await f.close(); rmSync(directory, { recursive: true, force: true }) }
+})
 
 for (const protocolId of Object.keys(factories)) test(`${protocolId}: ask_user waits for the user's answer and returns it to the model`, async () => {
   const directory = mkdtempSync(join(tmpdir(), 'anybox-ask-user-'))

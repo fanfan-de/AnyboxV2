@@ -33,21 +33,24 @@ export type Position = { parent: string; active?: Run; source?: string; label: s
 
 /** Resolve only explicit successful leaf nodes and still-running turns. A list order is never a branch decision. */
 export function positions(sessionId: string, values: CliJson, redact: (text: string) => string = String): Position[] {
-  const runs = records(values).map(runValue)
-  const leaves = new Map<string, Position>(), parents = new Set<string>(), active: Position[] = []
-  for (const run of runs) {
-    if (run.sessionId !== sessionId || !isCliObject(run.history) || run.history.kind !== 'tree') throw invalid()
+  const seen = new Set<string>(), leaves = new Map<string, Position>(), parents = new Set<string>(), active: Position[] = []
+  for (const value of records(values)) {
+    const run = runValue(value)
+    if (run.sessionId !== sessionId || seen.has(id(run.id)) || !isCliObject(run.history) || run.history.kind !== 'tree') throw invalid()
+    seen.add(run.id)
     const parent = run.history.parentNodeId === null ? 'root' : id(run.history.parentNodeId)
-    const label = redact(String(run.input ?? '')).replace(/\s+/g, ' ').slice(0, 80)
-    if (!terminal(run)) active.push({ parent, active: run, label: '◐ ' + label })
-    else if (run.status === 'completed') {
+    const label = redact(String(run.inputPreview ?? run.input ?? '')).replace(/\s+/g, ' ').slice(0, 80)
+    if (!terminal(run)) {
+      active.push({ parent, active: run, label: '◐ ' + label })
+      parents.add(parent)
+    } else if (run.status === 'completed') {
       const node = id(run.resultNodeId)
       if (leaves.has(node)) throw invalid()
       leaves.set(node, { parent: node, label, source: run.id })
       parents.add(parent)
     }
   }
-  const choices = [...leaves.values()].filter(choice => !parents.has(choice.parent) && !active.some(run => run.parent === choice.parent))
+  const choices = [...leaves.values()].filter(choice => !parents.has(choice.parent))
   if (leaves.size && !choices.length && !active.length) throw invalid()
   return [...active, ...choices]
 }
@@ -94,27 +97,54 @@ export function conversationClient(http: Http, redact?: (text: string) => string
       if (updated.id !== current.id || updated.model !== modelId || updated.agent !== current.agent) throw invalid()
       return updated
     },
-    async positions(sessionId: string) { return positions(sessionId, await get('/sessions/' + segment(sessionId) + '/runs'), redact) },
+    async positions(sessionId: string) {
+      const base = '/sessions/' + segment(sessionId) + '/runs?summary=1'
+      const runs: RecordValue[] = [], cursors = new Set<string>()
+      let cursor: string | undefined
+      do {
+        const page = await get(base + (cursor ? '&cursor=' + segment(cursor) : ''))
+        // Pre-pagination servers ignore the query and return the entire list.
+        if (!cursor && Array.isArray(page)) return positions(sessionId, page, redact)
+        if (!isCliObject(page)) throw invalid()
+        const rows = records(page.runs)
+        runs.push(...rows)
+        if (page.nextCursor === undefined) break
+        cursor = id(page.nextCursor)
+        if (!rows.length || cursors.has(cursor)) throw invalid()
+        cursors.add(cursor)
+      } while (cursor)
+      return positions(sessionId, runs, redact)
+    },
     async history(sessionId: string, parent: string) {
       if (parent === 'root') return []
-      const nodes = records(await get('/sessions/' + segment(sessionId) + '/nodes/' + segment(parent) + '/path'))
-      let previous: string | null = null
-      const path = nodes.map(node => {
-        if (node.sessionId !== sessionId || node.parentId !== previous || typeof node.input !== 'string' || typeof node.output !== 'string') throw invalid()
-        previous = id(node.id)
-        return { input: node.input, output: node.output }
-      })
-      if (previous !== parent) throw invalid()
-      return path
+      const path: { input: string; output: string }[] = [], seen = new Set<string>()
+      let expected: string | null = parent
+      while (expected !== null) {
+        const nodes = records(await get('/sessions/' + segment(sessionId) + '/nodes/' + segment(expected) + '/path?limit=50'))
+        if (!nodes.length) throw invalid()
+        for (const node of nodes.reverse()) {
+          if (node.sessionId !== sessionId || id(node.id) !== expected || seen.has(expected) ||
+            typeof node.input !== 'string' || typeof node.output !== 'string') throw invalid()
+          seen.add(expected)
+          expected = node.parentId === null ? null : id(node.parentId)
+          path.push({ input: node.input, output: node.output })
+        }
+      }
+      return path.reverse()
     },
     async cancel(run: Run) {
       const result = runValue(await post('/runs/' + segment(run.id) + '/cancel', {}))
       if (result.id !== run.id || result.sessionId !== run.sessionId) throw invalid()
     },
     /** Resolves once the server saved the answer as the waiting call's result. */
-    async answer(run: Run, requestId: string, answer: string) {
-      const value = await post('/runs/' + segment(run.id) + '/questions/' + segment(requestId) + '/answer', { answer })
-      if (!isCliObject(value) || value.requestId !== requestId || typeof value.answer !== 'string') throw invalid()
+    async answer(run: Run, question: { readonly requestId: string; readonly operationId?: string }, answer: string) {
+      const { requestId, operationId } = question
+      const base = '/runs/' + segment(run.id) + '/questions'
+      if (operationId === undefined && /[\\/]/.test(requestId)) throw invalid()
+      const value = operationId === undefined
+        ? await post(base + '/' + segment(requestId) + '/answer', { answer })
+        : await post(base + '/answer', { operationId, answer })
+      if (!isCliObject(value) || value.operationId !== operationId || value.requestId !== requestId || value.answer !== answer.trim()) throw invalid()
       return value.answer
     },
   }

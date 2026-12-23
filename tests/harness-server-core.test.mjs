@@ -15,6 +15,7 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import { Context, FiberState } from '@nya/core'
 import { createTestHarnessServerCore } from './helpers/harness-server-core.mjs'
+import { createHarnessServerApi } from '../packages/app-harness/dist/core/index.js'
 import { createAgentPromptComponent } from '../packages/app-harness/dist/core/agent/prompt-binding-component.js'
 import { modelsServiceKey } from '@anybox/models'
 import { createRunComponent, runServiceKey } from '../packages/app-harness/dist/core/run/component.js'
@@ -27,6 +28,35 @@ import { localStorageServiceKey } from '../packages/storage-sqlite/dist/port.js'
 import { controlledModels, modelSnapshot, deferred, ids } from './helpers/controlled-models.mjs'
 
 const agents = [{ id: 'assistant', modelId: 'default', instructions: 'Answer briefly.' }]
+
+test('forwarded commands resolve the current bound service, preserve call ownership and stop at closing', async t => {
+  const root = new Context(), signal = new AbortController().signal, original = deferred()
+  t.after(() => root.fiber.dispose())
+  let closing = false
+  const serviceBindings = { [projectServiceKey]: 'test.projects', [sessionServiceKey]: 'test.sessions', [runServiceKey]: 'test.runs' }
+  const api = createHarnessServerApi(root, { agents, serviceBindings }, { isClosing: () => closing })
+  assert.throws(() => api.listProjects(), /project service is unavailable/)
+  const project = { listProjects() { assert.equal(this, project); return Promise.resolve(['project']) } }
+  const owned = { result: Promise.resolve([]), done: Promise.resolve(), cancel() {} }
+  const session = { searchProjectFiles(...args) { assert.equal(this, session); assert.deepEqual(args, ['s', 'needle', signal]); return owned } }
+  root.provide('test.projects', project)
+  root.provide('test.sessions', session)
+  const release = root.provide('test.runs', { waitRun(...args) { assert.deepEqual(args, ['r', signal]); return original.promise } })
+  const wait = api.waitRun
+  assert.deepEqual(await api.listProjects(), ['project'])
+  assert.equal(api.searchProjectFiles('s', 'needle', signal), owned)
+  assert.equal(wait('r', signal), original.promise)
+  await release()
+  assert.throws(() => wait('r'), /run service is unavailable/)
+  root.provide('test.runs', { waitRun: id => Promise.resolve('next-' + id) })
+  assert.equal(await wait('r'), 'next-r')
+  closing = true
+  for (const call of [() => wait('r'), () => api.listProjects(), () => api.searchProjectFiles('s', 'needle')]) {
+    assert.throws(call, /closing/)
+  }
+  original.resolve('first-r')
+  assert.equal(await original.promise, 'first-r')
+})
 
 /** The application installs its Models component and SQLite before the harness server core. */
 async function createHarnessServerCoreHost({ llm, databasePath, ...options }) {
@@ -181,6 +211,77 @@ test('cancelling while RunRuntime loads a persisted Run never starts a model cal
     release.resolve()
     await f.close()
   }
+})
+
+for (const phase of ['model call', 'settlement proposal']) {
+  test(`owner cancellation during ${phase} survives revocation and waits for one durable write`, { timeout: 5000 }, async () => {
+    const f = await createHarnessServerFixture({ agents })
+    const records = f.root.get(sessionRunServiceKey), runtime = f.root.get(runRuntimeServiceKey)
+    const write = records.requestCancellation.bind(records), entered = deferred(), release = deferred()
+    const proposed = deferred(), resume = deferred()
+    let writes = 0
+    try {
+      const run = await start(f.harness)
+      if (phase === 'settlement proposal') {
+        const save = records.saveRunResume.bind(records)
+        records.saveRunResume = async (...args) => {
+          const result = await save(...args)
+          if (args[2].stage === 'settling') { proposed.resolve(); await resume.promise }
+          return result
+        }
+        f.llm.calls[0].result.resolve('too late'); f.llm.calls[0].done.resolve()
+        await proposed.promise
+      }
+      records.requestCancellation = async (...args) => {
+        writes++
+        entered.resolve()
+        await release.promise
+        return write(...args)
+      }
+      const owner = runtime.cancel(run.id, 'owner-disposed')
+      await entered.promise
+      const revoked = runtime.cancel(run.id, 'dependency-unavailable')
+      f.llm.calls[0].done.resolve()
+      resume.resolve()
+      await new Promise(resolve => setImmediate(resolve))
+      assert.equal((await records.getRun(run.id)).status, 'running', 'the cancellation has not reached SQLite yet')
+      const repeated = runtime.cancel(run.id, 'owner-disposed')
+      release.resolve()
+      await Promise.all([owner, revoked, repeated])
+      assert.equal((await runtime.wait(run.id)).status, 'cancelled')
+      assert.equal(writes, 1)
+      assert.deepEqual((await f.harness.listNodes(run.sessionId, null)).nodes, [])
+    } finally {
+      release.resolve(); resume.resolve()
+      f.llm.calls[0]?.done.resolve()
+      await f.close()
+    }
+  })
+}
+
+test('shutdown, revocation and a repeated cancellation stop one owned call exactly once', { timeout: 5000 }, async () => {
+  const f = await createHarnessServerFixture({ agents }), result = deferred(), done = deferred()
+  const reasons = []
+  try {
+    const session = await createSession(f.harness), runtime = f.root.get(runRuntimeServiceKey)
+    const { run, program } = await prepareTestProgram(f.root, 'one-cancel', {
+      sessionId: session.id, parentNodeId: null, input: 'Wait', idempotencyKey: 'cancel',
+    })
+    let stopping
+    await runtime.start({ runId: run.id, program: { ...program, async execute(host) {
+      await host.perform({ id: 'wait', kind: 'operation', intent: {}, observe: () => ({}) }, () => {
+        // Synchronous revocation can arrive before the provider hands back its call.
+        stopping = runtime.cancel(run.id, 'owner-disposed')
+        return { result: result.promise, done: done.promise, cancel(reason) { reasons.push(reason); result.reject(new Error('cancelled')) } }
+      })
+    } } })
+    assert.deepEqual(reasons, ['owner-disposed'])
+    await Promise.all([stopping, runtime.cancel(run.id, 'dependency-unavailable'), runtime.cancel(run.id, 'owner-disposed')])
+    assert.equal((await f.harness.getRun(run.id)).status, 'cancelling')
+    done.resolve()
+    assert.equal((await runtime.wait(run.id)).status, 'cancelled')
+    assert.deepEqual(reasons, ['owner-disposed'])
+  } finally { result.resolve(); done.resolve(); await f.close() }
 })
 
 test('cancellation and close wait until the model call actually exits', async () => {
@@ -621,12 +722,18 @@ test('a synchronous handoff refusal settles the accepted Run and keeps its idemp
   try {
     const session = await createSession(f.harness)
     const loop = f.root.get(runRuntimeServiceKey)
-    const originalStart = loop.start
+    const originalStart = loop.start, exits = []
+    const protocols = f.root.get('harness.protocol-agents'), prepare = protocols.prepare.bind(protocols)
+    protocols.prepare = async input => {
+      const program = await prepare(input)
+      return { ...program, close() { exits.push('close'); return program.close() }, release() { exits.push('release'); program.release() } }
+    }
     loop.start = () => { throw new Error('execution owner unavailable') }
     const input = { sessionId: session.id, parentNodeId: null, input: 'Refused', idempotencyKey: 'handoff' }
     const run = await f.harness.startRun(input)
     assert.equal(run.status, 'failed')
     assert.equal(run.errorCategory, 'dependency-unavailable')
+    assert.deepEqual(exits, ['close', 'release'])
     assert.deepEqual(await f.harness.waitRun(run.id), run)
     assert.equal((await f.harness.getRunEvents(run.id)).at(-1).status, 'failed')
     assert.deepEqual((await f.harness.listNodes(session.id, null)).nodes, [])

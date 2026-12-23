@@ -211,8 +211,28 @@ test('tool-read images are retained atomically with their observation and can ap
     { asset_id: image.assetId, owner_key: 'computer-operation:tool' }, { asset_id: image.assetId, owner_key: 'run-tool:run:tool' },
   ])
   const ref = { id: image.assetId, sha256: image.sha256, byteLength: image.byteLength, mimeType: image.mediaType }
-  await records.startOperation('run', { id: 'model', kind: 'model', intent: {}, records: [{ id: 'next-request', exchangeId: 'model', kind: 'request', formatVersion: 2, payload: { input: [] }, resourceRefs: [ref] }] }, 'now')
+  const request = { id: 'next-request', exchangeId: 'model', kind: 'request', formatVersion: 2, payload: { input: [] }, resourceRefs: [ref] }
+  const start = { id: 'model', kind: 'model', intent: {}, records: [request] }
+  for (const resourceRefs of [[ref, ref], [{ ...ref, sha256: 'wrong' }], [{ ...ref, id: 'unobserved' }]]) {
+    await assert.rejects(records.startOperation('run', { ...start, records: [{ ...request, resourceRefs }] }, 'now'), { code: 'invalid-history' })
+    assert.equal(await records.getRunOperation('run', start.id), undefined)
+  }
+  await records.startOperation('run', start, 'now')
   await records.observeOperation('run', 'model', { kind: 'value', result: { process: 'closed' } }, 'now')
+  // Several request records can refer to the same retained tool image on exit.
+  const { transaction } = f.db, reads = []
+  try {
+    f.db.transaction = (work, signal) => transaction.call(f.db, tx => work({ ...tx, all(sql, ...args) {
+      const rows = tx.all(sql, ...args)
+      if (/\bharness_run_operations\b/.test(sql)) reads.push(rows)
+      return rows
+    } }), signal)
+    await records.saveRunResume('run', 1, { stage: 'settling', settlement: {
+      kind: 'cancelled', records: [request, { ...request, id: 'last-request', exchangeId: 'last' }],
+    } }, 'now')
+  } finally { f.db.transaction = transaction }
+  assert.equal(reads.length, 1)
+  assert.equal(reads.flat().some(row => 'observation_json' in row), false)
   assert.deepEqual((await f.sessions.getRunRecords('run')).find(record => record.id === 'next-request').resourceRefs, [ref])
   const closing = scope.close(); await closing.result; await closing.done
 })

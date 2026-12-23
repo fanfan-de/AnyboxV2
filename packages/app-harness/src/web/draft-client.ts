@@ -19,6 +19,7 @@ export interface MessageDraft { readonly text: string; readonly images: readonly
 export interface DraftEntry { readonly sessionId: string; readonly parentNodeId: string | null; readonly draft: MessageDraft }
 export interface DraftStore {
   get(sessionId: string, parentNodeId: string | null): MessageDraft
+  textVersion(sessionId: string, parentNodeId: string | null): symbol | undefined
   set(sessionId: string, parentNodeId: string | null, draft: MessageDraft): void
   entries(): readonly DraftEntry[]
 }
@@ -39,7 +40,9 @@ export function draftFromInput(text: string, images: readonly ImageRef[] = [], f
   return { text, files: files.map(file => ({ id: file.snapshotId, file, selection: { kind: 'snapshot', snapshotId: file.snapshotId } })), images: images.map((image, index) => ({ id: image.assetId, name: `图片 ${index + 1}`, byteLength: image.byteLength, status: 'ready', image })) }
 }
 export function createDraftStore(storage?: BrowserStorage): DraftStore {
-  const values = new Map<string, DraftEntry>()
+  // In-memory only. Uploads and lease renewals can replace attachments without editing the answer.
+  const values = new Map<string, { entry: DraftEntry; textVersion: symbol }>()
+  const entries = () => Array.from(values.values(), value => value.entry)
   try {
     const stored: unknown = JSON.parse(storage?.getItem(draftsKey) ?? '[]')
     if (Array.isArray(stored)) for (const row of stored) {
@@ -53,17 +56,22 @@ export function createDraftStore(storage?: BrowserStorage): DraftStore {
           ...(!image ? { error: '图片尚未上传完成，请移除后重新添加。' } : {}) }
       })
       const entry: DraftEntry = { sessionId: row.sessionId, parentNodeId: row.parentNodeId, draft: { text: row.draft.text, images, files: restoreDraftFiles(row.draft.files) } }
-      values.set(keyFor(row.sessionId, row.parentNodeId), entry)
+      values.set(keyFor(row.sessionId, row.parentNodeId), { entry, textVersion: Symbol() })
     }
   } catch { /* Browser storage is optional; submitting still requires durable pending storage. */ }
   return {
-    get: (sessionId, parentNodeId) => values.get(keyFor(sessionId, parentNodeId))?.draft ?? emptyDraft,
-    entries: () => [...values.values()],
+    get: (sessionId, parentNodeId) => values.get(keyFor(sessionId, parentNodeId))?.entry.draft ?? emptyDraft,
+    textVersion: (sessionId, parentNodeId) => values.get(keyFor(sessionId, parentNodeId))?.textVersion,
+    entries,
     set(sessionId, parentNodeId, draft) {
       const key = keyFor(sessionId, parentNodeId)
-      if (draft.text || draft.images.length || draft.files?.length) values.set(key, { sessionId, parentNodeId, draft: { ...draft, files: draft.files ?? [] } })
-      else values.delete(key)
-      storage?.setItem(draftsKey, JSON.stringify([...values.values()]))
+      if (draft.text || draft.images.length || draft.files?.length) {
+        const previous = values.get(key)
+        const textVersion = previous?.entry.draft.text === draft.text ? previous.textVersion : Symbol()
+        const entry = { sessionId, parentNodeId, draft: { ...draft, files: draft.files ?? [] } }
+        values.set(key, { entry, textVersion })
+      } else values.delete(key)
+      storage?.setItem(draftsKey, JSON.stringify(entries()))
     },
   }
 }

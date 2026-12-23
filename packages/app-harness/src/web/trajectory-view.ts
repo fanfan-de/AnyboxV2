@@ -18,6 +18,7 @@ interface TrajectoryActions {
 export interface MountedTrajectory {
   readonly scrollElement: HTMLElement
   update(snapshot: SessionSnapshot): void
+  suspend(): void
   locateRun(id: string): void
   dispose(): void
 }
@@ -378,6 +379,7 @@ export function createTrajectoryView(container: HTMLElement, actions: Trajectory
   inspector.addEventListener('scroll', () => { if (measurableDetail()) detailScroll = inspector.scrollTop }, options)
   return {
     scrollElement: scroll,
+    suspend() { detailVisible = false },
     update(value) {
       snapshot = value
       const retainedRuns = new Set(value.runs.map(run => run.id))

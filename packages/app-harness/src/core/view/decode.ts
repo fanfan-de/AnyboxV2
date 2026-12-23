@@ -17,6 +17,10 @@ const namespace = (protocolId: string): string | undefined => {
     default: return undefined
   }
 }
+function retainedOffset(part: Record<string, unknown>) {
+  const offset = part.textOffset
+  return typeof offset === 'number' && Number.isSafeInteger(offset) && offset > 0 ? { textOffset: offset } : {}
+}
 function decodeCitations(value: unknown, text: string): readonly ProtocolCitation[] | undefined {
   if (value === undefined) return []
   if (!Array.isArray(value) || value.length > 128) return undefined
@@ -79,13 +83,13 @@ export function decodeProtocolView(value: unknown): ProtocolViewSnapshot | undef
     for (const part of values) {
       if (!object(part) || !identity(part.id) || ids.has(part.id) || ++total > 4096 || !content(part.text)) return undefined
       ids.add(part.id)
-      if (kind === 'summary') result.push({ id: part.id, text: part.text })
-      else if (kind === 'responses' && part.type === 'refusal') result.push({ id: part.id, type: 'refusal', text: part.text })
+      if (kind === 'summary') result.push({ id: part.id, text: part.text, ...retainedOffset(part) })
+      else if (kind === 'responses' && part.type === 'refusal') result.push({ id: part.id, type: 'refusal', text: part.text, ...retainedOffset(part) })
       else {
         if (part.type !== (kind === 'responses' ? 'output_text' : 'text')) return undefined
         const citations = decodeCitations(part.citations, part.text)
         if (!citations) return undefined
-        const base = { id: part.id, text: part.text, ...(citations.length ? { citations } : {}) }
+        const base = { id: part.id, text: part.text, ...retainedOffset(part), ...(citations.length ? { citations } : {}) }
         result.push(kind === 'responses' ? { ...base, type: 'output_text' } : { ...base, type: 'text' })
       }
     }
@@ -134,10 +138,10 @@ export function decodeProtocolView(value: unknown): ProtocolViewSnapshot | undef
       case 'anthropic.text': {
         if (!content(block.text)) return undefined
         const citations = decodeCitations(block.citations, block.text)
-        return citations && { id, type: 'anthropic.text', text: block.text, ...(citations.length ? { citations } : {}) }
+        return citations && { id, type: 'anthropic.text', text: block.text, ...retainedOffset(block), ...(citations.length ? { citations } : {}) }
       }
       case 'anthropic.thinking': case 'chat.content': case 'chat.reasoning_content': case 'chat.refusal': case 'harness.display_limit': case 'harness.unsupported':
-        return content(block.text) ? { id, type: block.type, text: block.text } : undefined
+        return content(block.text) ? { id, type: block.type, text: block.text, ...retainedOffset(block) } : undefined
       default: return undefined
     }
   }

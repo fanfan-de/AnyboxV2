@@ -28,10 +28,11 @@ export interface HarnessServerRuntimeIntegration {
 export function createHarnessServerRuntime(root: Context, config: HarnessServerConfig, options: HarnessServerRuntimeOptions = {}, integration: HarnessServerRuntimeIntegration = {}) {
   validateComputerEnvironmentOptions(options)
   const definitions = options.agents ?? [{ id: 'assistant', instructions: 'You are a helpful assistant.' }]
+  const runAdmission = () => root.get<RunAdmissionPort>(integration.serviceBindings?.[runAdmissionServiceKey] ?? runAdmissionServiceKey)
   return createApplicationRuntime(root, async installation => {
     await requireHarnessStorage(root, installation.serviceBindings)
     if (integration.registerStopGuard) installation.effect(() => integration.registerStopGuard!(() => {
-      const admission = root.get<RunAdmissionPort>(runAdmissionServiceKey)
+      const admission = runAdmission()
       return admission ? admission.pauseIfIdle() : () => {}
     }), 'unregister harness server stop protection')
     await installHarnessServerModels(root, config, options.models, installation.track, installation.serviceBindings)
@@ -41,5 +42,5 @@ export function createHarnessServerRuntime(root: Context, config: HarnessServerC
       agents: options.agents ?? definitions.map(agent => ({ ...agent, ...(hasDefault ? { modelId: 'default' } : {}) })) }
     for (const component of [...createHarnessServerPromptComponents(serverCoreOptions), createImageAssetsComponent({ directory: config.imageAssetsDirectory }),
       ...createHarnessServerAgentComponents(root, serverCoreOptions, installation), createHarnessServerHttpComponent(root, definitions, integration.http)]) installation.install(component)
-  }, () => root.get<RunAdmissionPort>(runAdmissionServiceKey)?.closeAdmission(), integration.serviceBindings)
+  }, () => runAdmission()?.closeAdmission(), integration.serviceBindings)
 }

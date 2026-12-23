@@ -11,7 +11,6 @@ import { computerOperationBinding, bindComputerWorkspaces, computerToolEnvironme
 import type { SessionWorkspaceSelection, SessionWorkspaceBinding } from './domain.js'
 import type { ProjectFilesPort } from '../project-files/port.js'
 import { validateFileBatch } from '../project-files/domain.js'
-import type { FileRef } from '../project-files/domain.js'
 import type { ComputerOperationsPort } from '../computer/operations-port.js'
 import type { UnitAttachmentsPort } from '../unit/port.js'
 import { validateRunUnitBindings } from '../unit/domain.js'
@@ -23,6 +22,7 @@ import { isDeepStrictEqual } from 'node:util'
 import type { ImageAssetsPort, ImageRef } from '../image/port.js'
 import { inputImages, inputFiles } from '../run/program.js'
 import { withRunTools } from '../run/builtin-tools.js'
+import { askUserTool } from '../run/questions.js'
 import { scriptTool, scriptTools } from '../run/scripts.js'
 import type { NativeModelSnapshot, JsonValue } from '@anybox/models'
 import type { LegacyExecutionSnapshot } from '../run/legacy-snapshot.js'
@@ -36,15 +36,15 @@ import type { HistorySpan } from './history-boundary.js'
 import { createToolSelection, defaultToolIds, getToolById, legacyToolSelection } from '../tool/catalog.js'
 import type { ToolSelectionSnapshot } from '../tool/catalog.js'
 import { requestCancellation, settleRun, validateRunInput } from '../run/domain.js'
-import type { Run, RunInput } from '../run/domain.js'
+import type { Run, RunInput, RunQuery, RunSummary } from '../run/domain.js'
 import { advanceExecution, initialRunExecution, parseRunExecution, parseRunEvent } from '../run/execution.js'
 import type { RunEventData } from '../run/execution.js'
-import type { SessionPort, SessionRunPort } from './port.js'
+import type { RunDisplayPage, RunDisplayQuery, SessionPort, SessionRunPort } from './port.js'
 import { portableHistory } from './portable-history.js'
 import type { PortableHistoryEvent } from './portable-history.js'
 import { parseToolEnvironmentSnapshot } from '../tool-environments/domain.js'
 import type { RunToolTargets, ToolEnvironmentCatalog } from '../tool-environments/port.js'
-import { canBindLegacyComputerAccess, computerCleanupReceipts } from '../tool-environments/history.js'
+import { canBindLegacyComputerAccess, computerCleanupReceipts, usesComputer } from '../tool-environments/history.js'
 
 type SavedSessionDefaults = Pick<SessionDefaults, 'agentId' | 'modelId' | 'revision'>
 type SessionRecords = Omit<SessionPort, 'targetedTools' | 'environmentTools' | 'getAgentEnvironmentSelection' | 'setAgentEnvironmentSelection' | 'createSession' | 'getSessionDefaults' | 'setSessionDefaults' | 'importImage' | 'getImage' | 'renewImages' | 'searchProjectFiles' | 'previewProjectFile' | 'prepareProjectFiles' | 'getFileSnapshot' | 'renewProjectFiles' |
@@ -362,9 +362,10 @@ function updateResume(tx: StorageTransaction, id: string, prior: RunResumeState,
   tx.execute('UPDATE harness_run_resumes SET state_json = ? WHERE run_id = ?', [serialize(next), id])
   return next
 }
-function runResume(reader: StorageReader, id: string): RunResumeRecord | undefined {
-  const state = resumeState(reader, id), row = reader.get('SELECT * FROM harness_runs WHERE id = ?', [id])
-  if (!state || !row) return undefined
+function runResume(reader: StorageReader, id: string, state = resumeState(reader, id)): RunResumeRecord | undefined {
+  if (!state) return undefined
+  const row = reader.get('SELECT * FROM harness_runs WHERE id = ?', [id])
+  if (!row) return undefined
   const run = runFromRow(row), session = reader.get('SELECT project_id FROM harness_sessions WHERE id = ?', [run.sessionId])!
   const initialization = reader.get('SELECT payload_json FROM harness_native_initializations WHERE id = ?', [required(row, 'initialization_id')])!
   const parentContextRef = optional(row, 'parent_context_ref') ?? null
@@ -375,10 +376,13 @@ function runResume(reader: StorageReader, id: string): RunResumeRecord | undefin
   return Object.freeze({ run, access: readRunAccess(reader, id), projectId: required(session, 'project_id'), initialization: JSON.parse(required(initialization, 'payload_json')) as NativeInitialization,
     ...(history ? { history } : {}), ...(portable ? { applicationPrefix: portable.events } : {}), records: protocolRecords(reader, id), state })
 }
+function isCleanupIntent(intent: JsonValue): boolean {
+  if (!intent || typeof intent !== 'object' || Array.isArray(intent)) return false
+  const { kind } = intent as Record<string, JsonValue>
+  return kind === 'tool-process-cleanup' || kind === 'computer-scope-cleanup' || kind === 'tool-environment-cleanup'
+}
 function cleanupOutputBytes(intent: JsonValue, result?: JsonValue): number {
-  if (!intent || typeof intent !== 'object' || Array.isArray(intent) ||
-    !['tool-process-cleanup', 'computer-scope-cleanup', 'tool-environment-cleanup'].includes(String((intent as Record<string, JsonValue>).kind)) ||
-    !result || typeof result !== 'object' || Array.isArray(result)) return 0
+  if (!isCleanupIntent(intent) || !result || typeof result !== 'object' || Array.isArray(result)) return 0
   let bytes = 0
   for (const receipt of computerCleanupReceipts(result)) {
     if (!Array.isArray(receipt.processes)) continue
@@ -456,8 +460,42 @@ function protocolRecords(reader: StorageReader, runId: string): readonly StoredP
   })))
 }
 
+/** Probe sizes on the (run_id, seq) index range before materializing JSON. Always admit
+ * the first record so a single large response remains reachable by the part reader. */
+function displayRecords(reader: StorageReader, runId: string, query: RunDisplayQuery): RunDisplayPage {
+  const latest = query.kind === 'latest'
+  const kinds = latest ? "('request', 'response', 'diagnostic')" : "('response', 'diagnostic')"
+  let first: number, last: number, more = false
+  if (query.kind === 'record') {
+    first = last = query.seq
+  } else {
+    const limit = latest ? 128 : 8
+    const before = query.kind === 'history' ? query.before : undefined
+    const inclusive = query.kind === 'history' && query.inclusive
+    const candidates = reader.all(`SELECT seq, octet_length(payload_json) AS bytes FROM harness_native_records
+      WHERE run_id = ? AND kind IN ${kinds} AND seq ${inclusive ? '<=' : '<'} ? ORDER BY seq DESC LIMIT ?`,
+      [runId, before ?? Number.MAX_SAFE_INTEGER, limit + 1])
+    if (!candidates.length || (inclusive && candidates[0].seq !== before)) return { records: [], more: false }
+    last = first = Number(candidates[0].seq)
+    let bytes = Number(candidates[0].bytes)
+    for (let i = 1; i < candidates.length; i++) {
+      bytes += Number(candidates[i].bytes)
+      if (i >= limit || bytes > 256 * 1024) { more = true; break }
+      first = Number(candidates[i].seq)
+    }
+  }
+  const rows = reader.all(`SELECT seq, id, exchange_id, kind, payload_json FROM harness_native_records
+    WHERE run_id = ? AND kind IN ${kinds} AND seq BETWEEN ? AND ? ORDER BY seq ${latest ? 'ASC' : 'DESC'}`, [runId, first, last])
+  return { more, records: rows.map(row => ({
+    seq: Number(row.seq), id: required(row, 'id'), kind: required(row, 'kind') as ProtocolRecord['kind'],
+    ...(optional(row, 'exchange_id') ? { exchangeId: required(row, 'exchange_id') } : {}),
+    payload: JSON.parse(required(row, 'payload_json')) as JsonValue,
+  })) }
+}
+
 function insertRecords(tx: StorageTransaction, run: Run, records: readonly ProtocolRecord[] = []): void {
   if (!run.protocolBinding && records.length) throw treeError('invalid-history')
+  let toolImages: readonly ImageRef[] | undefined
   for (const record of records) {
     if (!record || typeof record.id !== 'string' || !record.id || !['request', 'response', 'checkpoint', 'diagnostic'].includes(record.kind) ||
       !Number.isSafeInteger(record.formatVersion) || record.formatVersion < 1 || (record.exchangeId !== undefined && (typeof record.exchangeId !== 'string' || !record.exchangeId))) throw treeError('invalid-history')
@@ -465,12 +503,13 @@ function insertRecords(tx: StorageTransaction, run: Run, records: readonly Proto
     if (record.resourceRefs !== undefined && (record.formatVersion !== 2 || record.kind !== 'request' || !Array.isArray(record.resourceRefs))) throw treeError('invalid-history')
     const resourceIds = new Set<string>()
     for (const ref of record.resourceRefs ?? []) {
-      const toolImages = tx.all('SELECT observation_json FROM harness_run_operations WHERE run_id = ? AND observation_json IS NOT NULL', [run.id])
-        .flatMap(row => {
-          const observed = JSON.parse(required(row, 'observation_json')) as { tool?: { images?: readonly ImageRef[] } }
-          return observed.tool?.images ?? []
-        })
-      const image = [...run.images, ...toolImages].find(image => image.assetId === ref.id)
+      let image = run.images.find(image => image.assetId === ref.id)
+      if (!image) {
+        toolImages ??= tx.all(`SELECT json_extract(observation_json, '$.tool.images') AS images FROM harness_run_operations
+          WHERE run_id = ? AND kind = 'tool' AND json_type(observation_json, '$.tool.images') = 'array'`, [run.id])
+          .flatMap(row => JSON.parse(required(row, 'images')) as ImageRef[])
+        image = toolImages.find(image => image.assetId === ref.id)
+      }
       if (!image || resourceIds.has(ref.id) || !isDeepStrictEqual(ref, {
         id: image.assetId, sha256: image.sha256, byteLength: image.byteLength, mimeType: image.mediaType,
       })) throw treeError('invalid-history')
@@ -622,21 +661,23 @@ function sessionTitle(reader: StorageReader, sessionId: string, historyMode: Ses
   if (!first) return null
   const title = deriveSessionTitle(required(first, 'input'))
   if (title) return title
-  const nativeInput = optional(first, 'native_input_json')
-  return deriveSessionTitle('', storedImages(nativeInput).length, storedFiles(nativeInput).length)
+  const { images, files } = storedInput(optional(first, 'native_input_json'))
+  return deriveSessionTitle('', images.length, files.length)
 }
 
 function sessionFromRow(row: StorageRow, reader: StorageReader): Session {
   const workspaceBindings = optional(row, 'workspace_bindings_json')
   const id = required(row, 'id'), historyMode = required(row, 'history_mode') as Session['historyMode']
+  const savedEnvironments = optional(row, 'tool_environments_json')
+  const toolEnvironments = savedEnvironments ? parseToolEnvironmentSnapshot(JSON.parse(savedEnvironments)) : undefined
   return Object.freeze({
     ...(workspaceBindings ? { workspaceBindings: JSON.parse(workspaceBindings) as SessionWorkspaceBinding[] } : {}),
     id, title: sessionTitle(reader, id, historyMode), projectId: required(row, 'project_id'),
     archivedAt: optional(row, 'archived_at') ?? null,
     agentId: required(row, 'agent_id'), modelId: optional(row, 'model_id') ?? null, createdAt: required(row, 'created_at'),
     toolSelection: row.tool_selection_json === null ? legacyToolSelection : Object.freeze(JSON.parse(required(row, 'tool_selection_json')) as ToolSelectionSnapshot),
-    environmentSelection: environmentSelection(reader, required(row, 'id'), optional(row, 'tool_environments_json') ? parseToolEnvironmentSnapshot(JSON.parse(required(row, 'tool_environments_json'))).environments.map(e => e.environmentId) : ['computer'], true),
-    ...(optional(row, 'tool_environments_json') ? { toolEnvironments: parseToolEnvironmentSnapshot(JSON.parse(required(row, 'tool_environments_json'))) } : {}),
+    environmentSelection: environmentSelection(reader, id, toolEnvironments?.environments.map(e => e.environmentId) ?? ['computer'], true),
+    ...(toolEnvironments ? { toolEnvironments } : {}),
     historyMode, protocolId: optional(row, 'protocol_id') ?? null,
   })
 }
@@ -644,31 +685,52 @@ function sessionFromRow(row: StorageRow, reader: StorageReader): Session {
 function nodeFromRow(row: StorageRow, reader: StorageReader): ConversationNode {
   const runId = optional(row, 'source_run_id')
   const run = runId ? reader.get('SELECT native_input_json FROM harness_runs WHERE id = ?', [runId]) : undefined
-  const images = storedImages(run ? optional(run, 'native_input_json') : undefined)
+  const { images, files } = storedInput(run ? optional(run, 'native_input_json') : undefined)
   return Object.freeze({ id: required(row, 'id'), sessionId: required(row, 'session_id'),
-    parentId: optional(row, 'parent_id') ?? null, input: required(row, 'input'), images, files: storedFiles(run ? optional(run, 'native_input_json') : undefined), output: required(row, 'output'),
-    sourceRunId: optional(row, 'source_run_id') ?? null })
+    parentId: optional(row, 'parent_id') ?? null, input: required(row, 'input'), images, files, output: required(row, 'output'),
+    sourceRunId: runId ?? null })
 }
 
 function requireSession(reader: StorageReader, id: string): void {
   if (!reader.get('SELECT id FROM harness_sessions WHERE id = ?', [id])) throw new Error(`unknown session ${id}`)
 }
 
-function nodePath(reader: StorageReader, sessionId: string, id: string | null): readonly ConversationNode[] {
+function pageLimit(limit: number): number {
+  if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100) throw new TypeError('invalid page limit')
+  return limit
+}
+
+/** Check reachability without reading ancestor text or native inputs. UNION terminates even on corrupt cycles. */
+function checkNodeChain(reader: StorageReader, sessionId: string, id: string, prefix = false): void {
+  const result = reader.get(`WITH RECURSIVE chain(id, parent_id) AS (
+    SELECT id, parent_id FROM harness_nodes WHERE session_id = ? AND id = ?
+    UNION SELECT n.id, n.parent_id FROM harness_nodes n JOIN chain c ON n.id = c.parent_id WHERE n.session_id = ?
+  ) SELECT count(*) AS size, count(*) FILTER (WHERE parent_id IS NULL) AS roots FROM chain`, [sessionId, id, sessionId])
+  if (result?.roots !== 1) throw treeError(!prefix && result?.size === 0 ? 'node-not-found' : 'invalid-history')
+}
+
+function nodePath(reader: StorageReader, sessionId: string, id: string | null, limit?: number): readonly ConversationNode[] {
   requireSession(reader, sessionId)
+  if (limit !== undefined) pageLimit(limit)
   const ancestors: ConversationNode[] = []
   const seen = new Set<string>()
-  let current = id
-  while (current !== null) {
+  let current = id, bytes = 0
+  while (current !== null && (limit === undefined || ancestors.length < limit)) {
     if (seen.has(current)) throw treeError('invalid-history')
     seen.add(current)
     const row = reader.get('SELECT * FROM harness_nodes WHERE session_id = ? AND id = ?', [sessionId, current])
     if (!row) throw treeError(ancestors.length ? 'invalid-history' : 'node-not-found')
     const node = nodeFromRow(row, reader)
+    if (limit !== undefined) {
+      // Leave room below the CLI's 8 MiB response limit. A single node is never split or dropped.
+      bytes += Buffer.byteLength(JSON.stringify(node)) + 1
+      if (ancestors.length && bytes > 6 * 1024 * 1024) break
+    }
     ancestors.push(node)
     current = node.parentId
   }
-  return assemblePath(sessionId, id, ancestors)
+  if (current !== null) checkNodeChain(reader, sessionId, current, true)
+  return assemblePath(sessionId, id, ancestors, current)
 }
 
 function promptsFromRow(row: StorageRow): readonly PromptSnapshot[] {
@@ -681,23 +743,52 @@ function promptsFromRow(row: StorageRow): readonly PromptSnapshot[] {
   return Object.freeze(prompts.map(item => Object.freeze({ ...item }))) as readonly PromptSnapshot[]
 }
 
-function storedImages(json: string | undefined): readonly ImageRef[] {
-  if (!json) return Object.freeze([])
+function storedInput(json: string | undefined): Pick<Run, 'nativeInput' | 'images' | 'files'> {
+  if (json === undefined) return { images: Object.freeze([]), files: Object.freeze([]) }
   const input = JSON.parse(json) as NativeRunInput
-  if (input.schemaVersion !== 1 && input.schemaVersion !== 2 && input.schemaVersion !== 3) throw treeError('invalid-history')
-  const images = inputImages(input)
-  if (!Array.isArray(images)) throw treeError('invalid-history')
-  return Object.freeze(images.map(image => Object.freeze({ ...image })))
+  if (!input || ![1, 2, 3].includes(input.schemaVersion)) throw treeError('invalid-history')
+  const images = inputImages(input), files = inputFiles(input)
+  if (!Array.isArray(images) || !Array.isArray(files)) throw treeError('invalid-history')
+  try { validateFileBatch(files) } catch { throw treeError('invalid-history') }
+  return { nativeInput: input, images: Object.freeze(images.map(image => Object.freeze({ ...image }))),
+    files: Object.freeze(files.map(file => Object.freeze({ ...file,
+      ...(file.range ? { range: Object.freeze({ ...file.range }) } : {}),
+      actualRange: file.actualRange && Object.freeze({ ...file.actualRange }) }))) }
 }
 
-function storedFiles(json: string | undefined): readonly FileRef[] {
-  if (!json) return Object.freeze([])
-  const input = JSON.parse(json) as NativeRunInput
-  if (![1, 2, 3].includes(input.schemaVersion)) throw treeError('invalid-history')
-  const files = inputFiles(input)
-  if (!Array.isArray(files)) throw treeError('invalid-history')
-  try { validateFileBatch(files) } catch { throw treeError('invalid-history') }
-  return Object.freeze(files.map(file => Object.freeze({ ...file })))
+function runFacts(row: StorageRow) {
+  return {
+    id: required(row, 'id'), sessionId: required(row, 'session_id'),
+    status: required(row, 'status') as Run['status'],
+    history: required(row, 'history_kind') === 'tree'
+      ? Object.freeze({ kind: 'tree' as const, parentNodeId: optional(row, 'parent_node_id') ?? null })
+      : Object.freeze({ kind: 'legacy-unknown' as const }),
+    revision: Number(row.revision),
+    ...(optional(row, 'result_node_id') ? { resultNodeId: optional(row, 'result_node_id') } : {}),
+    createdAt: required(row, 'created_at'), updatedAt: required(row, 'updated_at'),
+    modelId: optional(row, 'model_id') ?? null, requestedModelId: optional(row, 'requested_model_id') ?? null,
+    ...(typeof row.estimated_input_tokens === 'number' ? { estimatedInputTokens: row.estimated_input_tokens } : {}),
+    ...(optional(row, 'compaction_id') ? { compactionId: required(row, 'compaction_id') } : {}),
+    ...(optional(row, 'error_category') === undefined ? {} : { errorCategory: optional(row, 'error_category') as Run['errorCategory'] }),
+  }
+}
+
+function summaryFromRow(row: StorageRow): RunSummary {
+  const protocolId = optional(row, 'protocol_id')
+  return Object.freeze({ ...runFacts(row),
+    inputPreview: deriveSessionTitle(required(row, 'preview'), Number(row.images), Number(row.files)) ?? '',
+    ...(protocolId ? { protocolBinding: Object.freeze({ protocolId, viewSchemaVersion: Number(row.view_schema_version) }) } : {}) })
+}
+
+function runFilter(sessionId: string, query: RunQuery) {
+  const values: (string | null)[] = [sessionId]
+  let where = 'session_id = ?'
+  if (query.active) where += " AND status IN ('running', 'cancelling')"
+  if (query.parentNodeId !== undefined) {
+    where += " AND history_kind = 'tree' AND parent_node_id IS ?"
+    values.push(query.parentNodeId)
+  }
+  return { where, values }
 }
 
 function runFromRow(row: StorageRow): Run {
@@ -734,31 +825,18 @@ function runFromRow(row: StorageRow): Run {
   }
   const prompts = promptsFromRow(row)
   return Object.freeze({
-    id: required(row, 'id'), sessionId: required(row, 'session_id'),
+    ...runFacts(row),
     input: required(row, 'input'), idempotencyKey: required(row, 'idempotency_key'),
-    images: storedImages(optional(row, 'native_input_json')),
-    files: storedFiles(optional(row, 'native_input_json')),
-    status: required(row, 'status') as Run['status'],
-    history: required(row, 'history_kind') === 'tree'
-      ? Object.freeze({ kind: 'tree' as const, parentNodeId: optional(row, 'parent_node_id') ?? null })
-      : Object.freeze({ kind: 'legacy-unknown' as const }),
+    ...storedInput(optional(row, 'native_input_json')),
     contextVersion: optional(row, 'context_version') as Run['contextVersion'] ?? null,
-    revision: Number(row.revision),
-    ...(optional(row, 'result_node_id') ? { resultNodeId: optional(row, 'result_node_id') } : {}),
-    createdAt: required(row, 'created_at'), updatedAt: required(row, 'updated_at'),
     promptVersionIds: Object.freeze(prompts.map(prompt => prompt.versionId)),
     promptSnapshots: Object.freeze(prompts),
-    modelId: optional(row, 'model_id') ?? null, requestedModelId: optional(row, 'requested_model_id') ?? null,
     modelSnapshot,
     ...(optional(row, 'binding_json') ? { protocolBinding: JSON.parse(required(row, 'binding_json')) as ProtocolBindingSnapshot } : {}),
-    ...(optional(row, 'native_input_json') ? { nativeInput: JSON.parse(required(row, 'native_input_json')) as NativeRunInput } : {}),
     ...(optional(row, 'unit_bindings_json') ? { units: validateRunUnitBindings(JSON.parse(required(row, 'unit_bindings_json'))) } : {}),
-    ...(typeof row.estimated_input_tokens === 'number' ? { estimatedInputTokens: row.estimated_input_tokens } : {}),
-    ...(optional(row, 'compaction_id') ? { compactionId: required(row, 'compaction_id') } : {}),
     ...(legacyModelSnapshot ? { legacyModelSnapshot } : {}),
     ...(optional(row, 'output') === undefined ? {} : { output: optional(row, 'output') }),
     ...(optional(row, 'error') === undefined ? {} : { error: optional(row, 'error') }),
-    ...(optional(row, 'error_category') === undefined ? {} : { errorCategory: optional(row, 'error_category') as Run['errorCategory'] }),
   })
 }
 
@@ -770,8 +848,7 @@ function getRun(reader: StorageReader, id: string): Run | undefined {
 function runUsesComputer(reader: StorageReader, id: string): boolean {
   const row = reader.get('SELECT payload_json FROM harness_native_initializations WHERE id = (SELECT initialization_id FROM harness_runs WHERE id = ?)', [id])
   if (!row) return true
-  const initialization = JSON.parse(required(row, 'payload_json')) as NativeInitialization
-  return initialization.schemaVersion !== 3 || initialization.toolEnvironments.environments.some(environment => environment.environmentId === 'computer')
+  return usesComputer(JSON.parse(required(row, 'payload_json')) as NativeInitialization)
 }
 
 function accepted(reader: StorageReader, input: RunInput): Run | undefined {
@@ -964,12 +1041,12 @@ export async function openSqliteSessionRecords(
         return row ? nodeFromRow(row, reader) : undefined
       })
     },
-    getNodePath(sessionId, id) { return db.read(reader => nodePath(reader, sessionId, id)) },
+    getNodePath(sessionId, id, limit) { return db.read(reader => nodePath(reader, sessionId, id, limit)) },
     listNodes(sessionId, parentId, query = {}) {
       return db.read(reader => {
-        nodePath(reader, sessionId, parentId)
-        const limit = query.limit ?? 50
-        if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100) throw new TypeError('invalid node page limit')
+        requireSession(reader, sessionId)
+        if (parentId !== null) checkNodeChain(reader, sessionId, parentId)
+        const limit = pageLimit(query.limit ?? 50)
         let after = 0
         if (query.cursor !== undefined) {
           const row = reader.get('SELECT seq FROM harness_nodes WHERE session_id = ? AND parent_id IS ? AND id = ?',
@@ -1174,22 +1251,42 @@ export async function openSqliteSessionRecords(
       const id = optional(parent, 'id')
       return id && (runId === undefined || runId === id) ? optional(parent, 'context_id') : undefined
     }) },
-    getRunRecords(id) { return db.read(reader => { if (!getRun(reader, id)) throw new Error(`unknown run ${id}`); return protocolRecords(reader, id) }) },
+    getRunRecords(id) { return db.read(reader => {
+      if (!reader.get('SELECT id FROM harness_runs WHERE id = ?', [id])) throw new Error(`unknown run ${id}`)
+      return protocolRecords(reader, id)
+    }) },
+    getRunDisplayRecords(id, query, signal) { return db.read(reader => displayRecords(reader, id, query), signal) },
     loadRunResume(id) { return db.read(reader => runResume(reader, id)) },
     loadRunResumeState(id) { return db.read(reader => resumeState(reader, id)) },
-    listRunResumes() { return db.read(reader => Object.freeze(reader.all(`SELECT r.id FROM harness_runs r
-      JOIN harness_run_resumes c ON c.run_id = r.id WHERE r.status IN ('running', 'cancelling') ORDER BY r.created_at, r.id`)
-      .map(row => runResume(reader, required(row, 'id'))!).filter(resume => resume.state.protocolCursor !== undefined && resume.state.stage !== 'model-pending'))) },
+    listRunResumes() {
+      // An explicit JSON null is a cursor. Only a missing key means no response was committed.
+      return db.read(reader => Object.freeze(reader.all(`SELECT r.id,
+        CASE WHEN json_type(c.state_json, '$.schemaVersion') = 'integer' AND json_extract(c.state_json, '$.schemaVersion') = 1
+          AND json_extract(c.state_json, '$.stage') IN ('response', 'cleanup', 'settling')
+          AND json_type(c.state_json, '$.runOwnerEpoch') = 'integer'
+          THEN json_extract(c.state_json, '$.runOwnerEpoch') END AS owner_epoch
+        FROM harness_runs r JOIN harness_run_resumes c ON c.run_id = r.id
+        WHERE r.status IN ('running', 'cancelling') AND json_type(c.state_json, '$.protocolCursor') IS NOT NULL
+          AND json_extract(c.state_json, '$.stage') IS NOT 'model-pending'
+        ORDER BY r.created_at, r.id`).map(row => {
+        const runOwnerEpoch = row.owner_epoch
+        if (typeof runOwnerEpoch !== 'number' || !Number.isSafeInteger(runOwnerEpoch) || runOwnerEpoch < 1) throw resumeError('invalid-run-resume')
+        return Object.freeze({ id: required(row, 'id'), runOwnerEpoch })
+      })))
+    },
     claimRunResume(id, expectedEpoch, at) {
       return db.transaction(tx => {
-        const resume = runResume(tx, id)
-        if (!resume || !['running', 'cancelling'].includes(resume.run.status) || resume.state.protocolCursor === undefined || resume.state.stage === 'model-pending') throw resumeError('run-not-resumable')
-        if (!Number.isSafeInteger(expectedEpoch) || expectedEpoch !== resume.state.runOwnerEpoch) throw resumeError('stale-run-owner')
+        const state = resumeState(tx, id)
+        if (state?.protocolCursor === undefined || state.stage === 'model-pending' ||
+          !tx.get("SELECT id FROM harness_runs WHERE id = ? AND status IN ('running', 'cancelling')", [id])) throw resumeError('run-not-resumable')
+        if (!Number.isSafeInteger(expectedEpoch) || expectedEpoch !== state.runOwnerEpoch) throw resumeError('stale-run-owner')
         const epoch = expectedEpoch + 1
-        if (runUsesComputer(tx, id)) computers.claimRunIn(tx, id, epoch)
-        updateResume(tx, id, resume.state, { runOwnerEpoch: epoch })
+        if (!Number.isSafeInteger(epoch)) throw resumeError('invalid-run-resume')
+        const claimed = updateResume(tx, id, state, { runOwnerEpoch: epoch })
         tx.execute('UPDATE harness_runs SET updated_at = ? WHERE id = ?', [at, id])
-        return runResume(tx, id)!
+        const resume = runResume(tx, id, claimed)!
+        if (usesComputer(resume.initialization)) computers.claimRunIn(tx, id, epoch)
+        return resume
       })
     },
     saveRunResume(id, ownerEpoch, patch, at) {
@@ -1220,11 +1317,22 @@ export async function openSqliteSessionRecords(
     getRunOperation(runId, id) { return db.read(reader => {
       const row = reader.get('SELECT * FROM harness_run_operations WHERE run_id = ? AND id = ?', [runId, id])
       if (!row) return undefined
-      return Object.freeze({ start: { id, kind: required(row, 'kind') as 'model' | 'operation' | 'tool', intent: JSON.parse(required(row, 'intent_json')) as JsonValue,
+      const kind = required(row, 'kind') as 'model' | 'operation' | 'tool', intent = JSON.parse(required(row, 'intent_json')) as JsonValue
+      return Object.freeze({ start: { id, kind, intent,
         ...(optional(row, 'tool_json') ? { tool: JSON.parse(required(row, 'tool_json')) } : {}),
-        ...(required(row, 'kind') === 'operation' && ['tool-process-cleanup', 'computer-scope-cleanup', 'tool-environment-cleanup'].includes(JSON.parse(required(row, 'intent_json'))?.kind) ? { cleanup: true as const } : {}) },
+        ...(kind === 'operation' && isCleanupIntent(intent) ? { cleanup: true as const } : {}) },
         ...(optional(row, 'observation_json') ? { observation: JSON.parse(required(row, 'observation_json')) } : {}) })
     }) },
+    resolvePendingTool(runId, requestId) {
+      return db.read(reader => {
+        // Completed calls, including those of an earlier owner, still make a reused ID ambiguous.
+        const matches = reader.all(`SELECT id, status FROM harness_run_operations
+          WHERE run_id = ? AND kind = 'tool' AND json_extract(tool_json, '$.id') = ? LIMIT 2`, [runId, requestId])
+        if (matches.length > 1) return 'ambiguous'
+        const [match] = matches
+        return match?.status === 'started' ? { operationId: required(match, 'id') } : undefined
+      })
+    },
     async startOperation(runId, operation, at, ownerEpoch) {
       const result = await db.transaction(tx => {
         const resume = ownedResume(tx, runId, ownerEpoch)
@@ -1235,7 +1343,7 @@ export async function openSqliteSessionRecords(
         if (run.contextVersion !== 'native-local-v1' || !operation.id || !['model', 'operation', 'tool'].includes(operation.kind)) throw treeError('invalid-history')
         if (operation.kind === 'tool' && !operation.tool) throw new Error('missing tool request')
         if (operation.parent && operation.kind !== 'tool') throw treeError('invalid-history')
-        const prior = tx.get('SELECT * FROM harness_run_operations WHERE run_id = ? AND id = ?', [runId, operation.id])
+        const prior = tx.get('SELECT kind, intent_json, tool_json FROM harness_run_operations WHERE run_id = ? AND id = ?', [runId, operation.id])
         if (prior) {
           if (required(prior, 'kind') !== operation.kind || !isDeepStrictEqual(JSON.parse(required(prior, 'intent_json')), operation.intent) ||
             !isDeepStrictEqual(optional(prior, 'tool_json') ? JSON.parse(required(prior, 'tool_json')) : null, operation.tool ?? null)) throw resumeError('operation-intent-conflict')
@@ -1267,7 +1375,7 @@ export async function openSqliteSessionRecords(
         insertRecords(tx, run, operation.records)
         if (resume && operation.kind === 'model') updateResume(tx, runId, resume, { stage: 'model-pending' })
         appendEvent(tx, runId, operation.kind === 'tool'
-          ? { kind: 'tool-started', call: operation.tool!, ...(operation.parent ? { parentRequestId: operation.parent.requestId } : {}) }
+          ? { kind: 'tool-started', operationId: operation.id, call: operation.tool!, ...(operation.parent ? { parentRequestId: operation.parent.requestId } : {}) }
           : { kind: 'operation-started', operationId: operation.id, operationKind: operation.kind }, at)
         return getRun(tx, runId)!
       })
@@ -1278,7 +1386,9 @@ export async function openSqliteSessionRecords(
       const result = await db.transaction(tx => {
         const resume = ownedResume(tx, runId, ownerEpoch)
         const run = getRun(tx, runId)
-        const operation = tx.get('SELECT * FROM harness_run_operations WHERE run_id = ? AND id = ?', [runId, operationId])
+        const needsIntent = observation.tool !== undefined || observation.result !== undefined
+        const operation = tx.get(`SELECT status, tool_json, observation_json${needsIntent ? ', intent_json' : ''}
+          FROM harness_run_operations WHERE run_id = ? AND id = ?`, [runId, operationId])
         if (!run || !operation) throw new Error('invalid operation observation')
         if (required(operation, 'status') !== 'started') {
           if (!isDeepStrictEqual(JSON.parse(required(operation, 'observation_json')), observation)) throw resumeError('operation-observation-conflict')
@@ -1289,24 +1399,25 @@ export async function openSqliteSessionRecords(
           images.retainIn(tx, run.sessionId, `run-tool:${runId}:${operationId}`, observation.tool.images)
         }
         insertRecords(tx, run, observation.records)
+        const toolJson = optional(operation, 'tool_json'), encoded = serialize(observation)
         tx.execute('UPDATE harness_run_operations SET status = ?, observation_json = ? WHERE run_id = ? AND id = ?',
-          [observation.kind, serialize(observation), runId, operationId])
-        if (runUsesComputer(tx, runId)) computers.observeIn(tx, operationId, JSON.parse(serialize(observation)) as JsonValue)
+          [observation.kind, encoded, runId, operationId])
+        // Only a tool intent can have registered a Computer operation in startOperation.
+        if (toolJson && runUsesComputer(tx, runId)) computers.observeIn(tx, operationId, JSON.parse(encoded) as JsonValue)
         if (observation.checkpoint !== undefined) tx.execute('UPDATE harness_runs SET protocol_checkpoint_json = ? WHERE id = ?', [serialize(observation.checkpoint), runId])
         if (resume) {
-          const intent = JSON.parse(required(operation, 'intent_json'))
+          const intent = needsIntent ? JSON.parse(required(operation, 'intent_json')) : null
           const originalName = typeof intent?.originalName === 'string' ? intent.originalName : observation.tool?.name
           const bytes = (observation.tool && originalName ? toolOutputBytes({ ...observation.tool, name: originalName }) : 0) + cleanupOutputBytes(intent, observation.result)
           updateResume(tx, runId, resume, { totalToolOutputBytes: resume.totalToolOutputBytes + bytes,
             ...(observation.protocolCursor === undefined ? {} : { stage: 'response', protocolCursor: observation.protocolCursor }) })
         }
         let event: RunEventData
-        const toolJson = optional(operation, 'tool_json')
         if (toolJson) {
           const tool = JSON.parse(toolJson) as import('../run/domain.js').ValidatedToolRequest
           if (observation.tool && observation.tool.name !== tool.name) throw new Error('tool observation mismatch')
-          if (observation.kind === 'value' && observation.tool) event = { kind: 'tool-observed', requestId: tool.id, ...observation.tool }
-          else event = { kind: 'tool-failed', requestId: tool.id, name: tool.name,
+          if (observation.kind === 'value' && observation.tool) event = { kind: 'tool-observed', ...observation.tool, operationId, requestId: tool.id }
+          else event = { kind: 'tool-failed', operationId, requestId: tool.id, name: tool.name,
             category: observation.errorCategory ?? 'tool-unavailable',
             ...(observation.tool ? { result: observation.tool.result } : {}),
             ...(observation.tool && 'images' in observation.tool && observation.tool.images?.length ? { images: observation.tool.images } : {}) }
@@ -1320,13 +1431,32 @@ export async function openSqliteSessionRecords(
     getRun(id) { return db.read(reader => getRun(reader, id)) },
     listRuns(sessionId, query = {}) {
       return db.read(reader => {
-        if (!reader.get('SELECT id FROM harness_sessions WHERE id = ?', [sessionId])) {
-          throw new Error(`unknown session ${sessionId}`)
+        requireSession(reader, sessionId)
+        const { where, values } = runFilter(sessionId, query)
+        return Object.freeze(reader.all(`SELECT * FROM harness_runs WHERE ${where} ORDER BY created_at, id`, values).map(runFromRow))
+      })
+    },
+    listRunSummaries(sessionId, query = {}) {
+      return db.read(reader => {
+        requireSession(reader, sessionId)
+        const limit = pageLimit(query.limit ?? 100)
+        let { where, values } = runFilter(sessionId, query)
+        if (query.cursor !== undefined) {
+          const row = reader.get('SELECT created_at FROM harness_runs WHERE session_id = ? AND id = ?', [sessionId, query.cursor])
+          if (!row) throw new TypeError('invalid Run cursor')
+          where += ' AND (created_at, id) > (?, ?)'
+          values.push(required(row, 'created_at'), query.cursor)
         }
-        return Object.freeze(reader.all(
-          'SELECT * FROM harness_runs WHERE session_id = ? ORDER BY created_at, id', [sessionId],
-        ).map(runFromRow).filter(run => (!query.active || run.status === 'running' || run.status === 'cancelling') &&
-          (query.parentNodeId === undefined || (run.history.kind === 'tree' && run.history.parentNodeId === query.parentNodeId))))
+        const rows = reader.all(`SELECT id, session_id, status, history_kind, parent_node_id, revision, result_node_id,
+          created_at, updated_at, model_id, requested_model_id, estimated_input_tokens, compaction_id, error_category,
+          substr(input, 1, 121) AS preview,
+          CASE WHEN input = '' THEN json_array_length(native_input_json, '$.images') END AS images,
+          CASE WHEN input = '' THEN json_array_length(native_input_json, '$.files') END AS files,
+          json_extract(binding_json, '$.protocolId') AS protocol_id,
+          json_extract(binding_json, '$.viewSchemaVersion') AS view_schema_version
+          FROM harness_runs WHERE ${where} ORDER BY created_at, id LIMIT ?`, [...values, limit + 1])
+        const runs = Object.freeze(rows.slice(0, limit).map(summaryFromRow))
+        return Object.freeze({ runs, ...(rows.length > limit ? { nextCursor: runs.at(-1)!.id } : {}) })
       })
     },
     loadRunContext(id) {
@@ -1350,9 +1480,20 @@ export async function openSqliteSessionRecords(
       return db.read(reader => {
         if (!Number.isSafeInteger(afterSeq) || afterSeq < 0) throw new TypeError('invalid event cursor')
         if (!reader.get('SELECT id FROM harness_runs WHERE id = ?', [id])) return undefined
-        return Object.freeze(reader.all(
+        const events = reader.all(
           'SELECT seq, at, payload_json FROM harness_run_events WHERE run_id = ? AND seq > ? ORDER BY seq', [id, afterSeq],
-        ).map(row => parseRunEvent(required(row, 'payload_json'), Number(row.seq), required(row, 'at'))))
+        ).map(row => parseRunEvent(required(row, 'payload_json'), Number(row.seq), required(row, 'at')))
+        // A pre-upgrade Run can be waiting on its last serial call. Only project a proven
+        // open intent onto that start, never an earlier occurrence of the same call ID.
+        const last = events.at(-1)
+        if (last?.kind === 'tool-started' && last.operationId === undefined && last.call.name === askUserTool.name) {
+          const started = reader.all(`SELECT id, tool_json FROM harness_run_operations
+            WHERE run_id = ? AND kind = 'tool' AND status = 'started' LIMIT 2`, [id])
+          if (started.length === 1 && isDeepStrictEqual(JSON.parse(required(started[0]!, 'tool_json')), last.call)) {
+            events[events.length - 1] = Object.freeze({ ...last, operationId: required(started[0]!, 'id') })
+          }
+        }
+        return Object.freeze(events)
       })
     },
     async requestCancellation(id, now) {
