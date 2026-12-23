@@ -96,6 +96,8 @@ Run 成功结算后，Runtime 调用准入提供的 `onCompleted(run, report)`�
 
 压缩只发生在 Run 之间。一个 Run 内部的工具循环超出窗口时仍会失败；提供方以结构化错误码报告的超窗归为 `context-window-exceeded`，没有稳定错误码的保持原类别。
 
+模型请求失败时，Run 保存 Models 的[失败分类](../models/models.md#请求重试与失败分类)，`error` 末尾附状态码、网络错误码和发送次数，例如 `(HTTP 503, 4 attempts)`。同一次请求的重发只对应一个 operation；失败的 Run 不创建节点，后续消息不含它的内容。
+
 ## 所有权、取消和关闭
 
 启动恢复不阻塞 apply：组件异步读取 Session.listRunResumes，CAS 提升 owner，同事务更新 Operations 授权，再通过 authorizeRun 在原 worker 安装栅栏，并校验 Run 固定的单元附着引用仍然有效；最后调用协议注册表 prepareResume 并交给 Runtime。附着被撤销或 epoch 变化时不改绑当前单元，Run 交给只清理的 Runtime 并结算 `dependency-unavailable` 失败。恢复使用已接受模型、初始化、原始输入及记录，不读取当前 Prompt、不重新接受 Run。取消状态先持久登记，未派发工具不因此激活 worker。

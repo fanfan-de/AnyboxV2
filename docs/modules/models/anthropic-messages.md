@@ -56,7 +56,7 @@ SSE 严格处理 message_start、content_block_start/delta/stop、message_delta�
 
 发现从 GET `/models?limit=1000` 开始，用 `has_more/last_id/after_id` 分页；检查只请求 `/models?limit=1`。发现可返回模型名及远端明确声明的 thinking modes、efforts、imageInput 建议，未知能力不猜测；建议不改写已保存的配置能力。重复模型、空页续游标和游标循环会失败；不写入本地定义或配置。
 
-共用 [transport.ts](../../../packages/models/src/protocols/transport.ts) 拥有 fetch、reader、控制器与取消清理，响应 32 MiB、SSE 缓冲 8 MiB，严格 UTF-8、无自动重试。原始 result 可先于 done，公共 Models result 等实际退出和上下文提交。终态收到后仍可能处于 reader 清理，期间取消或清理失败不能生成成功上下文。
+共用 [transport.ts](../../../packages/models/src/protocols/transport.ts) 拥有 fetch、reader、控制器与取消清理，响应 32 MiB、SSE 缓冲 8 MiB，严格 UTF-8，重发规则见[请求重试与失败分类](models.md#请求重试与失败分类)。原始 result 可先于 done，公共 Models result 等实际退出和上下文提交。终态收到后仍可能处于 reader 清理，期间取消或清理失败不能生成成功上下文。
 
 Effect 注销所属协议代，停止新准入并等待该代的整次文本生成、initialization、execution、发现/检查；其他协议不受影响。原生错误信息经固定 ModelsError 与诊断脱敏处理，签名/加密块只留受信记录。后续支持新工具/参数时须同步校验、descriptor、恢复与测试，不能任意透传原生字段。
 

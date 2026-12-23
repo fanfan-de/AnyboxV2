@@ -89,7 +89,7 @@ test('credential changes, generation replacement, aborted or failed closes do no
 
   f.failRequests()
   const failed = await f.open({ captureContinuation: true })
-  await assert.rejects(failed.prepareExchange(intent('provider error')).start().result, { code: 'provider-failure' })
+  await assert.rejects(failed.prepareExchange(intent('provider error')).start().result, { code: 'provider-unavailable' })
   assert.equal((await failed.close()).continuation, undefined)
 })
 

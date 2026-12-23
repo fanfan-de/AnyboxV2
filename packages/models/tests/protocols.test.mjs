@@ -119,7 +119,7 @@ for (const failCleanup of [false, true]) test(`terminal provider result waits fo
 
 test('HTTP errors and fetch exceptions are sanitized and unconsumed bodies cancel', async () => {
   let cancelled = false; const protocol = createResponsesProtocol({ fetch: async () => new Response(new ReadableStream({ cancel() { cancelled = true } }), { status: 500 }) }), execution = nativeSession(protocol)
-  await assert.rejects(run(execution, { input: [{ role: 'user', content: 'x' }] }), error => error.code === 'provider-failure' && !String(error).includes('private')); assert.equal(cancelled, true); await execution.close()
+  await assert.rejects(run(execution, { input: [{ role: 'user', content: 'x' }] }), error => error.code === 'provider-unavailable' && !String(error).includes('private')); assert.equal(cancelled, true); await execution.close()
 })
 
 for (const streaming of [false, true]) for (const status of ['failed', 'cancelled']) test(`Responses archives sanitized ${status} diagnostics (${streaming ? 'SSE' : 'JSON'})`, async () => {

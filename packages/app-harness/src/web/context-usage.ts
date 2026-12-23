@@ -69,6 +69,8 @@ const compactionFailures: Readonly<Record<string, string>> = {
   'context-window-exceeded': '对话超出了摘要模型的上下文上限',
   'refused-response': '模型拒绝生成摘要', 'incomplete-response': '摘要被截断', 'invalid-response': '模型返回的摘要无效',
   'unsupported-request': '所选模型无法生成纯文本摘要', timeout: '模型响应超时', 'provider-failure': '提供方请求失败',
+  authentication: '提供方拒绝了访问，请检查 API Key 及其权限', 'insufficient-balance': '提供方账户余额或额度不足', 'rate-limited': '提供方限制了请求频率，请稍后重试',
+  'provider-unavailable': '提供方服务暂时出错，请稍后重试', 'connection-failed': '与提供方的连接失败，请检查网络',
   'model-unavailable': '会话当前模型不可用', 'credential-missing': '提供方尚未配置 API Key', 'credential-unavailable': '无法读取 API Key',
   'history-incompatible': '此分支的历史不能发送到当前连接配置', 'session-archived': '会话已归档',
 }

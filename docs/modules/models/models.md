@@ -98,7 +98,7 @@ Personal Agent 和 Anybox Harness 使用 `createModelsComponent({ requireManaged
 
 `NativeProtocol.textGeneration` 是可选纯函数适配器，包含 createIntent、validateParameters、readText；注册时捕获并冻结方法，随已有协议代管理，不另建注册中心。扩展同时声明 complete 并提供适配器才可生成，否则返回 capability-unsupported。四种协议分别映射 instructions、system 消息、system 文本块、system_instruction；完成判断和原生输出解释只在相应驱动适配器内进行。
 
-Responses 只接受 completed，Chat 只接受 stop，Anthropic 接受 end_turn/stop_sequence，Gemini 只接受 completed。只提取最终文本，多个文本块按原生顺序以换行连接，格式原样保留，以空白检查判断输出存在。私有 reasoning/thinking 不加入结果。拒绝返回 refused-response；截断、预算耗尽、暂停或其他续轮状态返回 incomplete-response；工具调用返回 capability-unsupported；未知结构或无有效文本返回 invalid-response。Responses/Anthropic 的模型设置启用原生搜索工具时在发网前拒绝，仅声明支持搜索不影响生成。保存参数不改写，不隐式关闭推理、不重试、不续轮、不截断文本，超时复用提供方设置。
+Responses 只接受 completed，Chat 只接受 stop，Anthropic 接受 end_turn/stop_sequence，Gemini 只接受 completed。只提取最终文本，多个文本块按原生顺序以换行连接，格式原样保留，以空白检查判断输出存在。私有 reasoning/thinking 不加入结果。拒绝返回 refused-response；截断、预算耗尽、暂停或其他续轮状态返回 incomplete-response；工具调用返回 capability-unsupported；未知结构或无有效文本返回 invalid-response。Responses/Anthropic 的模型设置启用原生搜索工具时在发网前拒绝，仅声明支持搜索不影响生成。保存参数不改写，不隐式关闭推理、不续轮、不截断文本，超时复用提供方设置。
 
 整次生成在首次异步调用前登记到 Models operations 和固定协议代 pending，所有权覆盖 execution 关闭、租约释放和监听器清理。result 无论成败均等实际清理完成；普通失败、取消和超时的清理成功时 done 成功，清理失败时 result/done 均拒绝 cleanup-failure，并登记现有 runtime/协议代清理失败状态。cancel 与外部 signal 幂等取消，注销和整根关闭取消并等待外层操作。首版不增加生成队列，各 Provider 可并行，宿主按用途控制并发；网络不占提供方设置队列，Key 编辑不被请求阻塞，也不产生队列自等待。
 
@@ -112,6 +112,27 @@ Responses 只接受 completed，Chat 只接受 stop，Anthropic 接受 end_turn/
 
 四种内置驱动在流式超时、取消、断连或解析失败时，将已接纳的文本、推理/thinking 与工具参数分片按协议原生形状保存为 diagnostic；未通过解析的原始失败帧不写入记录。Models 在 execution 退出前清除诊断中的认证字段与捕获凭据值，再由受信宿主持久化。Anybox Harness 失败结算、后续 HTTP 轨迹读取与重启后均可通过既有白名单投影查看已经收到的内容；诊断不会变成成功节点、可恢复上下文或可执行工具调用。没有已接纳内容时不虚构成功响应。事件观察者抛错或异步拒绝只使该观察者脱离，不改变执行结果。
 
+### 请求重试与失败分类
+
+execution 发出的请求在没有收到任何模型内容时可以自动重发，覆盖普通交换与单次文本生成；发现和检查不重试。规则在 [retry.ts](../../../packages/models/src/retry.ts)：
+
+- 只重发 `rate-limited`、`provider-unavailable`、`connection-failed`。已经收到任一事件、超时、取消、响应无效和其他拒绝都直接失败。
+- 缺省等待 1、2、4 秒后各重发一次，每次另加至多四分之一的随机延迟。提供方用 `Retry-After` 要求更长时间时按其等待，超过 20 秒则不等待，直接报告失败。`createModelsComponent({ retryDelaysMs })` 可替换等待表，空数组关闭重试。
+- 重发发生在同一次驱动发送之内：exchange、原生请求记录和受管发送准入各只有一份，后一次发送等前一次连接实际退出后才开始，清理失败不再重发。准入被撤销、取消或关闭会立即结束等待。等待时间不计入无响应超时，每次发送重新计时。
+
+被拒绝的请求按状态码分类，不读取错误消息：
+
+| 类别 | 条件 |
+| --- | --- |
+| `authentication` | HTTP 401、403 |
+| `insufficient-balance` | HTTP 402；Responses 与 Chat Completions 的 4xx 错误码 `insufficient_quota` |
+| `rate-limited` | HTTP 429 |
+| `provider-unavailable` | HTTP 408 与 5xx |
+| `connection-failed` | 连接无法建立或中途断开，fetch 报告了网络错误码 |
+| `provider-failure` | 其他状态码、没有网络错误码的请求失败，以及响应内报告的失败 |
+
+`providerFailure(error)` 返回状态码、网络错误码、`Retry-After` 和发送次数，供受信宿主保存。它们不是错误对象的公开属性，也不含响应正文。
+
 ## 限制与扩展
 
 有效图片能力是配置声明与已实现驱动的交集；Responses、Anthropic、Gemini、Chat Completions 均已实现。工具、图片、搜索与推理能力仍要求显式声明，缺失推理模式不猜测；流式采用上述默认开启规则。配置和 Key 修改只影响新 execution。公共错误使用固定 `ModelsError.code`；非秘密查询不因系统凭据不可用而被全部关闭。原生记录和原生事件均属于受信边界，不能原样推送浏览器。
@@ -119,6 +140,8 @@ Responses 只接受 completed，Chat 只接受 stop，Anthropic 接受 end_turn/
 可替换 [JSON Store](json-store.md)、[SQLite Store](store.md)、[Vault](vault.md) 或注册其他 `NativeProtocol`；协调层保持与协议停止语义无关。`createNativeEventQueue` 是可选有界订阅帮助函数，不是新组件，也不是恢复存储。
 
 ## 测试与关联文档
+
+[request-retry.test.mjs](../../../packages/models/tests/request-retry.test.mjs) 用真实断线和四种协议验证重发条件、次数、等待期间的取消与关闭、前一次连接的退出顺序、超时计时、受管发送只准入一次，以及各状态码的分类。
 
 [runtime.test.mjs](../../../packages/models/tests/runtime.test.mjs) 验证独立执行、无新事件超时、持续事件续期、观察者隔离、实际退出、恢复身份和 epoch；[lifecycle-review.test.mjs](../../../packages/models/tests/lifecycle-review.test.mjs) 验证注销、清理失败与迟到结果；[unified-models.test.mjs](../../../packages/models/tests/unified-models.test.mjs) 和 [source-definitions.test.mjs](../../../packages/models/tests/source-definitions.test.mjs) 验证补齐与来源并发；[connection-deletion.test.mjs](../../../packages/models/tests/connection-deletion.test.mjs) 验证删除及恢复日志；[boundary.test.mjs](../../../packages/models/tests/boundary.test.mjs) 验证输入边界。
 

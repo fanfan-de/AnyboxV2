@@ -27,11 +27,13 @@ interface Generation {
 type Dependencies = { 'models.store': ModelsStore; 'models.vault': ModelsVault };
 
 /** Installs orchestration only; storage, vault, and protocols remain replaceable Nya dependencies. */
-export function createModelsComponent(options: { readonly requireManagedTools?: boolean } = {}): Component.Object<void, Dependencies> {
+export function createModelsComponent(options: { readonly requireManagedTools?: boolean; /** Waits before repeating an unanswered request; an empty list disables retries. */ readonly retryDelaysMs?: readonly number[] } = {}): Component.Object<void, Dependencies> {
+  const retryDelaysMs = options.retryDelaysMs && [...options.retryDelaysMs];
+  assert(retryDelaysMs === undefined || retryDelaysMs.every(delay => Number.isSafeInteger(delay) && delay >= 0 && delay <= 60_000));
   return {
     name: 'models', inject: [modelsStoreServiceKey, modelsVaultServiceKey],
     async apply(ctx, _config, deps) {
-      const runtime = createRuntime(deps['models.store'], deps['models.vault'], options.requireManagedTools === true);
+      const runtime = createRuntime(deps['models.store'], deps['models.vault'], options.requireManagedTools === true, retryDelaysMs);
       ctx.effect(() => () => runtime.close(), 'stop model admissions and join owned resources');
       await runtime.recover();
       ctx.provide(modelsServiceKey, runtime.models);
@@ -47,7 +49,7 @@ function nativeParameters(model: Pick<ModelSettingsInput, 'parameters'>, protoco
   return immutable(model.parameters);
 }
 
-function createRuntime(store: ModelsStore, vault: ModelsVault, requireManagedTools: boolean) {
+function createRuntime(store: ModelsStore, vault: ModelsVault, requireManagedTools: boolean, retryDelaysMs?: readonly number[]) {
   let accepting = true;
   let closing: Promise<void> | undefined;
   let cleanupFailed = false;
@@ -253,7 +255,7 @@ function createRuntime(store: ModelsStore, vault: ModelsVault, requireManagedToo
           if (!accepting || !generation.accepting || held.released) throw modelsError('closed');
           const execution = createExecution({
             managedSend: managed ? id => managed.send(id, () => store.providerSettings(providerId)?.versionId === provider.versionId) : undefined,
-            protocol: generation.protocol, provider: immutable(providerSettingsInput(provider)), credential, snapshot, capabilities, resources, restore: captured.restore, historyPrefix: captured.historyPrefix, continuation, controller: owned.controller,
+            protocol: generation.protocol, provider: immutable(providerSettingsInput(provider)), credential, snapshot, capabilities, resources, retryDelaysMs, restore: captured.restore, historyPrefix: captured.historyPrefix, continuation, controller: owned.controller,
             captureContinuation: shouldCapture ? material => captureContinuation(generation, material) : undefined,
             onRelease: failed => { generation.executions.delete(execution); owned.unlink(); if (failed) { generation.cleanupFailed = true; cleanupFailed = true; } } });
           generation.executions.add(execution); transferred = true; return execution as NativeExecution<I, R, E>;

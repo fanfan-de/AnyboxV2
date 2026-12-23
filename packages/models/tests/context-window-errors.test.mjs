@@ -25,7 +25,7 @@ for (const [id, create] of openAiCompatible) test(`${id} classifies only the str
     [() => http('malformed private error'), 'provider-failure'],
     [() => http({ error: 'private context_length_exceeded' }), 'provider-failure'],
     // A server failure keeps its body unread, even when it would never end.
-    [() => new Response(new ReadableStream({ cancel() { cancelled = true } }), { status: 500 }), 'provider-failure'],
+    [() => new Response(new ReadableStream({ cancel() { cancelled = true } }), { status: 500 }), 'provider-unavailable'],
   ]
   for (const [respond, code] of responses) {
     const execution = nativeSession(create({ fetch: async () => respond() }))

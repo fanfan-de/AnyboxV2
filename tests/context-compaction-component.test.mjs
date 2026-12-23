@@ -215,7 +215,8 @@ const outcomes = [
   ['an empty reply', { choices: [{ index: 0, finish_reason: 'stop', message: { role: 'assistant', content: ' \n' } }] }, 'invalid-response'],
   ['a summary above 32 KiB', nativeAnswer('chat-completions', 'x'.repeat(32 * 1024 + 1)), 'invalid-response'],
   ['a provider overflow', () => jsonResponse({ error: { code: 'context_length_exceeded', message: 'private provider detail' } }, 400), 'context-window-exceeded'],
-  ['a provider error', () => jsonResponse({ error: { message: 'private provider detail' } }, 500), 'provider-failure'],
+  ['a provider error', () => jsonResponse({ error: { message: 'private provider detail' } }, 500), 'provider-unavailable'],
+  ['a rate limit', () => jsonResponse({ error: { message: 'private provider detail' } }, 429), 'rate-limited'],
 ]
 test('every failed generation reports a fixed category, stores nothing and can be retried', async t => {
   const f = await fixture(t, { timeoutMs: 300 })
@@ -228,7 +229,7 @@ test('every failed generation reports a fixed category, stores nothing and can b
     assert.equal(status.category, category, name)
     assert.equal(await f.harness.findContextCompaction(session.id, node), undefined, name)
   }
-  assert.equal(f.state.requests.length, outcomes.length, 'no failure is retried automatically')
+  assert.equal(f.state.requests.length, outcomes.length, 'a failed generation is not started again')
   // A response that never arrives ends at the provider inactivity timeout.
   f.state.gate = () => new Promise(() => {})
   await assert.rejects(f.compaction.compact(session.id, node), failed('timeout'))

@@ -4,6 +4,7 @@ import { modelsError, normalizeError } from './errors.js';
 import { nativeDiagnostic, sanitizeDiagnostic } from './diagnostics.js';
 import { abortLink, deferred, joinOperation } from './lifecycle.js';
 import { addResourceRefs, captureResourceRefs, captureResourceResolver, requireResourceSet, restoreResourceRefs } from './resources.js';
+import { defaultRetryDelaysMs, retryDelay } from './retry.js';
 import type { EffectiveCapabilities, ProtocolOperation, ProviderSettingsInput } from './types.js';
 import type { NativeContinuation, NativeManagedSend, NativeExchangeOptions, NativeExecution, NativeExitReport, NativeHistoryPrefix, NativeImageResourceRef, NativeModelSnapshot, NativeObject, NativeProtocol, NativeRecordDraft, NativeReply, NativeRestoreState, NativeResourceResolver } from './native-types.js';
 
@@ -26,6 +27,7 @@ export interface ExecutionResources {
   readonly continuation?: MaterializedNativeContinuation;
   readonly captureContinuation?: (continuation: MaterializedNativeContinuation) => NativeContinuation | undefined;
   readonly resources?: NativeResourceResolver;
+  readonly retryDelaysMs?: readonly number[];
   readonly controller: AbortController;
   readonly onRelease: (cleanupFailed?: boolean) => void;
 }
@@ -33,7 +35,7 @@ export function createExecution(input: ExecutionResources): NativeExecution {
   let credential = input.credential;
   input = { ...input, credential: undefined };
   const snapshot = immutable(input.snapshot), capabilities = immutable(input.capabilities);
-  const recordFormatVersion = input.protocol.recordFormatVersion ?? 1;
+  const recordFormatVersion = input.protocol.recordFormatVersion ?? 1, retryDelays = input.retryDelaysMs ?? defaultRetryDelaysMs;
   let resources = captureResourceResolver(input.resources);
   const resourceRefs = input.continuation
     ? new Map(input.continuation.resourceRefs.map(ref => [ref.id, ref]))
@@ -118,26 +120,33 @@ export function createExecution(input: ExecutionResources): NativeExecution {
           started = true; prepared = false; records.push(record);
           const result = deferred<NativeReply>(), done = deferred<void>();
           const controller = new AbortController(), unlink = abortLink(input.controller.signal, controller);
-          let observer = onEvent, timedOut = false, awaitingResponse = true;
+          let observer = onEvent, timedOut = false, awaitingResponse = true, received = false;
           let timer: ReturnType<typeof setTimeout> | undefined;
           const stopTimeout = () => {
             awaitingResponse = false;
             if (timer !== undefined) clearTimeout(timer);
             timer = undefined;
           };
-          const resetTimeout = () => {
+          const resetTimeout = (pauseMs = 0) => {
             if (!awaitingResponse || controller.signal.aborted) return;
             if (timer !== undefined) clearTimeout(timer);
-            timer = setTimeout(() => { timedOut = true; controller.abort(); }, input.provider.timeoutMs);
+            timer = setTimeout(() => { timedOut = true; controller.abort(); }, pauseMs + input.provider.timeoutMs);
           };
           resetTimeout();
           const event = (value: NativeObject) => {
             if (!awaitingResponse || controller.signal.aborted) return;
             // Liveness belongs to the request, even without a display observer.
-            resetTimeout();
+            received = true; resetTimeout();
             if (!observer) return;
             try { const returned: unknown = observer(immutable(value)); if (returned && typeof (returned as PromiseLike<unknown>).then === 'function') void Promise.resolve(returned).catch(() => { observer = undefined; }); }
             catch { observer = undefined; }
+          };
+          const retry = (error: unknown, attempt: number) => {
+            // Received content may already be displayed; only an unanswered request can be sent again.
+            if (received || nativeDiagnostic(error)) return undefined;
+            const delay = retryDelay(normalizeError(error), attempt, retryDelays, Math.random());
+            if (delay !== undefined) resetTimeout(delay);
+            return delay;
           };
           const handle = Object.freeze({ result: result.promise, done: done.promise, cancel: () => controller.abort() });
           active = handle;
@@ -149,7 +158,7 @@ export function createExecution(input: ExecutionResources): NativeExecution {
               const allowed = new Map(requestRefs.map(ref => [ref.id, ref]));
               const reader = resources;
               const restricted: NativeResourceResolver | undefined = reader ? { read(ref, options) { const known = allowed.get(ref.id); assert(known && equalJson(known, ref)); return reader.read(known, options); } } : undefined;
-              const operation = input.protocol.exchange({ managedSend: input.managedSend?.(exchangeId), provider: input.provider, credential, signal: controller.signal, request: requestBody, onEvent: event, resources: restricted, resourceRefs: requestRefs });
+              const operation = input.protocol.exchange({ managedSend: input.managedSend?.(exchangeId), provider: input.provider, credential, retry, signal: controller.signal, request: requestBody, onEvent: event, resources: restricted, resourceRefs: requestRefs });
               // Capture a diagnostic candidate even if transport cleanup subsequently fails.
               void operation.result.then(value => { stopTimeout(); candidate = immutable(value); }, error => { stopTimeout(); diagnostic = nativeDiagnostic(error); }).catch(() => {});
               candidate = immutable(await joinOperation(operation, controller.signal));

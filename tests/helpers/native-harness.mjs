@@ -45,14 +45,14 @@ export function requestTexts(protocolId, body) {
  * `state.route(body, protocolId)` may answer a request itself; returning undefined falls back to the queue.
  */
 export async function nativeHarness(directory, state, { protocolId = 'chat-completions', models = [{ id: 'default' }], streaming = false,
-  timeoutMs = 5000, http = false, authenticated = false, agentModelId = models[0].id, agent = {}, core = {}, legacyTools = true, imageInput = false, workerDirectory, scripts = false } = {}) {
+  timeoutMs = 5000, http = false, authenticated = false, agentModelId = models[0].id, agent = {}, core = {}, legacyTools = true, imageInput = false, workerDirectory, scripts = false, retryDelaysMs = [] } = {}) {
   state.requests ??= []; state.responses ??= []; state.secrets ??= new Map()
   const root = new Context()
   await root.installComponent(createModelsStoreComponent({ path: join(directory, 'models.sqlite') }))
   await root.installComponent(createModelsVaultComponent({ namespace: 'native-harness-test', openEntry(_namespace, id) {
     return { async getPassword() { return state.secrets.get(id) }, async setPassword(value) { state.secrets.set(id, value) }, async deleteCredential() { return state.secrets.delete(id) } }
   } }))
-  await root.installComponent(createModelsComponent({ requireManagedTools: true }))
+  await root.installComponent(createModelsComponent({ requireManagedTools: true, retryDelaysMs }))
   const protocols = [...new Set(models.map(model => model.protocolId ?? protocolId))]
   const transport = id => async (url, init) => {
     const body = JSON.parse(init.body)

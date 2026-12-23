@@ -59,7 +59,7 @@ export function createTextGeneration(
       if (typeof text !== 'string' || text.trim().length === 0) throw modelsError('invalid-response');
       value = immutable({ text, modelId: execution.snapshot.modelId, modelRevision: execution.snapshot.modelRevision, protocolId: execution.snapshot.protocolId });
     } catch (error) {
-      failure = modelsError(normalizeError(error).code);
+      failure = normalizeError(error);
       failedCleanup = failure.code === 'cleanup-failure';
     }
     // Even rejected initialization and late results remain owned until their resources exit.

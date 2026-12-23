@@ -3,7 +3,7 @@ import { nativeDiagnostic, withNativeDiagnostic } from '../diagnostics.js';
 import { assert } from '../domain.js';
 import type { NativeObject, NativeProtocol } from '../native-types.js';
 import type { JsonValue } from '../types.js';
-import { array, captureOptions, connectionFields, contextWindowExceeded, contextWindowRequestOptions, conversation, effectiveCapabilities, effortOption, index, native, nonempty, numberOption, object, optionKeys, parseJson, protocolComponent, reasoningEfforts, requireLocalTools, restoreRecords, string, validateProvider, type ProtocolOptions } from './shared.js';
+import { array, captureOptions, connectionFields, compatibleRequestOptions, contextWindowExceeded, conversation, effectiveCapabilities, effortOption, index, native, nonempty, numberOption, object, optionKeys, parseJson, protocolComponent, reasoningEfforts, requireLocalTools, restoreRecords, string, validateProvider, type ProtocolOptions } from './shared.js';
 import { check, discover, request } from './transport.js';
 import { parseNativeImageResourceUri } from '../resources.js';
 import { chatImages, withImages } from './images.js';
@@ -143,7 +143,7 @@ export function createChatCompletionsProtocol(options: ProtocolOptions = {}): Na
         } catch (error) {
           throw withNativeDiagnostic(normalizeError(error), nativeDiagnostic(error) ?? (received ? response() : undefined));
         }
-      }, contextWindowRequestOptions));
+      }, compatibleRequestOptions));
     },
     commit: input => commit(input.state, input.intent, input.response),
     discover: input => discover(options, input), check: input => check(options, input),

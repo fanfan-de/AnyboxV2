@@ -1,7 +1,22 @@
 import type { ApiError } from './client-types.js'
+/** Shared by failed Runs and the provider checks in settings. */
+const providerHints: Readonly<Record<string, string>> = {
+  'provider-failure': '提供方请求失败，请检查地址、Key 和提供方状态。',
+  authentication: '提供方拒绝了访问，请检查 API Key 及其权限。',
+  'insufficient-balance': '提供方账户余额或额度不足，请充值或调整额度后重试。',
+  'rate-limited': '提供方限制了请求频率，请稍后重试。',
+  'provider-unavailable': '提供方服务暂时出错，请稍后重试。',
+  'connection-failed': '与提供方的连接失败或中断，请检查网络和提供方地址后重试。',
+}
+/** A failed Run saves its technical facts as a trailing "(HTTP 503, 4 attempts)"; keep them next to the hint. */
+export function runFailureNotice(category?: string, error?: string): string | undefined {
+  const hint = runFailureHint(category)
+  return hint ? hint + (/\([^()]+\)$/.exec(error ?? '')?.[0] ?? '') : error
+}
 export function runFailureHint(category?: string): string | undefined {
   if (category === 'computer-worker-upgrade-required') return '请在该工作区所属设备上升级并重启 Computer worker，然后重新发起运行。'
   if (category === 'context-window-exceeded') return '本次运行超出了模型的上下文上限，没有生成可继续的节点。可以在上一节点压缩上下文后重发，或从更早的节点继续。'
+  return category === undefined ? undefined : providerHints[category]
 }
 
 function apiError(error: unknown): error is ApiError {
@@ -126,8 +141,7 @@ export function messageFor(error: unknown): string {
     'view-unavailable': '此运行的协议展示暂不可用。',
     'credential-missing': '此提供方尚未配置 API Key。',
     'unavailable': '此模型或提供方已停用，请选择其他模型。',
-    'provider-failure': '提供方请求失败，请检查地址、Key 和提供方状态。',
-    'authentication': '提供方认证失败，请检查 API Key。',
+    ...providerHints,
     'timeout': '远端请求超时，请稍后重试。',
     busy: '已有请求正在进行，请等待完成后重试。',
     'invalid-response': '远端数据未通过校验，请稍后重试。',

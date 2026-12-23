@@ -38,7 +38,7 @@ intent 包含新增 `input`、可选初始 `system_instruction` 字符串与 `to
 
 `textGeneration` 纯函数适配器把可选 instruction 映射到 system_instruction，把原样 input 放入 user_input 的 text 块；validateParameters 保留已保存 generation_config，不隐式关闭推理。readText 要求 completed，只读取 model_output 中的 text 块，按原生顺序以换行连接并保留格式，忽略 thought、签名和摘要。
 
-响应顶层 error/errors 或步骤 error 中明确的安全阻止 error.code 返回 refused-response；普通传输及服务端失败仍为 provider-failure；输入超出上下文窗口只在错误消息中说明，没有稳定错误码，同样保持 provider-failure。incomplete/budget_exceeded 等需续轮结果返回 incomplete-response，function_call 返回 capability-unsupported，未知输出结构或无有效文本返回 invalid-response。`models.generateText()` 使用全新 execution 与一次 complete 请求；原生 Agent Loop 继续处理 requires_action、工具结果与续轮。
+响应顶层 error/errors 或步骤 error 中明确的安全阻止 error.code 返回 refused-response；响应内报告的其他失败仍为 provider-failure；输入超出上下文窗口只在错误消息中说明，没有稳定错误码，同样保持 provider-failure。incomplete/budget_exceeded 等需续轮结果返回 incomplete-response，function_call 返回 capability-unsupported，未知输出结构或无有效文本返回 invalid-response。`models.generateText()` 使用全新 execution 与一次 complete 请求；原生 Agent Loop 继续处理 requires_action、工具结果与续轮。
 
 ## 流式行为
 
@@ -54,9 +54,9 @@ JSON/SSE 解析失败通过已有 diagnostic 记录保存固定解析阶段、�
 
 `discover()` 从 GET `/models?pageSize=1000` 开始，用原样编码的 `nextPageToken` 继续；去掉远端 `name` 的 `models/` 前缀获得 remoteModelId，显示名采用 displayName 或 ID。`check()` 只检查第一页。分页操作整体拥有所有页面，拒绝重复身份/游标循环，不写配置或猜测模型能力。
 
-共用 [transport.ts](../../../packages/models/src/protocols/transport.ts) 拥有 fetch、reader、取消与锁释放，严格 UTF-8，响应 32 MiB、SSE 缓冲 8 MiB 上限，无自动网络重试。驱动 done 等 reader 实际退出；公共 Models result 再等上下文提交。取消、超时与关闭均保留这一退出边界，清理失败不能产生可恢复成功链。
+共用 [transport.ts](../../../packages/models/src/protocols/transport.ts) 拥有 fetch、reader、取消与锁释放，严格 UTF-8，响应 32 MiB、SSE 缓冲 8 MiB 上限，重发规则见[请求重试与失败分类](models.md#请求重试与失败分类)。驱动 done 等 reader 实际退出；公共 Models result 再等上下文提交。取消、超时与关闭均保留这一退出边界，清理失败不能产生可恢复成功链。
 
-仅 Interactions 请求向 transport 提供内部 HTTP 错误分类函数：非 2xx 响应按同一受管 reader 与体积上限读取 JSON，依据[官方错误码](https://ai.google.dev/gemini-api/docs/api-errors)中的明确阻止生成 code 返回 refused-response；其他或损坏正文返回 provider-failure。读取、取消与清理仍被等待，原始错误正文不公开或持久化。发现、检查和其他协议保持既有 HTTP 错误处理。
+仅 Interactions 请求向 transport 提供内部 HTTP 错误分类函数：非 2xx 响应按同一受管 reader 与体积上限读取 JSON，依据[官方错误码](https://ai.google.dev/gemini-api/docs/api-errors)中的明确阻止生成 code 返回 refused-response；其他或损坏正文按[状态码分类](models.md#请求重试与失败分类)。读取、取消与清理仍被等待，原始错误正文不公开或持久化。发现、检查和其他协议保持既有 HTTP 错误处理。
 
 组件 `apply` 只注册并通过 Effect 注销协议代，卸载等待该代所有整次文本生成、initialization、execution、发现和检查；固定公共错误不透出 Key 或后端异常详情。要扩大媒体、搜索或其他参数支持，需要独立修改验证、能力与测试。
 

@@ -4,7 +4,7 @@ import { assert } from '../domain.js';
 import { nativeDiagnostic, terminalDiagnostic, withNativeDiagnostic } from '../diagnostics.js';
 import type { JsonValue } from '../types.js';
 import type { NativeObject, NativeProtocol } from '../native-types.js';
-import { array, captureOptions, connectionFields, contextWindowExceeded, contextWindowRequestOptions, conversation, effectiveCapabilities, effortOption, index, mergeTools, native, nonempty, numberOption, object, optionKeys, parseJson, protocolComponent, reasoningEfforts, requireLocalTools, restoreRecords, string, validateProvider, validateServerTools, type ProtocolOptions } from './shared.js';
+import { array, captureOptions, connectionFields, compatibleRequestOptions, contextWindowExceeded, conversation, effectiveCapabilities, effortOption, index, mergeTools, native, nonempty, numberOption, object, optionKeys, parseJson, protocolComponent, reasoningEfforts, requireLocalTools, restoreRecords, string, validateProvider, validateServerTools, type ProtocolOptions } from './shared.js';
 import { check, discover, request } from './transport.js';
 export type ResponsesIntent = NativeObject;
 export type ResponsesResponse = NativeObject;
@@ -171,7 +171,7 @@ export function createResponsesProtocol(options: ProtocolOptions = {}): NativePr
         } catch (error) {
           throw withNativeDiagnostic(normalizeError(error), nativeDiagnostic(error) ?? (received.size ? terminalDiagnostic({}, { field: 'output', values: partialOutput() }) : undefined));
         }
-      }, contextWindowRequestOptions));
+      }, compatibleRequestOptions));
     },
     commit: input => commit(input.state, input.intent, input.response),
     discover: input => discover(options, input), check: input => check(options, input),

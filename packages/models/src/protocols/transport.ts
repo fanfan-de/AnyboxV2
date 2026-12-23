@@ -1,6 +1,8 @@
-import { modelsError, normalizeError, type ModelsErrorCode } from '../errors.js';
+import { setTimeout as pause } from 'node:timers/promises';
+import { connectionError, modelsError, normalizeError, providerFailure, withProviderFailure, type ModelsErrorCode } from '../errors.js';
 import { nativeDiagnostic, withNativeDiagnostic } from '../diagnostics.js';
 import { abortLink, deferred, joinOperation, throwAborted } from '../lifecycle.js';
+import { retryAfterMs } from '../retry.js';
 import type { DiscoveredModel, ProtocolConnection, ProtocolOperation } from '../types.js';
 import { array, object, parseJson, string, type ProtocolOptions } from './shared.js';
 
@@ -25,7 +27,7 @@ export function request<T>(options: ProtocolOptions, connection: ProtocolConnect
     const unlink = abortLink(pinned.signal, controller);
     let active: ProtocolOperation<T> | undefined;
     const result = managedSend(path, body, controller.signal, admitted => {
-      active = sendRequest(options, { ...pinned, signal: admitted }, path, body, parse, requestOptions, true);
+      active = send(options, { ...pinned, signal: admitted }, path, body, parse, requestOptions, true);
       return active;
     });
     // An admission denial has no transport resources. A failed transport exit remains observable.
@@ -33,7 +35,42 @@ export function request<T>(options: ProtocolOptions, connection: ProtocolConnect
     void result.catch(() => {}); void done.catch(() => {});
     return { result, done, cancel: () => controller.abort() };
   }
-  return sendRequest(options, connection, path, body, parse, requestOptions);
+  return send(options, connection, path, body, parse, requestOptions);
+}
+/** One admitted send owns every attempt. The next starts only after the previous transport has actually exited. */
+function send<T>(options: ProtocolOptions, connection: ProtocolConnection, path: string, body: unknown | undefined,
+  parse: (reader: Reader) => Promise<T>, requestOptions: RequestOptions, pinOrigin = false): ProtocolOperation<T> {
+  const { retry } = connection;
+  if (!retry) return sendRequest(options, connection, path, body, parse, requestOptions, pinOrigin);
+  const controller = new AbortController(), unlink = abortLink(connection.signal, controller), output = deferred<T>();
+  const done = (async () => {
+    try {
+      for (let attempt = 1; ; attempt++) {
+        const operation = sendRequest(options, { ...connection, signal: controller.signal }, path, body, parse, requestOptions, pinOrigin);
+        const delay = await operation.result.then(value => { output.resolve(value); return undefined; }, (error: unknown) => {
+          const wait = controller.signal.aborted ? undefined : retry(error, attempt);
+          if (wait === undefined) output.reject(attempt === 1 ? error : withProviderFailure(normalizeError(error), { ...providerFailure(error), attempts: attempt }));
+          return wait;
+        });
+        await operation.done;
+        if (delay === undefined) return;
+        await pause(delay, undefined, { signal: controller.signal });
+      }
+    } catch (error) {
+      // Besides a failed exit, only an aborted wait ends here.
+      const failure = normalizeError(error, 'cancelled');
+      output.reject(failure);
+      if (failure.code === 'cleanup-failure') throw failure;
+    } finally { unlink(); }
+  })();
+  void done.catch(() => {});
+  return { result: output.promise, done, cancel: () => controller.abort() };
+}
+function httpFailureCode(status: number): ModelsErrorCode {
+  if (status === 401 || status === 403) return 'authentication';
+  if (status === 402) return 'insufficient-balance';
+  if (status === 429) return 'rate-limited';
+  return status === 408 || status >= 500 ? 'provider-unavailable' : 'provider-failure';
 }
 function sendRequest<T>(options: ProtocolOptions, connection: ProtocolConnection, path: string, body: unknown | undefined,
   parse: (reader: Reader) => Promise<T>, requestOptions: RequestOptions, pinOrigin = false): ProtocolOperation<T> {
@@ -77,11 +114,13 @@ function sendRequest<T>(options: ProtocolOptions, connection: ProtocolConnection
         },
         ...(body === undefined ? {} : { body: JSON.stringify(body) }),
         signal: controller.signal,
-      });
+      }).catch((error: unknown) => { throw connectionError(error); });
       reader = response.body?.getReader();
       if (controller.signal.aborted) throw modelsError('cancelled');
       const classify = !response.ok && reader && (requestOptions.classifyHttpStatus?.(response.status) ?? true) ? requestOptions.classifyHttpError : undefined;
-      if (!response.ok && !classify) throw modelsError('provider-failure');
+      const httpFailure = (code: ModelsErrorCode = httpFailureCode(response.status)) => withProviderFailure(modelsError(code),
+        { httpStatus: response.status, retryAfterMs: retryAfterMs(response.headers.get('retry-after'), Date.now()) });
+      if (!response.ok && !classify) throw httpFailure();
       if (!reader) throw modelsError('invalid-response');
       const consume = async (onText: (text: string, final: boolean) => boolean | void) => {
         const decoder = new TextDecoder('utf-8', { fatal: true });
@@ -92,7 +131,7 @@ function sendRequest<T>(options: ProtocolOptions, connection: ProtocolConnection
             // A rejected read means the stream is already errored. Cancelling it
             // only repeats that stored error; releasing its lock is sufficient.
             reachedEnd = true;
-            throw error;
+            throw connectionError(error);
           }
           if (controller.signal.aborted) throw modelsError('cancelled');
           if (part.done) {
@@ -147,8 +186,8 @@ function sendRequest<T>(options: ProtocolOptions, connection: ProtocolConnection
       if (!response.ok) {
         let code: ModelsErrorCode | undefined;
         try { code = classify!(await responseReader.json()); }
-        catch { /* Malformed or unreadable HTTP errors retain the existing projection. */ }
-        throw modelsError(code ?? 'provider-failure');
+        catch { /* Malformed or unreadable HTTP errors keep the category of their status. */ }
+        throw httpFailure(code);
       }
       const outcome = await parse(responseReader);
       if (controller.signal.aborted) throw modelsError('cancelled');

@@ -23,10 +23,15 @@ export function nonempty(value: unknown): string { const result = string(value);
 export function array(value: unknown): JsonValue[] { if (!Array.isArray(value)) throw modelsError('invalid-response'); return value; }
 /** Only a provider's structured code identifies a context-window overflow; error messages are never parsed. */
 export function contextWindowExceeded(error: unknown): boolean { return record(error) && error.code === 'context_length_exceeded'; }
-/** Projection for HTTP error bodies of OpenAI-compatible endpoints; every other body keeps the default category. */
-export const contextWindowRequestOptions = Object.freeze({
-  classifyHttpError: (body: unknown) => record(body) && contextWindowExceeded(body.error) ? 'context-window-exceeded' as const : undefined,
-  // An overflow is a rejected request. Server failures keep their body unread and their category.
+/** Projection for HTTP error bodies of OpenAI-compatible endpoints; every other body keeps the category of its status. */
+export const compatibleRequestOptions = Object.freeze({
+  classifyHttpError(body: unknown) {
+    const error = record(body) ? body.error : undefined;
+    if (contextWindowExceeded(error)) return 'context-window-exceeded' as const;
+    // An exhausted quota shares HTTP 429 with rate limiting, but waiting does not resolve it.
+    return record(error) && error.code === 'insufficient_quota' ? 'insufficient-balance' as const : undefined;
+  },
+  // Both are rejected requests. Server failures keep their body unread.
   classifyHttpStatus: (status: number) => status >= 400 && status < 500,
 });
 export function parseJson(value: string): unknown { try { return JSON.parse(value) as unknown; } catch { throw modelsError('invalid-response'); } }

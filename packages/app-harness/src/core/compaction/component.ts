@@ -30,6 +30,7 @@ function categoryOf(error: unknown, signal: AbortSignal): CompactionFailureCateg
     switch (error.code) {
       case 'cleanup-failure': return 'cleanup-failure'
       case 'refused-response': case 'incomplete-response': case 'invalid-response': case 'timeout': case 'provider-failure':
+      case 'authentication': case 'insufficient-balance': case 'rate-limited': case 'provider-unavailable': case 'connection-failed':
       case 'context-window-exceeded': case 'credential-missing': case 'credential-unavailable': return signal.aborted ? 'cancelled' : error.code
       // A tool call or a hosted tool in the reply is a request this summary cannot make.
       case 'capability-unsupported': case 'invalid-config': return 'unsupported-request'

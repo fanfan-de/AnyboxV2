@@ -89,12 +89,13 @@
 | `unsupported-request` | 模型回复了工具调用，或配置不能用于纯文本生成 |
 | `refused-response`、`incomplete-response`、`invalid-response` | 拒绝、截断、空输出或超过 32 KiB |
 | `timeout`、`provider-failure`、`context-window-exceeded` | 提供方超时、失败或报告超窗 |
+| `authentication`、`insufficient-balance`、`rate-limited`、`provider-unavailable`、`connection-failed` | 提供方拒绝请求或连接失败，见[失败分类](../models/models.md#请求重试与失败分类) |
 | `credential-missing`、`credential-unavailable`、`model-unavailable`、`dependency-unavailable` | 模型或其依赖不可用 |
 | `history-incompatible` | 历史不能发往当前的连接配置 |
 | `session-archived`、`legacy-session-readonly`、`node-not-found`、`invalid-history` | 会话或节点不能压缩 |
 | `cancelled`、`closing`、`cleanup-failure` | 已取消、组件正在关闭、资源未能释放 |
 
-失败不改变任何已有事实，不自动重试，也不保存记录。会话在生成期间被归档时，结果在保存事务中被丢弃，以 `session-archived` 结束。取消后节点回到没有摘要的状态，不记为失败。
+失败不改变任何已有事实，也不保存记录。组件不重新发起失败的摘要；单次请求的重发由 [Models](../models/models.md#请求重试与失败分类) 负责。会话在生成期间被归档时，结果在保存事务中被丢弃，以 `session-archived` 结束。取消后节点回到没有摘要的状态，不记为失败。
 
 组件不做 Run 内部的中途压缩，不调用提供方的服务端压缩，不保留最近几轮原文，也不为同一节点重新生成或撤销摘要。需要回到压缩前的上下文时，从更早的节点分支。
 

@@ -1,4 +1,5 @@
 import type {} from '@nya/core'
+import type { ProviderFailureCode } from '@anybox/models'
 import type { ContextCompaction } from '../session/domain.js'
 
 export const contextCompactionServiceKey = 'harness.context-compaction'
@@ -8,7 +9,7 @@ export type CompactionFailureCategory =
   | 'cancelled' | 'closing' | 'session-archived' | 'legacy-session-readonly' | 'node-not-found' | 'invalid-history' | 'history-incompatible'
   | 'model-unavailable' | 'dependency-unavailable' | 'unsupported-request' | 'timeout' | 'provider-failure' | 'invalid-response'
   | 'credential-missing' | 'credential-unavailable' | 'incomplete-response' | 'refused-response' | 'context-window-exceeded'
-  | 'cleanup-failure' | 'state-write-failure'
+  | 'cleanup-failure' | 'state-write-failure' | ProviderFailureCode
 
 export interface CompactionFailure extends Error {
   readonly code: 'context-compaction-failed'
