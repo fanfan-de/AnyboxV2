@@ -4,7 +4,7 @@ import type { FileHandle } from 'node:fs/promises';
 import { basename, dirname, join, resolve } from 'node:path';
 import type { Component } from '@nya/core';
 import { modelsError, normalizeError } from './errors.js';
-import { applyModelsJsonChange, emptyModelsJsonSnapshot, LegacyModelSettingsConflict, LegacyProviderSettingsConflict, parseModelsJsonSnapshot } from './json-store-domain.js';
+import { applyModelsJsonChange, emptyModelsJsonSnapshot, LegacyModelSettingsConflict, LegacyProviderSettingsConflict, parseModelsJsonSnapshot, serializeModelsJsonSnapshot } from './json-store-domain.js';
 import type { ModelsJsonSnapshot } from './json-store-domain.js';
 import type { LegacyParameterConverter } from './native-types.js';
 import { migrateLegacyParameters } from './legacy-parameters.js';
@@ -103,7 +103,7 @@ async function currentHash(path: string): Promise<string | null> {
 }
 async function writeSnapshot(path: string, snapshot: ModelsJsonSnapshot, expectedHash: string | null): Promise<string> {
   if (await currentHash(path) !== expectedHash) throw modelsError('conflict');
-  const bytes = Buffer.from(`${JSON.stringify(snapshot, null, 2)}\n`, 'utf8'), temporary = `${path}.${randomUUID()}.tmp`;
+  const bytes = Buffer.from(serializeModelsJsonSnapshot(snapshot), 'utf8'), temporary = `${path}.${randomUUID()}.tmp`;
   let handle: FileHandle | undefined, committed = false;
   try {
     handle = await open(temporary, 'wx', 0o600); await handle.writeFile(bytes); await handle.sync(); await handle.close(); handle = undefined;

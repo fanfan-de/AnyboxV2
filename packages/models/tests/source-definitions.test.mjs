@@ -7,6 +7,8 @@ import { join } from 'node:path';
 import { Context } from '@nya/core';
 import { normalizeModelsDevCatalog, validateCatalogSnapshot } from '../dist/catalog-domain.js';
 import { createModelsStoreComponent } from '../dist/store.js';
+import { createModelsJsonStoreComponent } from '../dist/json-store.js';
+import { createModelsComponent } from '../dist/component.js';
 import { createModelsCatalogComponent } from '../dist/catalog.js';
 import { createMemoryModelsCatalogCache } from '../dist/catalog-cache.js';
 import { modelsError } from '../dist/errors.js';
@@ -96,7 +98,31 @@ test('source refresh adds compatible models and preserves user parameters, disab
   assert.equal(f.settings.providerModels(provider.id).find(value => value.remoteModelId === 'images').unavailableReason, 'text-unsupported');
 });
 
-test('source removals retain historical definitions and existing configurations and executions', async t => {
+test('a model-only change advances provider sync atomically without revising unchanged definitions', async t => {
+  const f = await fixture({ protocols: [fakeProtocol('chat-completions')] }); t.after(() => f.close());
+  const first = { id: 'first', name: 'First' }, second = { id: 'second', name: 'Second' };
+  const previous = imported({ first, second: { ...second, status: 'deprecated' } });
+  await f.sourceData.accept(previous);
+  const [provider] = f.settings.providers(), [unchanged] = f.settings.models();
+  await f.settings.createProviderSettings(connectionInput(provider, 'account', { apiKey: 'key' }));
+  assert.deepEqual(f.models.list().map(model => model.remoteModelId), ['first']);
+
+  const commit = f.store.commit.bind(f.store), batches = [];
+  f.store.commit = change => { if (change.sources?.length) batches.push(change); return commit(change); };
+  const next = imported({ first, second }, 2);
+  await f.sourceData.accept(next);
+  assert.equal(batches.length, 1);
+  const [batch] = batches;
+  assert.equal(batch.providers?.length ?? 0, 0);
+  assert.deepEqual(batch.models.map(({ record, expectedRevision }) => [record.remoteModelId, expectedRevision]), [['second', 1]]);
+  assert.deepEqual(batch.syncStates, [{ providerId: provider.id, state: 'pending', targetSourceVersion: next.snapshotVersion, syncedSourceVersion: previous.snapshotVersion }]);
+  assert.deepEqual(f.settings.providerHistory(provider.id), [provider]);
+  assert.deepEqual(f.settings.modelHistory(unchanged.id), [unchanged]);
+  assert.equal(f.store.syncState(provider.id).syncedSourceVersion, next.snapshotVersion);
+  assert.deepEqual(f.models.list({ available: true }).map(model => model.remoteModelId).sort(), ['first', 'second']);
+});
+
+test('source removals and reinstatements retain historical definitions and existing configurations and executions', async t => {
   const f = await sourceFixture(); t.after(() => f.close());
   const provider = f.settings.providers()[0];
   await f.settings.createProviderSettings(connectionInput(provider, 'account', { apiKey: 'original-key' }));
@@ -113,6 +139,11 @@ test('source removals retain historical definitions and existing configurations 
     assert.equal((await exchange(execution, { messages: [{ role: 'user', content: 'Still available' }] }).result).status, 'completed');
     await execution.close();
   }
+  await f.sourceData.accept(imported(undefined, 3));
+  for (const history of [f.settings.providerHistory(provider.id), f.settings.modelHistory(configuration.modelDefinitionId)]) {
+    assert.deepEqual(history.map(value => [value.revision, value.state]), [[1, 'present'], [2, 'missing'], [3, 'present']]);
+  }
+  assert.deepEqual(f.settings.modelSettings(), [before]);
 });
 
 test('saved provider settings and Key survive a failed automatic batch and idempotent retry repairs it', async t => {
@@ -164,31 +195,51 @@ test('user definition writes reject malformed URLs and metadata with fixed error
   assert.equal(f.settings.models().length, 2);
 });
 
-test('accepted source content survives SQLite sanitizing field order, tier prices and reopening without network', async t => {
-  const directory = await mkdtemp(join(tmpdir(), 'source-roundtrip-')); t.after(() => rm(directory, { recursive: true, force: true }));
-  const path = join(directory, 'models.sqlite');
-  const snapshot = imported({ first: { id: 'first', name: 'Tiered', reasoning: true, reasoning_options: [{ type: 'budget_tokens', min: 100, max: 200 }],
-    cost: { input: 0.1, reasoning: 0.2, tiers: [{ input: 0.4, output: 0.5, reasoning: 0.6, tier: { type: 'context', size: 1000 } }] } } }, 3);
-  const storage = new Context(); await storage.installComponent(createModelsStoreComponent({ path }));
-  const f = await fixture({ store: storage.get('models.store'), protocols: [] });
-  await f.sourceData.accept(snapshot);
-  const saved = f.sourceData.accepted('models.dev'); validateCatalogSnapshot(saved);
-  assert.equal(saved.snapshotVersion, snapshot.snapshotVersion); assert.equal(saved.models[0].cost.tiers[0].reasoning, 0.6);
-  await f.close(); await storage.fiber.dispose();
-  const reopenedStorage = new Context(); await reopenedStorage.installComponent(createModelsStoreComponent({ path }));
-  const reopened = await fixture({ store: reopenedStorage.get('models.store'), protocols: [] });
-  try {
-    const accepted = reopened.sourceData.accepted('models.dev'); validateCatalogSnapshot(accepted);
-    assert.equal(accepted.snapshotVersion, snapshot.snapshotVersion);
-    await reopened.root.installComponent({ name: 'source-roundtrip-ports', apply(ctx) {
-      ctx.provide('models.catalog-cache', createMemoryModelsCatalogCache());
-      ctx.provide('models.catalog-source', { id: 'models.dev', cacheKey: 'source-roundtrip', fetch() { assert.fail('startup must not fetch'); } });
-    } });
-    await reopened.root.installComponent(createModelsCatalogComponent({ bundledSnapshot: normalizeModelsDevCatalog({}, 'models.dev', 1), autoRefresh: false }));
-    assert.equal(reopened.root.get('models.catalog').status().origin, 'store');
-    assert.equal(reopened.settings.models()[0].cost.tiers[0].reasoning, 0.6);
-  } finally { await reopened.close(); await reopenedStorage.fiber.dispose(); }
-});
+for (const [format, createStore] of [['sqlite', createModelsStoreComponent], ['json', createModelsJsonStoreComponent]]) {
+  test(`${format} retains only changed catalog revisions and reopens the complete snapshot offline`, async t => {
+    const directory = await mkdtemp(join(tmpdir(), 'source-roundtrip-')), path = join(directory, `models.${format}`);
+    let root = new Context();
+    t.after(async () => { await root.fiber.dispose(); await rm(directory, { recursive: true, force: true }); });
+    async function open() {
+      await root.installComponent(createStore({ path }));
+      root.provide('models.vault', memoryVault());
+      await root.installComponent(createModelsComponent());
+      return root.get('models.source-data');
+    }
+    const source = await open(), store = root.get('models.store');
+    const tiered = { id: 'first', name: 'Tiered', reasoning: true, reasoning_options: [{ type: 'budget_tokens', min: 100, max: 200 }],
+      cost: { input: 0.1, reasoning: 0.2, tiers: [{ input: 0.4, output: 0.5, reasoning: 0.6, tier: { type: 'context', size: 1000 } }] } };
+    const catalog = time => imported({ first: tiered, second: { id: 'second', name: 'Second', limit: { context: 1000 * time } } }, time);
+    await source.accept(catalog(1));
+    const [provider] = store.providers(), unchanged = store.models().find(value => value.remoteModelId === 'first');
+    const changed = store.models().find(value => value.remoteModelId === 'second');
+    for (let time = 2; time <= 5; time++) {
+      const next = structuredClone(catalog(time));
+      // JSON stores omit optional fields whose value is undefined.
+      next.models.find(value => value.id === unchanged.id).description = undefined;
+      // A source version ID is metadata. Only normalized content proves a change.
+      next.models.find(value => value.id === changed.id).versionId = changed.versionId;
+      await source.accept(next);
+      const saved = source.accepted('models.dev');
+      validateCatalogSnapshot(saved);
+      assert.equal(saved.snapshotVersion, next.snapshotVersion);
+      assert.equal(saved.models.find(value => value.id === unchanged.id).source.sourceVersion, next.snapshotVersion);
+    }
+    await root.fiber.dispose();
+    root = new Context();
+    const reopened = await open(), settings = root.get('models.settings');
+    const accepted = reopened.accepted('models.dev'); validateCatalogSnapshot(accepted);
+    assert.equal(accepted.snapshotVersion, catalog(5).snapshotVersion);
+    assert.deepEqual(settings.providerHistory(provider.id), [provider]);
+    assert.deepEqual(settings.modelHistory(unchanged.id), [unchanged]);
+    assert.deepEqual(settings.modelHistory(changed.id).map(value => value.limits.context), [1000, 2000, 3000, 4000, 5000]);
+    root.provide('models.catalog-cache', createMemoryModelsCatalogCache());
+    root.provide('models.catalog-source', { id: 'models.dev', cacheKey: 'source-roundtrip', fetch() { assert.fail('startup must not fetch'); } });
+    await root.installComponent(createModelsCatalogComponent({ bundledSnapshot: normalizeModelsDevCatalog({}, 'models.dev', 0), autoRefresh: false }));
+    assert.equal(root.get('models.catalog').status().origin, 'store');
+    assert.equal(settings.models().find(value => value.id === unchanged.id).cost.tiers[0].reasoning, 0.6);
+  });
+}
 
 test('source acceptance captures confirmation options before the asynchronous definition queue', async t => {
   const f = await sourceFixture(); t.after(() => f.close());

@@ -11,7 +11,7 @@ import { createTextGeneration } from './text-generation.js';
 import { abortLink, deferred, joinOperation, throwAborted } from './lifecycle.js';
 import { modelsProtocolsServiceKey, modelsServiceKey, modelsSettingsServiceKey, modelsStoreServiceKey, modelsVaultServiceKey, modelsSourceDataServiceKey } from './types.js';
 import type { ProviderModel, ProviderSyncState, CredentialIntent, EffectiveCapabilities, Model, ModelSettings, ModelSettingsInput, ModelInput, ModelsProtocolsService, ModelsService, ModelsSettingsService, ModelsSourceDataService, ModelsStore, ModelsVault, RunnableModelSummary, ProtocolConnection, ProtocolOperation, Provider, ProviderSettingsRecord, ProviderSettings, ProviderInput, SourceSnapshot, Versioned } from './types.js';
-import { validateCatalogSnapshot } from './catalog-domain.js';
+import { projectCatalogSnapshot, sourceDefinitionVersion, validateCatalogSnapshot } from './catalog-domain.js';
 
 interface Owned { cancel(): void; readonly done: Promise<void> }
 interface Generation {
@@ -495,10 +495,15 @@ function createRuntime(store: ModelsStore, vault: ModelsVault, requireManagedToo
     discoverModels: (id, signal) => network(id, 'discover', signal),
     checkProvider: (id, signal) => network(id, 'check', signal),
   };
+  const configuredSourceProviders = (sourceId: string) => store.configuredProviders().filter(({ id }) => {
+    const source = definitionProvider(id).source;
+    return source.kind === 'external' && source.sourceId === sourceId;
+  });
   const sourceData: ModelsSourceDataService = {
     accepted(sourceId) {
       requireOpen(); const state = store.sources().find(value => value.sourceId === sourceId); if (!state) return undefined;
-      return immutable({ ...state, schemaVersion: 2, providers: store.providers().filter(value => value.source.kind === 'external' && value.source.sourceId === sourceId && value.state === 'present'), models: store.models().filter(value => value.source.kind === 'external' && value.source.sourceId === sourceId && value.state === 'present') });
+      const present = (value: Provider | Model) => value.source.kind === 'external' && value.source.sourceId === sourceId && value.state === 'present';
+      return projectCatalogSnapshot(state, store.providers().filter(present), store.models().filter(present));
     },
     async accept(snapshot: SourceSnapshot, options = {}) {
       requireOpen(); keys(options, ['confirmed']); assert(options.confirmed === undefined || typeof options.confirmed === 'boolean'); validateCatalogSnapshot(snapshot); const captured = immutable(snapshot); const confirmed = options.confirmed === true;
@@ -509,21 +514,30 @@ function createRuntime(store: ModelsStore, vault: ModelsVault, requireManagedToo
         if (previous && captured.snapshotVersion !== previous.snapshotVersion && (captured.fetchedAt < previous.fetchedAt || captured.fetchedAt === previous.fetchedAt && !confirmed)) return false;
         if (previous?.snapshotVersion === captured.snapshotVersion) { if (captured.fetchedAt > previous.fetchedAt) await store.commit({ sources: [{ ...previous, fetchedAt: captured.fetchedAt }] }); return true; }
         const merge = <T extends Provider | Model>(values: readonly T[], existing: readonly T[]) => {
-          const incoming = new Map(values.map(value => [value.id, value])); const currentById = new Map(existing.map(value => [value.id, value]));
+          const incoming = new Set(values.map(value => value.id)), currentById = new Map(existing.map(value => [value.id, value]));
           const changes: { record: T; expectedRevision: number | null }[] = [];
-          for (const candidate of values) { const current = currentById.get(candidate.id); if (current?.source.kind === 'user') throw modelsError('conflict'); const record = immutable({ ...candidate, ...revision(current), id: candidate.id }); changes.push({ record, expectedRevision: current?.revision ?? null }); }
+          for (const candidate of values) {
+            const current = currentById.get(candidate.id);
+            if (current?.source.kind === 'user') throw modelsError('conflict');
+            // Both local and incoming version IDs can differ from the canonical content hash.
+            if (current?.state === candidate.state && sourceDefinitionVersion(current) === sourceDefinitionVersion(candidate)) continue;
+            changes.push({ record: immutable({ ...candidate, ...revision(current) }), expectedRevision: current?.revision ?? null });
+          }
           for (const current of existing) if (current.source.kind === 'external' && current.source.sourceId === captured.sourceId && !incoming.has(current.id) && current.state !== 'missing') changes.push({ record: immutable({ ...current, ...revision(current), state: 'missing' }) as T, expectedRevision: current.revision });
           return changes;
         };
         const providerChanges = merge(captured.providers, store.providers()), modelChanges = merge(captured.models, store.models());
-        const providerIds = new Set(providerChanges.map(value => value.record.id));
         // Yield before opening the atomic store transaction, never inside it.
         await yieldToHost();
-        await store.commit({ providers: providerChanges, models: modelChanges, sources: [{ sourceId: captured.sourceId, fetchedAt: captured.fetchedAt, snapshotVersion: captured.snapshotVersion }], syncStates: store.configuredProviders().filter(value => providerIds.has(value.id)).map(value => ({ providerId: value.id, state: 'pending', targetSourceVersion: captured.snapshotVersion, syncedSourceVersion: store.syncState(value.id)?.syncedSourceVersion ?? null })) });
+        // Model-only changes still advance the source guard for every configured provider.
+        await store.commit({ providers: providerChanges, models: modelChanges,
+          sources: [{ sourceId: captured.sourceId, fetchedAt: captured.fetchedAt, snapshotVersion: captured.snapshotVersion }],
+          syncStates: configuredSourceProviders(captured.sourceId).map(({ id }) => ({ providerId: id, state: 'pending',
+            targetSourceVersion: captured.snapshotVersion, syncedSourceVersion: store.syncState(id)?.syncedSourceVersion ?? null })),
+        });
         return true;
       }, true);
-      const providers = new Set(store.providers().filter(value => value.source.kind === 'external' && value.source.sourceId === captured.sourceId).map(value => value.id));
-      const reconciled = await Promise.all(store.configuredProviders().filter(value => providers.has(value.id)).map(value => enqueue(value.id, async () => { if (!store.providerSettings(value.id)) return undefined; const providerSettings = await reconcile(value.id); return providerSettings.sync!; }, true)));
+      const reconciled = await Promise.all(configuredSourceProviders(captured.sourceId).map(value => enqueue(value.id, async () => { if (!store.providerSettings(value.id)) return undefined; const providerSettings = await reconcile(value.id); return providerSettings.sync!; }, true)));
       const providerStates = reconciled.filter((value): value is ProviderSyncState => value !== undefined);
       return immutable({ accepted, source: store.sources().find(value => value.sourceId === captured.sourceId)!, providers: providerStates });
       })());

@@ -38,6 +38,35 @@ async function edit(path, mutate) {
   await writeFile(path, JSON.stringify(value, null, 2) + '\n')
 }
 
+test('the next JSON save compacts old v3 history without losing duplicate revisions or pinned versions', async t => {
+  const { path } = await temporary(t), first = await open(path)
+  await first.store.commit(initial())
+  await first.root.fiber.dispose()
+  // Reproduce old full-directory refreshes with identical content but distinct version IDs.
+  const snapshot = JSON.parse(await readFile(path, 'utf8'))
+  const source = { kind: 'external', sourceId: 'catalog', providerId: 'upstream', sourceVersion: 'v1' }
+  snapshot.providers[0].source = source
+  snapshot.history.providers = snapshot.providers
+  snapshot.history.models = Array.from({ length: 12 }, (_, i) => ({
+    ...model(), name: '模型 "A"\nB', revision: i + 1, versionId: `m-v${i + 1}`,
+    source: { ...source, modelId: 'remote', sourceVersion: `v${i + 1}` },
+  }))
+  snapshot.models = [snapshot.history.models.at(-1)]
+  const original = JSON.stringify(snapshot, null, 2) + '\n'
+  await writeFile(path, original)
+  const second = await open(path)
+  assert.equal(await readFile(path, 'utf8'), original)
+  await second.store.commit({})
+  await second.root.fiber.dispose()
+  const saved = await readFile(path, 'utf8')
+  assert.ok(saved.length < original.length)
+  assert.deepEqual(JSON.parse(saved), snapshot)
+  assert.ok(saved.includes('"modelSettings": [\n    {\n'))
+  const reopened = await open(path)
+  assert.deepEqual(reopened.store.modelHistory('m'), snapshot.history.models)
+  assert.equal(reopened.store.modelSettings('m').modelDefinitionVersionId, 'm-v1')
+})
+
 test('JSON is authoritative and reopening manual capability and parameter edits creates one new immutable version', async t => {
   const { path } = await temporary(t), first = await open(path)
   await first.store.commit(initial())

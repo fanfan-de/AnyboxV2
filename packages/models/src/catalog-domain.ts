@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { immutable, isImmutableJson, validateCapabilities } from './domain.js';
 import { modelsError } from './errors.js';
 import { externalModelId, externalProviderId } from './identity.js';
-import type { ConnectionHints, DeclaredCapabilities, Model, ModelCost, ModelInput, Provider, ProviderInput, ProtocolDescriptor, ReasoningControl, SourceRef, SourceSnapshot, Support } from './types.js';
+import type { ConnectionHints, DeclaredCapabilities, Model, ModelCost, ModelInput, Provider, ProviderInput, ProtocolDescriptor, ReasoningControl, SourceRef, SourceSnapshot, SourceState, Support } from './types.js';
 import type { ProviderTemplate } from './templates.js';
 
 type ObjectValue = Record<string, unknown>;
@@ -94,10 +94,14 @@ function versionedDefinition<T extends ProviderInput | ModelInput>(input: T, id:
   const value = { id, revision: 1, versionId: '', createdAt: time, updatedAt: time, ...input, source, state: 'present' as const };
   return { ...value, versionId: sourceDefinitionVersion(value as Provider | Model) } as T & { id: string; revision: number; versionId: string; createdAt: string; updatedAt: string; source: SourceRef; state: 'present' };
 }
+/** A stored revision can predate the snapshot that now contains it. */
+export function projectCatalogSnapshot(state: SourceState, providers: readonly Provider[], models: readonly Model[]): SourceSnapshot {
+  const versioned = <T extends Provider | Model>(value: T): T => value.source.kind === 'external' && value.source.sourceVersion !== state.snapshotVersion
+    ? { ...value, source: { ...value.source, sourceVersion: state.snapshotVersion } } : value;
+  return immutable({ schemaVersion: 2, ...state, providers: providers.map(versioned), models: models.map(versioned) });
+}
 function completeSnapshot(sourceId: string, fetchedAt: number, providers: readonly Provider[], models: readonly Model[]): SourceSnapshot {
-  const snapshotVersion = catalogSnapshotVersion(providers, models);
-  const versioned = <T extends Provider | Model>(value: T): T => ({ ...value, source: { ...value.source, sourceVersion: snapshotVersion } as SourceRef });
-  return immutable({ schemaVersion: 2, sourceId, fetchedAt, snapshotVersion, providers: providers.map(versioned), models: models.map(versioned) });
+  return projectCatalogSnapshot({ sourceId, fetchedAt, snapshotVersion: catalogSnapshotVersion(providers, models) }, providers, models);
 }
 
 /** Pure normalization into module definitions. Time is supplied by the source/asset boundary. */

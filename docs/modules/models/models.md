@@ -56,7 +56,9 @@ Anybox Harness 的模型设置只读展示配置的工具、流式、图片、�
 
 ## 来源接纳
 
-`accept()` 只接受已验证的 `SourceSnapshot` schema 2，不接收原始 models.dev JSON。它原子提交来源定义、来源账本和模型配置同步目标，再等待已接纳的各提供方的模型配置补齐结束。来源条目删除表现为 `missing`，不会改写已固定配置。
+`accept()` 只接受已验证的 `SourceSnapshot` schema 2。目录版本变化时，按稳定 ID 比较 [规范化定义内容](../../../packages/models/src/catalog-domain.ts)和状态。新增、内容修改、转为 `missing` 或重新出现才追加相应 Provider 或 Model 的修订。仅抓取时间、目录版本、来源传入的修订元数据或对象键顺序变化，均保留原定义及历史。已保存的模型设置继续固定原定义版本。
+
+定义变更、来源账本和该来源下所有已配置提供方的同步目标在同一事务提交。即使只有模型变化，提供方也先进入 `pending`，随后按提供方队列补齐设置，接纳等待补齐结束。定义查询与历史中的 `source.sourceVersion` 保留该条内容的来源版本。重建 `accepted(sourceId)` 时，所有在场条目在返回的快照中使用账本当前的 `snapshotVersion` 作为 `source.sourceVersion`，使[目录调度](catalog.md)重启与缓存校验能核对完整快照。
 
 旧快照不能覆盖较新的已接纳内容；同时间不同内容默认保留旧值，完整网络响应可用 `{ confirmed: true }` 确认。接纳前捕获并冻结输入与选项。核心关闭后拒绝新接纳，但已准入事务及随后派生的补齐必须完成后才释放存储依赖。
 

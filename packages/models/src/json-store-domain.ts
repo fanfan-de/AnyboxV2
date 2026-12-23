@@ -34,6 +34,15 @@ export function emptyModelsJsonSnapshot(): ModelsJsonSnapshot {
   return { schemaVersion: 3, providers: [], models: [], providerSettings: [], modelSettings: [], sources: [], syncStates: [], credentialIntents: [],
     history: { providers: [], models: [], providerSettings: [], retiredConnections: [], modelSettings: [] }, tombstones: { providerSettings: [], modelSettings: [] } };
 }
+/** Keep editable fields indented and each immutable revision on one line. */
+export function serializeModelsJsonSnapshot({ history, ...current }: ModelsJsonSnapshot): string {
+  const fields = Object.entries(history).map(([key, versions]) => {
+    const rows = versions.map(version => JSON.stringify(version)).join(',\n      ');
+    return `    ${JSON.stringify(key)}: ${rows ? `[\n      ${rows}\n    ]` : '[]'}`;
+  });
+  const editable = JSON.stringify(current, null, 2);
+  return `${editable.slice(0, -2)},\n  "history": {\n${fields.join(',\n')}\n  }\n}\n`;
+}
 const same = equalJson;
 function object(value: unknown, keys: readonly string[]): asserts value is Record<string, unknown> {
   if (!value || typeof value !== 'object' || Array.isArray(value) || !same(Object.keys(value).sort(), [...keys].sort())) throw modelsError('invalid-config');

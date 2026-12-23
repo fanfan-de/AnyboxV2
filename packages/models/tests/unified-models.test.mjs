@@ -141,15 +141,22 @@ test('source ledger blocks older and ambiguous cache candidates while complete c
 test('source and Key updates serialize configurations; core close waits admitted definition transactions', async () => {
   const { f, provider } = await setup()
   const connection = await f.settings.createProviderSettings(account(provider)), original = f.store.commit.bind(f.store)
-  const entered = deferred(), release = deferred(); let hold = true
-  f.store.commit = async change => { if (hold && change.providers?.length) { hold = false; entered.resolve(); await release.promise } return original(change) }
   const next = snapshot([rawModel('a'), rawModel('b'), rawModel('c')], 2)
+  const entered = deferred(), release = deferred()
+  f.store.commit = async change => {
+    if (change.sources?.some(source => source.snapshotVersion === next.snapshotVersion)) {
+      entered.resolve()
+      await release.promise
+    }
+    return original(change)
+  }
   const refreshing = f.sourceData.accept(next); await entered.promise
   const replacing = f.settings.setApiKey(connection.id, 'rotated', connection.revision)
   let stopped = false; const closing = f.component.dispose().then(() => { stopped = true })
   await tick(); assert.equal(stopped, false); release.resolve()
   await Promise.all([refreshing, replacing, closing])
   assert.equal(f.store.sources()[0].snapshotVersion, next.snapshotVersion)
+  assert.deepEqual(f.store.providerHistory(provider.id), [provider])
   assert.equal(f.store.syncState(connection.id).targetSourceVersion, next.snapshotVersion)
   assert.deepEqual([...f.vault.secrets.values()], ['rotated'])
   await f.close()
