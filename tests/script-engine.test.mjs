@@ -161,8 +161,9 @@ test('an infrastructure failure of a nested call ends the script and rejects its
 
 test('execution time is limited while the program occupies its thread, not while it waits for a tool', { timeout: 120000 }, async () => {
   const limited = engine({ runMs: 400 })
+  // Returning the next promise keeps the whole chain pending and can exhaust the heap before the timer fires.
   for (const code of ['while (true) {}', 'await tools.list({}); while (true) {}',
-    'const spin = () => Promise.resolve().then(spin); spin(); await new Promise(() => {})', `return /(a+)+$/.test('a'.repeat(40) + 'b')`]) {
+    'const spin = () => { Promise.resolve().then(spin) }; spin(); await new Promise(() => {})', `return /(a+)+$/.test('a'.repeat(40) + 'b')`]) {
     const started = performance.now()
     const outcome = await run(code, { engine: limited })
     assert.equal(outcome.error?.code, 'script-limit', code)
