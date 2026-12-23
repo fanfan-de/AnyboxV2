@@ -12,7 +12,7 @@
 
 生成端点为 POST `/interactions`，API Key 使用 `x-goog-api-key`，无认证连接不发送该头。连接表单为 API 根地址、认证方式和正整数超时。
 
-连接 `timeoutMs` 对模型交换表示无新原生事件的等待上限；每个已接纳的生命周期或步骤事件都续期，持续输出可超过该时长。SSE 注释不续期。首个事件及 complete 模式的完整响应仍受初始等待约束，响应结果到达后仍等待实际清理，见 [Models execution 流程](models.md#原生-execution-流程)。
+连接 `timeoutMs` 对模型交换表示没有响应的等待上限；每个已接纳的生命周期或步骤事件都续期，持续输出可超过该时长。SSE 注释等[等待信号](models.md#等待信号)按同一规则续期。首个事件及 complete 模式的完整响应仍受初始等待约束，响应结果到达后仍等待实际清理，见 [Models execution 流程](models.md#原生-execution-流程)。
 
 参数使用 `{ protocolId: 'gemini-interactions', formatVersion: 1, value }`，value 只允许 `generation_config`：
 

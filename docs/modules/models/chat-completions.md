@@ -19,7 +19,7 @@
 
 不补原生参数默认值，不允许模型、消息、认证、`n` 或任意扩展字段透传。工具与图片需配置明确声明 supported；流式默认开启，配置 streaming 为 unknown/supported 时发送 `stream: true`，显式 unsupported 时发送 false。已有 unknown 配置无须迁移。服务端 webSearch 不支持。连接/参数被 execution 固定后，后续设置改动仅影响新 execution。
 
-`timeoutMs` 对模型交换表示无新原生事件的等待上限；每个 Chat 流式 chunk 都续期，持续推理、文本或工具参数输出不会仅因总时长超过该值而中断。首个事件及 complete 模式的完整响应仍受初始等待约束。观察者存在与否不改变计时，响应结果到达后仍等待实际清理，见 [Models execution 流程](models.md#原生-execution-流程)。
+`timeoutMs` 对模型交换表示没有响应的等待上限；每个 Chat 流式 chunk 都续期，持续推理、文本或工具参数输出不会仅因总时长超过该值而中断。首个事件及 complete 模式的完整响应仍受初始等待约束，SSE 注释等[等待信号](models.md#等待信号)按同一规则续期。观察者存在与否不改变计时，响应结果到达后仍等待实际清理，见 [Models execution 流程](models.md#原生-execution-流程)。
 
 连接、配置参数和原生 Run 记录统一使用 `chat-completions`，驱动与包内注册表不按提供方名称或 URL 增加语义。旧 DeepSeek 当前配置由停机时的一次性配置迁移改为标准协议，保留连接与配置 ID、凭据引用、epoch 和不可变历史；运行期不提供旧驱动、别名或隐式 disabled thinking。旧协议历史可查看但不能恢复执行，需要新建标准协议会话。
 

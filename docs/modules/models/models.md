@@ -72,7 +72,7 @@ Anybox Harness 的模型设置只读展示配置的工具、流式、图片、�
 
 `NativeResponseMode` 为 `stream | complete`。省略 `responseMode` 保持上述默认；显式 stream 要求有效流式能力，否则返回 `capability-unsupported`；complete 总是使用非流式完整响应，无须流式能力。驱动 descriptor 的可选 `responseModes` 声明显式模式，四种内置驱动均支持两种；旧扩展省略字段时默认调用仍可用，显式模式被拒绝。非法值以 `invalid-config` 拒绝，所有检查发生在请求准备成功前，不创建记录或发网，也不占用 execution 的待交换位置。回调存在与否不改变传输模式；同一 execution 可逐轮切换，选择不进入配置、参数、快照、意图或恢复记录，也不修改有效能力。驱动 `prepare()` 接收可选 mode，Chat 仅在流式时发送 `stream_options`。
 
-提供方设置的 `timeoutMs` 表示无新原生协议事件的等待上限，每次 `start()` 独立计时。首个事件到达前的资源读取与网络等待使用初始额度；每个已收到的原生事件都会重新计时，持续输出可超过该时长。计时在调用宿主观察者之前更新，未提供观察者或观察者已因异常脱离都不影响续期。SSE 注释和驱动忽略的心跳（如 Anthropic ping）不续期。complete 模式没有增量事件，完整响应需在初始等待内到达。驱动 result 结算后停止响应计时，但公共 result 仍等待实际 done、清理与上下文提交；超时只发出取消，不能冒充资源退出。模型发现和连通性检查继续使用独立的总时限。
+提供方设置的 `timeoutMs` 表示提供方没有响应的等待上限，每次 `start()` 独立计时。首个事件到达前的资源读取与网络等待使用初始额度；每个已收到的原生事件都会重新计时，持续输出可超过该时长。计时在调用宿主观察者之前更新，未提供观察者或观察者已因异常脱离都不影响续期。提供方只发[等待信号](#等待信号)时也续期，但有总上限。complete 模式没有增量事件，正文开始后完整响应需在当次等待内到达。驱动 result 结算后停止响应计时，但公共 result 仍等待实际 done、清理与上下文提交；超时只发出取消，不能冒充资源退出。模型发现和连通性检查继续使用独立的总时限。
 
 每次请求记录只保存本轮增量 intent，v2 的 request 顶层附本轮 resourceRefs，响应保存原生结果。NativeImageResourceRef 只含 id、sha256、byteLength、mimeType；NativeResourceResolver 是每个 execution 的受信端口，不持久化 reader、图片 bytes 或路径。Models 私有重建父链资源目录，驱动只可读取当前请求使用的引用。宿主按所选成功父路径提供展开的恢复记录；Models 验证协议、格式、可执行模型 ID、凭据恢复身份、模型定义版本、远端 ID、epoch、参数和执行语义能力，再由协议 codec 重建内存上下文。streaming 仅改变传输方式，不改变增量 intent、完整原生结果或记录 codec，恢复允许双向改变；旧非流式成功父链可继续为流式 execution，并逐轮选择 mode。名称与对象键顺序不影响恢复，跨账户、跨协议及任意参数转换不受支持。四种协议 writer 均为 2.2.0/v2，reader 明确支持 2.0.0/2.1.0/2.2.0 与 v1/v2 混合链；execution.recordFormatVersion 向宿主暴露当前 writer。仅旧文本历史允许 imageInput false→true，工具、搜索和推理能力仍严格匹配；旧 JSON 不重写。
 
@@ -92,7 +92,7 @@ Personal Agent 和 Anybox Harness 使用 `createModelsComponent({ requireManaged
 
 生成捕获输入与协议代，开启新 execution，使用其初始化时固定的配置、凭据及原生参数构造意图，以 `responseMode`（缺省 complete）进行一次请求，提取文本后关闭 execution、释放租约并清理监听器，最后结算 result。公共结果仅有 `text/modelId/modelRevision/protocolId`，不公开原生响应、诊断、记录或恢复状态。每次调用相互独立，不接收历史、工具、图片、资源或参数覆盖，也不持久化临时历史。用途提示词、用途选模设置、标题和结果持久化归宿主。
 
-`responseMode` 只改变传输方式，返回契约相同。complete 是一次非流式请求，整个响应必须在提供方的无活动超时内到达；stream 使用流式传输，每收到一个事件就重置该超时，终态响应按与 complete 相同的方式读取。stream 要求协议声明该模式且模型有效支持流式，否则以 capability-unsupported 拒绝；非法取值为 invalid-config。
+`responseMode` 只改变传输方式，返回契约相同。complete 是一次非流式请求，正文之前的[等待信号](#等待信号)可以续期，此后整个响应必须在提供方的无响应超时内到达；stream 使用流式传输，每收到一个事件或等待信号就重置该超时，终态响应按与 complete 相同的方式读取。stream 要求协议声明该模式且模型有效支持流式，否则以 capability-unsupported 拒绝；非法取值为 invalid-config。
 
 `admit(snapshot)` 是可选的受信同步回调，在 execution 打开之后、任何请求准备之前被调用一次，参数是将要服务这次调用的确切模型快照。回调抛出时生成以 `unavailable` 拒绝，不发送任何请求，execution 照常关闭；回调自己的原因留在调用方，不进入错误。Anybox Harness 的[上下文压缩](../execution/context-compaction.md)用它核对历史可以发往的账户范围和端点。
 
@@ -112,13 +112,23 @@ Responses 只接受 completed，Chat 只接受 stop，Anthropic 接受 end_turn/
 
 四种内置驱动在流式超时、取消、断连或解析失败时，将已接纳的文本、推理/thinking 与工具参数分片按协议原生形状保存为 diagnostic；未通过解析的原始失败帧不写入记录。Models 在 execution 退出前清除诊断中的认证字段与捕获凭据值，再由受信宿主持久化。Anybox Harness 失败结算、后续 HTTP 轨迹读取与重启后均可通过既有白名单投影查看已经收到的内容；诊断不会变成成功节点、可恢复上下文或可执行工具调用。没有已接纳内容时不虚构成功响应。事件观察者抛错或异步拒绝只使该观察者脱离，不改变执行结果。
 
+### 等待信号
+
+请求排队或模型长时间思考时，有的提供方会持续发送不含内容的信号，表示连接有效、仍在处理。以下信号让 `timeoutMs` 重新计时：
+
+- 流式响应中的 SSE 注释行，例如 DeepSeek 的 `: keep-alive` 和 OpenRouter 的 `: OPENROUTER PROCESSING`。传输层统一识别，四种协议都适用。
+- Anthropic 的 `ping` 事件。
+- 非流式响应正文之前的空行。
+
+等待信号不是模型内容：不通知观察者，不写入记录，也不妨碍[请求重试](#请求重试与失败分类)。从请求开始或最近一个原生事件起满 10 分钟后，信号不再续期，请求最迟在下一个 `timeoutMs` 内以 `timeout` 结束；重发共用这 10 分钟。没有写完的 SSE 行、事件和正文不算等待信号。驱动经 `ProtocolConnection.onWaiting` 报告信号，发现和检查不使用它。
+
 ### 请求重试与失败分类
 
 execution 发出的请求在没有收到任何模型内容时可以自动重发，覆盖普通交换与单次文本生成；发现和检查不重试。规则在 [retry.ts](../../../packages/models/src/retry.ts)：
 
 - 只重发 `rate-limited`、`provider-unavailable`、`connection-failed`。已经收到任一事件、超时、取消、响应无效和其他拒绝都直接失败。
 - 缺省等待 1、2、4 秒后各重发一次，每次另加至多四分之一的随机延迟。提供方用 `Retry-After` 要求更长时间时按其等待，超过 20 秒则不等待，直接报告失败。`createModelsComponent({ retryDelaysMs })` 可替换等待表，空数组关闭重试。
-- 重发发生在同一次驱动发送之内：exchange、原生请求记录和受管发送准入各只有一份，后一次发送等前一次连接实际退出后才开始，清理失败不再重发。准入被撤销、取消或关闭会立即结束等待。等待时间不计入无响应超时，每次发送重新计时。
+- 重发发生在同一次驱动发送之内：exchange、原生请求记录和受管发送准入各只有一份，后一次发送等前一次连接实际退出后才开始，清理失败不再重发。准入被撤销、取消或关闭会立即结束等待。等待时间不计入无响应超时，每次发送重新计时；只收到过[等待信号](#等待信号)的请求仍算没有收到内容。
 
 被拒绝的请求按状态码分类，不读取错误消息：
 

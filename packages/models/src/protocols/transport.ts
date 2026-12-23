@@ -150,8 +150,12 @@ function sendRequest<T>(options: ProtocolOptions, connection: ProtocolConnection
       };
       const responseReader: Reader = {
         async json() {
-          let text = '';
-          await consume(chunk => { text += chunk; });
+          let text = '', blank = true;
+          await consume((chunk, final) => {
+            text += chunk;
+            // Some providers send empty lines ahead of a complete body while the request is queued.
+            if (blank && !final && (blank = !chunk.trim())) connection.onWaiting?.();
+          });
           return parseJson(text);
         },
         async sse(onData) {
@@ -164,7 +168,7 @@ function sendRequest<T>(options: ProtocolOptions, connection: ProtocolConnection
               return stop;
             } else if (value.startsWith('data:')) {
               data.push(value.slice(value[5] === ' ' ? 6 : 5));
-            }
+            } else if (value.startsWith(':')) connection.onWaiting?.();
           };
           await consume((chunk, final) => {
             buffer += chunk;

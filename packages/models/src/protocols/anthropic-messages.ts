@@ -149,7 +149,7 @@ export function createAnthropicMessagesProtocol(options: ProtocolOptions = {}): 
           await reader.sse(data => {
             if (data === '[DONE]') throw modelsError('invalid-response');
             const event = native(parseJson(data)), type = string(event.type);
-            if (type === 'ping') return;
+            if (type === 'ping') { input.onWaiting?.(); return; }
             if (type === 'error') throw withNativeDiagnostic(modelsError('provider-failure'), terminalDiagnostic({ ...message, ...event }, { field: 'content', values: partialContent() }));
             if (finished) throw modelsError('invalid-response');
             if (type === 'message_start') { if (message) throw modelsError('invalid-response'); const started = object(event.message); if (array(started.content).length) throw modelsError('invalid-response'); message = { ...started }; }

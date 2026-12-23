@@ -12,7 +12,7 @@
 
 连接使用 API 根 `baseUrl`、`auth: 'none' | 'api-key'` 与正整数 `timeoutMs`；API Key 用 Bearer 头。POST 路径为 `/responses`。连接地址禁止 URL 凭据、query 和 fragment；公共设置层还负责完整连接验证。
 
-`timeoutMs` 对模型交换表示无新原生事件的等待上限；每个已接纳的流式事件都续期，持续输出可超过该时长。首个事件及 complete 模式的完整响应仍受初始等待约束。SSE 注释不续期，响应结果到达后仍等待实际清理，见 [Models execution 流程](models.md#原生-execution-流程)。
+`timeoutMs` 对模型交换表示没有响应的等待上限；每个已接纳的流式事件都续期，持续输出可超过该时长。首个事件及 complete 模式的完整响应仍受初始等待约束。SSE 注释等[等待信号](models.md#等待信号)按同一规则续期。响应结果到达后仍等待实际清理，见 [Models execution 流程](models.md#原生-execution-流程)。
 
 参数保存为 `{ protocolId: 'responses', formatVersion: 1, value }`。`value` 仅接受：
 

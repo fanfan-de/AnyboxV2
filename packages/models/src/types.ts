@@ -211,7 +211,7 @@ export interface ProtocolOperation<T> {
   readonly done: Promise<void>;
   cancel(reason?: string): void;
 }
-export interface ProtocolConnection { readonly managedSend?: import('./native-types.js').NativeManagedSend; readonly provider: ProviderSettingsInput; readonly credential?: string; /** Decides after a failed send whether to repeat it: the wait before the next attempt, or undefined to report the failure. */ readonly retry?: (error: unknown, attempt: number) => number | undefined; readonly signal: AbortSignal }
+export interface ProtocolConnection { readonly managedSend?: import('./native-types.js').NativeManagedSend; readonly provider: ProviderSettingsInput; readonly credential?: string; /** Decides after a failed send whether to repeat it: the wait before the next attempt, or undefined to report the failure. */ readonly retry?: (error: unknown, attempt: number) => number | undefined; /** Reports a signal without content: the provider holds the request and has not failed. */ readonly onWaiting?: () => void; readonly signal: AbortSignal }
 export const modelsServiceKey = 'models';
 export const modelsSettingsServiceKey = 'models.settings';
 export const modelsProtocolsServiceKey = 'models.protocols';
