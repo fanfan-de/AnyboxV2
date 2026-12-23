@@ -22,12 +22,12 @@ export interface RequestOptions {
 /** Own the fetch, reader, abort listener and asynchronous stream cancellation. */
 export function request<T>(options: ProtocolOptions, connection: ProtocolConnection, path: string, body: unknown | undefined, parse: (reader: Reader) => Promise<T>, requestOptions: RequestOptions = {}): ProtocolOperation<T> {
   if (connection.managedSend) {
-    const { managedSend, ...pinned } = connection;
+    const { managedSend, ...transport } = connection;
     const controller = new AbortController();
-    const unlink = abortLink(pinned.signal, controller);
+    const unlink = abortLink(transport.signal, controller);
     let active: ProtocolOperation<T> | undefined;
     const result = managedSend(path, body, controller.signal, admitted => {
-      active = send(options, { ...pinned, signal: admitted }, path, body, parse, requestOptions, true);
+      active = send(options, { ...transport, signal: admitted }, path, body, parse, requestOptions);
       return active;
     });
     // An admission denial has no transport resources. A failed transport exit remains observable.
@@ -39,14 +39,14 @@ export function request<T>(options: ProtocolOptions, connection: ProtocolConnect
 }
 /** One admitted send owns every attempt. The next starts only after the previous transport has actually exited. */
 function send<T>(options: ProtocolOptions, connection: ProtocolConnection, path: string, body: unknown | undefined,
-  parse: (reader: Reader) => Promise<T>, requestOptions: RequestOptions, pinOrigin = false): ProtocolOperation<T> {
+  parse: (reader: Reader) => Promise<T>, requestOptions: RequestOptions): ProtocolOperation<T> {
   const { retry } = connection;
-  if (!retry) return sendRequest(options, connection, path, body, parse, requestOptions, pinOrigin);
+  if (!retry) return sendRequest(options, connection, path, body, parse, requestOptions);
   const controller = new AbortController(), unlink = abortLink(connection.signal, controller), output = deferred<T>();
   const done = (async () => {
     try {
       for (let attempt = 1; ; attempt++) {
-        const operation = sendRequest(options, { ...connection, signal: controller.signal }, path, body, parse, requestOptions, pinOrigin);
+        const operation = sendRequest(options, { ...connection, signal: controller.signal }, path, body, parse, requestOptions);
         const delay = await operation.result.then(value => { output.resolve(value); return undefined; }, (error: unknown) => {
           const wait = controller.signal.aborted ? undefined : retry(error, attempt);
           if (wait === undefined) output.reject(attempt === 1 ? error : withProviderFailure(normalizeError(error), { ...providerFailure(error), attempts: attempt }));
@@ -73,7 +73,7 @@ function httpFailureCode(status: number): ModelsErrorCode {
   return status === 408 || status >= 500 ? 'provider-unavailable' : 'provider-failure';
 }
 function sendRequest<T>(options: ProtocolOptions, connection: ProtocolConnection, path: string, body: unknown | undefined,
-  parse: (reader: Reader) => Promise<T>, requestOptions: RequestOptions, pinOrigin = false): ProtocolOperation<T> {
+  parse: (reader: Reader) => Promise<T>, requestOptions: RequestOptions): ProtocolOperation<T> {
   const controller = new AbortController();
   let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
   let reachedEnd = false;
@@ -103,7 +103,9 @@ function sendRequest<T>(options: ProtocolOptions, connection: ProtocolConnection
       if (controller.signal.aborted) throw modelsError('cancelled');
       if (connection.provider.auth === 'api-key' && !connection.credential) throw modelsError('credential-missing');
       const response = await (options.fetch ?? globalThis.fetch)(`${connection.provider.baseUrl.replace(/\/+$/u, '')}/${path}`, {
-        method: body === undefined ? 'GET' : 'POST', ...(pinOrigin ? { redirect: 'error' } : {}),
+        method: body === undefined ? 'GET' : 'POST',
+        // Redirects can forward custom API key headers or replay the entire model input.
+        redirect: 'error',
         headers: {
           Accept: 'application/json, text/event-stream',
           ...(body === undefined ? {} : { 'Content-Type': 'application/json' }),

@@ -86,7 +86,7 @@ Anybox Harness 的模型设置只读展示配置的工具、流式、图片、�
 
 Personal Agent 和 Anybox Harness 使用 `createModelsComponent({ requireManagedTools: true })`。调用 `openNative` 时传入本轮允许的函数、可选搜索目标和逐请求准入回调。Models 根据提供方配置 ID、不可变版本与协议生成搜索目标。设置或 Key 产生新版本后，需要在 Agent 的环境权限里重新确认搜索。模型能力与原生参数仍是搜索可用的前提。
 
-四种内置驱动在图片读取完成后、调用 HTTP 之前核对最终的协议工具数组。回调覆盖响应流及其退出，受管请求固定原始服务地址并拒绝重定向。首次发送、工具续轮、Anthropic 暂停续轮和恢复均经过该检查。空清单会从有效参数中去掉模型预置搜索。单次纯文本生成同样校验空工具清单。已保存的受管绑定指纹参与原生历史与内存续接判断。协议回执能证明本地请求已结束，供应商内部已执行的搜索可能只在完成响应中可见。[实际 HTTP 回归](../../../packages/models/tests/managed-tools.test.mjs)
+四种内置驱动在图片读取完成后、调用 HTTP 之前核对最终的协议工具数组。回调覆盖响应流及其退出。首次发送、工具续轮、Anthropic 暂停续轮和恢复均经过该检查。空清单会从有效参数中去掉模型预置搜索。单次纯文本生成同样校验空工具清单。已保存的受管绑定指纹参与原生历史与内存续接判断。协议回执能证明本地请求已结束，供应商内部已执行的搜索可能只在完成响应中可见。[实际 HTTP 回归](../../../packages/models/tests/managed-tools.test.mjs)
 
 ## 单次纯文本生成
 
@@ -113,6 +113,12 @@ Responses 只接受 completed，Chat 只接受 stop，Anthropic 接受 end_turn/
 取消不是退出，超时后仍等待资源 reader 与 transport 清理。各协议的资源读取、摘要/长度验证和 wire 物化都在 start 之后，done 包含两类资源退出。图片缺失/损坏分别报告固定 resource-unavailable/invalid-resource，32 MiB 序列化请求上限报告 request-too-large；不能忽略图片继续发网。提供方以结构化错误码报告请求超出模型上下文窗口时，报告固定 `context-window-exceeded`：Responses 和 Chat Completions 识别错误码 `context_length_exceeded`（被拒绝请求的 4xx 错误体、失败的终态响应和流内错误），单次文本生成另外识别 Anthropic 的停止原因 `model_context_window_exceeded`。分类只看错误码，不解析错误消息；只在消息里说明超窗的提供方（Anthropic 与 Gemini 的 HTTP 400）保持 provider-failure。驱动 `done` 失败时记录 `cleanup-failure` 并终止损坏的待决结果；迟到输出不能改写冻结退出报告。任何交换失败都使该 execution 的完整记录链不可恢复，即使随后重试成功。
 
 四种内置驱动在流式超时、取消、断连或解析失败时，将已接纳的文本、推理/thinking 与工具参数分片按协议原生形状保存为 diagnostic；未通过解析的原始失败帧不写入记录。Models 在 execution 退出前清除诊断中的认证字段与捕获凭据值，再由受信宿主持久化。Anybox Harness 失败结算、后续 HTTP 轨迹读取与重启后均可通过既有白名单投影查看已经收到的内容；诊断不会变成成功节点、可恢复上下文或可执行工具调用。没有已接纳内容时不虚构成功响应。事件观察者抛错或异步拒绝只使该观察者脱离，不改变执行结果。
+
+### 提供方地址与重定向
+
+四种内置驱动的[共用 HTTP 传输层](../../../packages/models/src/protocols/transport.ts)只向配置的 `baseUrl` 加协议路径发送请求。模型发现的每一页、连接检查、受管和非受管模型调用均使用 `redirect: 'error'`，即使无需认证也不跟随同源或跨源重定向，避免转发凭据和请求正文。替换 `fetch` 时也须遵守这一选项。
+
+使用 Node.js 原生 `fetch` 时，重定向按 `provider-failure` 处理，不自动重试。如果原地址依赖跳转，请将提供方地址更新为最终的 API 根地址。[models.dev 公开目录](catalog-source.md)使用独立的匿名请求，不受此规则影响。
 
 ### 等待信号
 
@@ -152,6 +158,8 @@ execution 发出的请求在没有收到任何模型内容时可以自动重发�
 可替换 [JSON Store](json-store.md)、[SQLite Store](store.md)、[Vault](vault.md) 或注册其他 `NativeProtocol`；协调层保持与协议停止语义无关。`createNativeEventQueue` 是可选有界订阅帮助函数，不是新组件，也不是恢复存储。
 
 ## 测试与关联文档
+
+[request-redirect.test.mjs](../../../packages/models/tests/request-redirect.test.mjs) 用本机 HTTP 服务验证提供方返回重定向时，目标地址收到的请求数为零。
 
 [request-retry.test.mjs](../../../packages/models/tests/request-retry.test.mjs) 用真实断线和四种协议验证重发条件、次数、等待期间的取消与关闭、前一次连接的退出顺序、超时计时、受管发送只准入一次，以及各状态码的分类。
 
