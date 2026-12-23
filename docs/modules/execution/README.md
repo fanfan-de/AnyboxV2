@@ -11,6 +11,7 @@
 | [Run](run.md) | `harness-runs` | `harness.runs`，启动、取消、等待和临时视图查询 |
 | [RunRuntime](run-runtime.md) | `harness-run-runtime` | `harness.run-runtime`，运行期资源所有者 |
 | [上下文压缩](context-compaction.md) | `harness-context-compaction` | `harness.context-compaction`，为成功节点生成摘要并持有进行中的摘要调用 |
+| [脚本引擎](scripts.md) | `harness-scripts` | `harness.scripts`，在单独的脚本进程里执行模型写的受限 JavaScript，并持有这些进程 |
 | [协议 Agent 注册表](protocol-agent-registry.md) | `harness-protocol-agents` | `harness.protocol-agents`，准备绑定到驱动代的程序 |
 | [Responses Agent](responses-agent.md) | `harness-protocol-agent-responses` | 注册 Responses 驱动和 Loop 的配对 |
 | [Chat Completions Agent](chat-completions-agent.md) | `harness-protocol-agent-chat-completions` | 注册标准 Chat 配对 |
@@ -25,6 +26,7 @@
 
 - Run 注入 Session 两个端口、[Agent Prompt](../prompts/agent-prompts.md)、`models`、协议 Agent 注册表、RunRuntime、[Computer Operations](../computers/computer-operations.md)、[Projects](../sessions/projects.md) 和[上下文压缩](context-compaction.md)。
 - 上下文压缩注入 Session 两个端口、`models` 与 `models.settings`，不依赖 Run、RunRuntime 或协议 Agent 注册表。
+- 脚本引擎不注入其他服务。标准装配里 Run 用它判断是否提供[工具脚本](run.md#工具脚本)，RunRuntime 用它执行程序。
 - RunRuntime 只注入 `harness.session-runs` 与 Computer Operations。Operations 按需准备固定执行 binding，通过 worker 代理派发；四工具服务由独立 worker 根的执行器持有。Runtime 不解释原生协议状态。
 - 协议注册表注入 `models`、`models.settings`、`models.protocols` 和 [Image Assets](../images/image-assets.md)。`models.settings` 用于核对历史重组涉及的提供方版本。每个绑定注入协议注册表与 `models.protocols`。文件正文由 Run 经 Session 读取后传入注册表。
 

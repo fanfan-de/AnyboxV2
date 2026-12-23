@@ -7,6 +7,8 @@ import type { ToolEnvironmentAssembly } from './tool-environments/port.js'
 import { environmentManagerKey } from './tool-environments/access.js'
 import { createProjectFilesComponent } from './project-files/component.js'
 import { createSkillsComponent } from './skill/component.js'
+import { createScriptsComponent } from './script/component.js'
+import type { ScriptsOptions } from './script/component.js'
 import { skillsServiceKey, type SkillsPort } from './skill/port.js'
 import { randomUUID } from 'node:crypto'
 import { resolve } from 'node:path'
@@ -76,6 +78,8 @@ export interface HarnessServerCoreOptions extends Partial<RuntimeInputs> {
   readonly localWorkerDirectory?: string
   /** Private to the owner of this Harness database, shared across projects and Agents. */
   readonly skillsDirectory?: string
+  /** The independent Node.js that runs tool scripts. Omitted, it is the one the local Computer worker starts on. */
+  readonly scriptRuntime?: ScriptsOptions['runtime']
   /** Optional package role adapter; standalone assembly retains its direct worker entry. */
   readonly localWorkerLaunch?: ComputerWorkerOptions['launch']
   /** Request windows for attached Computer environments; the local environment always remains available by default. */
@@ -181,6 +185,7 @@ export function createHarnessServerAgentComponents(context: Context, options: Ha
     createProjectComponent(inputs, { directoryHome: options.projectDirectoryHome, initialProjects: options.initialProjects, computerQuery, enableWorkspaceAttachments: true }),
     createProjectFilesComponent(inputs),
     createSkillsComponent({ directory: options.skillsDirectory }),
+    createScriptsComponent(options.scriptRuntime ? { runtime: options.scriptRuntime } : {}),
     createComputersComponent(inputs), createWorkspacesComponent(inputs), createComputerOperationsComponent(inputs),
     createSessionComponent(inputs, agents, toolEnvironments,
       () => lookup<ModelsSettingsService>(modelsSettingsServiceKey)?.configuredProviders?.() ?? []),

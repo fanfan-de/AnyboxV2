@@ -4,7 +4,7 @@
 
 RunRuntime 独占每个已接管 Run 的 program、在途操作、取消控制、临时展示和清理等待。它通过应用自有的 `RunHost` 操作契约执行协议程序，不解释原生响应或协议停止原因。
 
-正式装配同时注入本应用的[执行环境授权组件](../tools/execution-environments.md)和 [Skills 服务](../skills/skills.md)。RunRuntime 读取已接纳 Run 的固定工具绑定，对照原目标核验函数分派，并让撤权可以取消仍持有进程等资源的 scope。首次派发只为实际使用的目标建立 scope。Models 在每次请求真正发送前校验最终声明和准确的多目标绑定。Session 观察、业务结果及资源退出分别记实。
+正式装配同时注入本应用的[执行环境授权组件](../tools/execution-environments.md)、[Skills 服务](../skills/skills.md)和[脚本引擎](scripts.md)。RunRuntime 读取已接纳 Run 的固定工具绑定，对照原目标核验函数分派，并让撤权可以取消仍持有进程等资源的 scope。首次派发只为实际使用的目标建立 scope。Models 在每次请求真正发送前校验最终声明和准确的多目标绑定。Session 观察、业务结果及资源退出分别记实。
 
 ## 实现与装配
 
@@ -69,6 +69,33 @@ Computer 适配在本轮依赖快照内创建，惰性打开原观察 scope；Op
 - 进程异常退出后，新的属主接管 Run。已有意图但没有观察的提问会重新进入等待。提问没有副作用，所以不会出现未知结果；已有观察的直接复用原回答。
 - 等待期间，Run 已经打开的资源保持不变，例如之前启动的进程和工作区占用，结束时照常释放。
 
+## 工具脚本
+
+[准入](run.md#工具脚本)开放 `run_tool_script` 后，这次调用本身和 Skill 工具一样走整批预检、操作意图、观察、事件和恢复游标，不打开环境作用域。Runtime 把程序交给[脚本引擎](scripts.md)执行，程序里可以调用的是本次 Run 声明的环境工具，不包括 Skill 工具、`ask_user` 和它自己。
+
+程序里的每次 `tools.<name>(args)` 回到 Runtime，成为一条独立的操作，和模型直接调用走同一条路径：
+
+- **身份由脚本调用派生。** 操作 ID 是 `<脚本操作 ID>:call:<序号>`，请求 ID 是 `<脚本请求 ID>:call:<序号>`，脚本请求 ID 超过 200 个字符时先取 SHA-256。序号按程序发起调用的顺序从 0 递增，只有通过校验的调用占用序号。
+- **意图带父引用。** `RunOperationStart.parent` 是 `{ operationId, requestId }`。[Session](../sessions/session.md#受信执行记录端口) 在登记时核对父操作是同一 Run 里已开始、尚无观察的 `run_tool_script` 调用，并在 `tool-started` 事件里写入 `parentRequestId`。意图的其余内容和模型直接调用时相同。
+- **准入不变。** 每次调用先复核 Run 的路由和授权，再按固定授权代次取得准入；首次使用的目标仍在登记意图前打开作用域，Computer 工具仍在同一事务接纳到 [Computer Operations](../computers/computer-operations.md)。
+- **串行。** 程序可以写 `Promise.all`，Runtime 按发起顺序逐个执行。
+
+每次调用有三种结局：
+
+| 情况 | 程序里的表现 | Run |
+| --- | --- | --- |
+| 工具正常返回，包括结果 JSON 里带业务错误 | 得到和模型直接调用相同的结果 JSON | 继续 |
+| 名称不在声明里，或参数不符合该工具的 schema | 抛出可捕获的异常；不登记操作，没有副作用，不占用序号 | 继续 |
+| 工具不可用、超时、被取消、清理失败，或授权已被撤销 | 程序终止，此后不再登记任何调用 | 按该类别失败，和模型直接调用时相同 |
+
+程序的语法错误、未捕获的异常和超出[限制](scripts.md#限制)都是这次调用的正常结果，交回模型修正，Run 继续；已经完成的嵌套调用保留为事实。这时已经发出的那次嵌套调用不取消，等它提交观察后脚本调用才结算。嵌套调用产生的图片引用照常随观察保留在 Session，但不进入程序，也不带回模型。
+
+接受 Run 时的[引擎身份](scripts.md#引擎身份)和当前不一致，或脚本引擎当前不可用时，不执行程序，这次调用以 `script-engine-failed` 的结果返回，提示模型改为直接调用工具。
+
+**取消。** 取消 Run 时终止脚本进程，并取消在途的那次嵌套调用，后者由原有逻辑保存真实观察。脚本调用的 `done` 等到脚本进程实际退出。撤销本次 Run 用到的某项工具授权时，[整 Run 取消](../tools/execution-environments.md#撤权与发送的先后关系)的语义不变。
+
+**进程重启后。** 已有观察的脚本调用复用原结果。有意图而没有观察的脚本调用以 `tool-unavailable` 结束，不重新执行程序：程序执行到哪里无法得知，重跑可能重复它的调用。它已经登记的嵌套调用按记录逐个处理：有观察的保留；没有观察的按[现有规则](../../tool-environments.md#执行取消与恢复)只查回原操作，不重新发送。上一代的脚本进程在通道断开时自行退出，它不持有外部资源。按账本重放后继续执行尚未实施，见[设计](../../code-mode-design.md#后续阶段)。
+
 ## 结算、取消与关闭
 
 启动后先读取 Session 保存的 Run 和项目归属，验证原生上下文模式、绑定代与完整模型快照和 program 一致。执行结束时中止新操作，取消仍在途句柄，等待每个 `done` 和所有受管 Promise。已打开环境用 `<runId>:tool-environment-scope-close` 和 `intent.kind=tool-environment-cleanup` 保存关闭操作。`environments` 中每项保留 `environmentId`、`result`，多目标 scope 还包含 `targetId`。关闭观察提交后，各目标按自己的实际退出证明解除授权占用。Computer 适配终止并等待进程组，释放实例与工作区引用并报告剩余输出。随后执行 `program.close()`，等待取消状态写入，再请求 Session 原子结算。正常模型完成也关闭 scope。存储失败后仍继续清理。最终 `program.release()` 在清理和持久结算之后释放绑定租约。
@@ -92,5 +119,7 @@ Runtime 进程 SIGKILL 后，worker 存活且模型响应已保存时可接续�
 ## 验证
 
 [harness server 核心测试](../../../tests/harness-server-core.test.mjs) 覆盖早期取消、结果/退出分离、清理异常、Runtime 组件替换；[工具循环](../../../tests/tool-loop.test.mjs) 覆盖串行批次、纯预检反馈、超过旧累计输出门槛后的后续工具与模型调用、最终文本限额、退出等待；[工具库运行期测试](../../../tests/tool-library-runtime.test.mjs) 覆盖文件读取累计超过旧门槛仍能完成，以及进程尾部输出不再导致超限失败；[Apply Patch 循环](../../../tests/apply-patch-loop.test.mjs) 覆盖错误参数修正、部分变更与取消；[会话树](../../../tests/conversation-tree.test.mjs) 覆盖结算原子性；[真实故障注入](../../../tests/computer-worker-resume.test.mjs)覆盖独立 worker 与 Runtime 进程 SIGKILL、确认丢失、取消断网和清理接续；[协议恢复测试](../../../tests/computer-protocol-resume.test.mjs) 验证工具预检修正额度跨恢复继承。统一执行 `npm run check`。
+
+[工具脚本测试](../../../tests/tool-scripts.test.mjs)覆盖：程序组合 Computer、自定义环境和 MCP 工具，每次调用单独登记和观察；程序失败、被拒绝的调用和未声明的名称作为结果交回模型；工具底层失败时程序和 Run 的结局与模型直接调用相同；引擎身份不一致时不执行程序；取消和撤权后嵌套调用、脚本进程都实际退出；服务进程被强杀后，接管方不重跑程序、不重复任何调用。
 
 图片读取和 data URL 编码属于模型 operation 的内部工作，与网络请求共享取消和实际退出屏障。文件工具使用图片组件导入原字节；Runtime 将图片引用与工具观察交给 Session 同事务保留，只在提交后交 program 私有许可表接纳，不接触原图字节；图片读取/校验失败阻止发出模型请求，清理失败不创建成功节点。

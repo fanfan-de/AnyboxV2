@@ -38,7 +38,7 @@ test('inserting notes changes only assembly: an existing Agent gains search/read
   const result = await runNotesDemo()
   assert.deepEqual(result.withoutEnvironment.declaredTools, [])
   assert.deepEqual(result.withoutEnvironment.calls, [])
-  assert.deepEqual(result.newSession.declaredTools, ['notes_search', 'notes_read'])
+  assert.deepEqual(result.newSession.declaredTools, ['notes_search', 'notes_read', 'run_tool_script'])
   assert.deepEqual(result.newSession.calls, ['notes_search', 'notes_read'])
   assert.match(result.newSession.answer, /执行 `npm run check`/)
   assert.match(result.newSession.answer, /进程资源真正退出/)

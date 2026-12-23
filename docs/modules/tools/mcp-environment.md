@@ -22,6 +22,8 @@ Anybox Harness 和 Personal Agent 各自提供一个 `mcp` 环境。连接对应
 
 组件分批读取 `tools/list`，校验后发布完整目录。连接 ID 稳定，确切目标 ID 由连接身份和配置代次组成。模型名称由连接和原始工具名确定，在两条连接公布同名工具时保持可区分。发出 `tools/call` 前再次确认固定目标和工具版本，发送的原始工具名由绑定取得。模型参数只用于原工具的 schema。 [工具发现与调用规范](https://modelcontextprotocol.io/specification/2025-11-25/server/tools)
 
+服务端在工具目录里给出的 `outputSchema` 作为结果说明随工具保存，存在连接的 `tools_json` 里，旧行没有这个字段。只保留顶层类型为 object、规范化后不超过 8,192 字节的 schema；不合要求的丢弃，工具本身照常进入目录。整份目录超过 1 MiB 时先丢弃全部结果说明。结果说明不参与工具版本，不进入可授权目标的投影，组件也不按它校验结果。`McpEnvironmentPort.resultSchema(toolId, version)` 按当前目录返回它，Anybox Harness 的 Run 准入用它生成[工具脚本的结果形状](../execution/run.md#结果形状)。
+
 ## 执行、取消与恢复
 
 每个 Run 按确切目标拥有调用 scope。HTTP 连接可共享一个服务端会话。stdio 发现启动短期进程，发现结束并确认进程树退出后才发布工具目录。Run 第一次获得准入并调用 stdio 工具时，为该 Run 和目标启动自己的进程，并核对发现的工具契约。该作用域可复用进程处理后续调用。运行结算前，作用域关闭并等待所持进程树和管道退出。

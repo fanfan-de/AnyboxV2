@@ -5,8 +5,14 @@ import { modelsSettingsServiceKey, nativeSearchTool, type ModelsSettingsService 
 import type { FileContent } from '../project-files/domain.js'
 import { skillsServiceKey, type SkillsPort } from '../skill/port.js'
 import { prepareRunSkills, runSkills, skillSelection, withSkillTools } from '../skill/runtime.js'
-import { runBuiltinTools } from './builtin-tools.js'
+import { runBuiltinTools, withRunTools } from './builtin-tools.js'
 import { prepareRunQuestions, type QuestionAnswer } from './questions.js'
+import { inheritPortableScriptResults, inheritScriptResults, prepareRunScripts, scriptResults } from './scripts.js'
+import { scriptsServiceKey, type ScriptsPort } from '../script/port.js'
+import { describeToolResults } from '../tool-environments/results.js'
+import { legacyToolEnvironmentSnapshot } from '../tool-environments/history.js'
+import { mcpEnvironmentServiceKey } from '../tool-environments/mcp.js'
+import type { McpEnvironmentPort } from '@anybox/mcp-environment'
 import type { Component } from '@nya/core'
 import { isDeepStrictEqual } from 'node:util'
 import type { JsonValue, ModelsService, NativeContinuation } from '@anybox/models'
@@ -89,6 +95,7 @@ export function createRunComponent(inputs: RuntimeInputs, agents: readonly Agent
   [sessionRunServiceKey]: SessionRunPort
   [agentPromptServiceKey]: AgentPromptPort
   [skillsServiceKey]: SkillsPort
+  [scriptsServiceKey]: ScriptsPort
   [modelsServiceKey]: ModelsService
   [protocolAgentServiceKey]: ProtocolAgentPort
   [runRuntimeServiceKey]: RunRuntimePort
@@ -99,7 +106,7 @@ export function createRunComponent(inputs: RuntimeInputs, agents: readonly Agent
 } & Readonly<Record<string, unknown>>> {
   return {
     name: 'harness-runs',
-    inject: [sessionServiceKey, sessionRunServiceKey, agentPromptServiceKey, modelsServiceKey, protocolAgentServiceKey, runRuntimeServiceKey, projectServiceKey, computerOperationsServiceKey, unitAttachmentsServiceKey, contextCompactionServiceKey, ...(assembly ? [environmentManagerKey, modelsSettingsServiceKey, skillsServiceKey, ...assembly.inject] : [])],
+    inject: [sessionServiceKey, sessionRunServiceKey, agentPromptServiceKey, modelsServiceKey, protocolAgentServiceKey, runRuntimeServiceKey, projectServiceKey, computerOperationsServiceKey, unitAttachmentsServiceKey, contextCompactionServiceKey, ...(assembly ? [environmentManagerKey, modelsSettingsServiceKey, skillsServiceKey, scriptsServiceKey, ...assembly.inject] : [])],
     apply(ctx, _config, deps) {
       const { catalog: environments, bindings } = assembly?.describe(deps) ?? {}
       const prepareRun = createComputerRunPreparation(assembly ? deps : undefined)
@@ -330,9 +337,26 @@ export function createRunComponent(inputs: RuntimeInputs, agents: readonly Agent
               ...(skills ? { skills } : {}),
               text: template ? template.content.replace('{{input}}', () => input.input) : input.input, images: Object.freeze(images), files: Object.freeze(files), template })
             const questions = prepareRunQuestions(input.questions === true, withSkillTools(initialization.tools, skilledInput), modelSupportsTools)
-            const nativeInput: NativeRunInput = questions ? Object.freeze({ ...skilledInput, questions }) : skilledInput
+            const questionedInput: NativeRunInput = questions ? Object.freeze({ ...skilledInput, questions }) : skilledInput
+            // A program needs an environment tool to call; the engine is learned on the first Run that could use one.
+            const scriptEngine = assembly && modelSupportsTools && initialization.tools.length
+              ? await deps[scriptsServiceKey].identity(controller.signal).catch(() => undefined) : undefined
+            const mcp = assembly ? deps[mcpEnvironmentServiceKey] as McpEnvironmentPort | undefined : undefined
+            const scripts = prepareRunScripts(scriptEngine, withRunTools(initialization.tools, questionedInput), initialization.tools, modelSupportsTools,
+              scriptEngine ? scriptResults(describeToolResults(
+                initialization.schemaVersion === 3 ? initialization.toolEnvironments : legacyToolEnvironmentSnapshot(initialization),
+                new Set(initialization.tools.map(tool => tool.name)), (toolId, version) => mcp?.resultSchema(toolId, version))) : undefined)
+            const nativeInput: NativeRunInput = scripts ? Object.freeze({ ...questionedInput, scripts }) : questionedInput
             const id = inputs.newId()
             const parentNodeId = input.parentNodeId
+            // Continuing the parent's own context: result shapes that context already carries are not sent again.
+            let continuedInput: NativeRunInput | undefined
+            const continuing = async (): Promise<NativeRunInput> => {
+              if (continuedInput) return continuedInput
+              const parent = scripts?.results?.text && parentNodeId !== null ? await sessions.getNode(session.id, parentNodeId) : undefined
+              const parentRun = parent?.sourceRunId ? await records.getRun(parent.sourceRunId) : undefined
+              return continuedInput = inheritScriptResults(nativeInput, parentRun?.nativeInput)
+            }
             // A completed summary of the parent replaces its history; the process-local context it would bypass is not consulted.
             let compaction: ContextCompaction | undefined = parentNodeId === null ? undefined : await records.findContextCompaction(session.id, parentNodeId)
             const parentRef = parentNodeId === null || compaction || !continuationCache.size ? undefined :
@@ -356,12 +380,12 @@ export function createRunComponent(inputs: RuntimeInputs, agents: readonly Agent
               // include the current built-in tools. Re-encode its application history.
               const legacySkillMismatch = runBuiltinTools(nativeInput).length > 0 && history.modelSnapshot.managedToolFingerprint === undefined
               if (!legacySkillMismatch && history.modelSnapshot.modelId === modelId && history.binding.protocolId === protocolId) {
-                try { return await prepareProgram({ ...preparation, history }) }
+                try { return await prepareProgram({ ...preparation, input: await continuing(), history }) }
                 catch (error) { if (!incompatibleHistory(error)) throw error }
               }
               applicationHistory = await records.loadApplicationHistory(session.id, parentNodeId)
               history = undefined
-              return prepareProgram({ ...preparation, applicationHistory })
+              return prepareProgram({ ...preparation, input: inheritPortableScriptResults(nativeInput, applicationHistory.events), applicationHistory })
             }
             /** The parent's complete history: its reusable process context when valid, its records otherwise. */
             const prepareFull = async () => {
@@ -370,7 +394,7 @@ export function createRunComponent(inputs: RuntimeInputs, agents: readonly Agent
                 isDeepStrictEqual(candidate.units, units) && isDeepStrictEqual(candidate.initialization, initialization) ? candidate : undefined
               if (!cached || cacheKey === undefined) return prepareFromRecords()
               const reused = cached
-              return prepareProgram({ ...preparation, continuation: reused.continuation, continuationInputTokens: reused.estimatedInputTokens }).catch(error => {
+              return prepareProgram({ ...preparation, input: await continuing(), continuation: reused.continuation, continuationInputTokens: reused.estimatedInputTokens }).catch(error => {
                 if (!incompatibleHistory(error)) throw error
                 if (continuationCache.get(cacheKey) === reused) forgetContinuation(cacheKey)
                 cached = undefined

@@ -23,6 +23,7 @@ import { isDeepStrictEqual } from 'node:util'
 import type { ImageAssetsPort, ImageRef } from '../image/port.js'
 import { inputImages, inputFiles } from '../run/program.js'
 import { withRunTools } from '../run/builtin-tools.js'
+import { scriptTool, scriptTools } from '../run/scripts.js'
 import type { NativeModelSnapshot, JsonValue } from '@anybox/models'
 import type { LegacyExecutionSnapshot } from '../run/legacy-snapshot.js'
 import type { ApplicationHistory, NativeHistory, NativeInitialization, NativeRunInput, ProtocolBindingSnapshot, ProtocolRecord, StoredProtocolRecord, RunResumeState, RunResumeRecord } from '../run/program.js'
@@ -1233,6 +1234,7 @@ export async function openSqliteSessionRecords(
         if (run.status !== 'running' && !(run.status === 'cancelling' && operation.cleanup === true)) return undefined
         if (run.contextVersion !== 'native-local-v1' || !operation.id || !['model', 'operation', 'tool'].includes(operation.kind)) throw treeError('invalid-history')
         if (operation.kind === 'tool' && !operation.tool) throw new Error('missing tool request')
+        if (operation.parent && operation.kind !== 'tool') throw treeError('invalid-history')
         const prior = tx.get('SELECT * FROM harness_run_operations WHERE run_id = ? AND id = ?', [runId, operation.id])
         if (prior) {
           if (required(prior, 'kind') !== operation.kind || !isDeepStrictEqual(JSON.parse(required(prior, 'intent_json')), operation.intent) ||
@@ -1244,7 +1246,14 @@ export async function openSqliteSessionRecords(
           const initializationRow = tx.get('SELECT payload_json FROM harness_native_initializations WHERE id = (SELECT initialization_id FROM harness_runs WHERE id = ?)', [runId])
           if (!initializationRow) throw treeError('invalid-history')
           const initialization = JSON.parse(required(initializationRow, 'payload_json')) as NativeInitialization
-          validateToolBatch([operation.tool], withRunTools(initialization.tools, run.nativeInput), originalComputerNames(initialization))
+          if (operation.parent) {
+            // A program's call exists only while its script call is in flight, and reaches environment tools only.
+            const parent = tx.get('SELECT tool_json, status FROM harness_run_operations WHERE run_id = ? AND id = ?', [runId, operation.parent.operationId])
+            const call = parent && optional(parent, 'tool_json') ? JSON.parse(required(parent, 'tool_json')) as { id?: unknown; name?: unknown } : undefined
+            if (!scriptTools(run.nativeInput).length || !parent || required(parent, 'status') !== 'started' ||
+              call?.name !== scriptTool.name || call.id !== operation.parent.requestId) throw treeError('invalid-history')
+          }
+          validateToolBatch([operation.tool], operation.parent ? initialization.tools : withRunTools(initialization.tools, run.nativeInput), originalComputerNames(initialization))
           const bound = computerOperationBinding(initialization, operation.tool.name, run.units)
           if (bound && needsComputer({ name: bound.tool.definition.name }, bound.tool)) {
             const session = tx.get('SELECT project_id FROM harness_sessions WHERE id = ?', [run.sessionId])!
@@ -1257,7 +1266,8 @@ export async function openSqliteSessionRecords(
           [runId, operation.id, operation.kind, serialize(operation.intent), operation.tool ? serialize(operation.tool) : null, 'started'])
         insertRecords(tx, run, operation.records)
         if (resume && operation.kind === 'model') updateResume(tx, runId, resume, { stage: 'model-pending' })
-        appendEvent(tx, runId, operation.kind === 'tool' ? { kind: 'tool-started', call: operation.tool! }
+        appendEvent(tx, runId, operation.kind === 'tool'
+          ? { kind: 'tool-started', call: operation.tool!, ...(operation.parent ? { parentRequestId: operation.parent.requestId } : {}) }
           : { kind: 'operation-started', operationId: operation.id, operationKind: operation.kind }, at)
         return getRun(tx, runId)!
       })

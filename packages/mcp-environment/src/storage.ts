@@ -43,8 +43,11 @@ export function connectionFromRow(row: StorageRow): McpConnection {
       throw mcpError('mcp-invalid-storage', 503)
     }
     const descriptor = validateToolDescriptor(entry)
-    if (descriptor.toolId !== `mcp.${row.id}.${entry.nativeName}`) throw mcpError('mcp-invalid-storage', 503)
-    return Object.freeze({ ...descriptor, nativeName: entry.nativeName })
+    // Rows written before result descriptions existed have no resultSchema.
+    const described = entry.resultSchema
+    if (descriptor.toolId !== `mcp.${row.id}.${entry.nativeName}` ||
+      described !== undefined && !record(described)) throw mcpError('mcp-invalid-storage', 503)
+    return Object.freeze({ ...descriptor, nativeName: entry.nativeName, ...(described ? { resultSchema: described as NonNullable<McpTool['resultSchema']> } : {}) })
   })
   const config = connectionInput(row.stdio_json === null ? { name: row.name, endpoint: row.endpoint } :
     { ...JSON.parse(String(row.stdio_json)), name: row.name, transport: 'stdio' })

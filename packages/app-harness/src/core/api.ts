@@ -108,7 +108,8 @@ export type RunEventView = { readonly seq: number; readonly at: string } & (
   | { readonly kind: 'operation-failed'; readonly operationId: string; readonly category: string; readonly processes?: readonly ProcessExitView[] }
   | { readonly kind: 'model-started' | 'terminal' | 'interrupted' }
   | { readonly kind: 'model-tool-calls'; readonly calls: readonly ToolCallView[] }
-  | ({ readonly kind: 'tool-started'; readonly requestId: string } & ToolCallView)
+  /** `parentRequestId` names the run_tool_script call whose program made this call. */
+  | ({ readonly kind: 'tool-started'; readonly requestId: string; readonly parentRequestId?: string } & ToolCallView)
   | { readonly kind: 'tool-observed'; readonly name: 'bash'; readonly requestId: string;
       readonly exitCode: number | null; readonly signal: string | null; readonly stdout: string;
       readonly stderr: string; readonly truncated: boolean }

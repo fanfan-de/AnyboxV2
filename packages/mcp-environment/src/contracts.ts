@@ -45,6 +45,8 @@ export type McpConnectionView = McpConnectionConfig & {
 
 export interface McpTool extends ToolDescriptor {
   readonly nativeName: string
+  /** The server's declared shape of `structuredContent`. A description for callers, outside the tool's identity and version. */
+  readonly resultSchema?: Readonly<Record<string, JsonValue>>
 }
 
 export function connectionInput(input: unknown): McpConnectionConfig {
@@ -105,6 +107,15 @@ function checkSchema(schema: unknown, budget: { remaining: number }): void {
   }
 }
 
+/** An unreadable or oversized output schema is dropped; it is never a reason to reject the tool. */
+function resultSchema(value: unknown): Readonly<Record<string, JsonValue>> | undefined {
+  if (!record(value) || value.type !== 'object') return undefined
+  try {
+    const schema = canonical(value) as Readonly<Record<string, JsonValue>>
+    return Buffer.byteLength(JSON.stringify(schema), 'utf8') <= 8_192 ? schema : undefined
+  } catch { return undefined }
+}
+
 export function normalizeTools(connection: { readonly name: string; readonly id: string }, list: readonly unknown[]): readonly McpTool[] {
   const names = new Set<string>()
   const tools: McpTool[] = []
@@ -127,7 +138,8 @@ export function normalizeTools(connection: { readonly name: string; readonly id:
       if (Buffer.byteLength(JSON.stringify(definition), 'utf8') > 16_384) continue
       const descriptor = validateToolDescriptor({ toolId: `mcp.${connection.id}.${entry.name}`,
         version: hash(JSON.stringify([mcpEnvironmentVersion, entry.name, definition])), definition })
-      tools.push(Object.freeze({ ...descriptor, nativeName: entry.name }))
+      const described = resultSchema(entry.outputSchema)
+      tools.push(Object.freeze({ ...descriptor, nativeName: entry.name, ...(described ? { resultSchema: described } : {}) }))
     } catch (error) {
       if (!(error instanceof Error)) throw error
       // A schema outside the supported subset never enters the delegable catalog.

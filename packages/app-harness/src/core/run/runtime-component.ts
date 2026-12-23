@@ -19,6 +19,10 @@ import { executeSkillTool, skillTools } from '../skill/runtime.js'
 import { skillsServiceKey, type SkillDocument, type SkillsPort } from '../skill/port.js'
 import { withRunTools } from './builtin-tools.js'
 import { askUserTool, questionError, questionTools, validateQuestionAnswer, type QuestionAnswer } from './questions.js'
+import { runScripts, scriptCallOperationId, scriptCallRequestId, scriptTool, scriptTools } from './scripts.js'
+import { scriptsServiceKey, type ScriptsPort } from '../script/port.js'
+import { ScriptCallRejection, emptyScriptLogs, sameScriptEngine, scriptFailure } from '../script/domain.js'
+import type { ScriptRun } from '../script/engine.js'
 import { createWaiters } from './waiters.js'
 import { createToolEnvironmentCatalog } from '../tool-environments/registry.js'
 import { environmentCleanupObservationResult, legacyToolEnvironmentSnapshot, newEnvironmentCleanup, resolveEnvironmentCleanup } from '../tool-environments/history.js'
@@ -110,9 +114,10 @@ export function createRunRuntimeComponent(inputs: RuntimeInputs, binding?: ToolE
   resolveTargets: RunToolTargets = () => new Map()): Component.Object<void, {
   [sessionRunServiceKey]: SessionRunPort
   [skillsServiceKey]: SkillsPort
+  [scriptsServiceKey]?: ScriptsPort
 } & Readonly<Record<string, unknown>>> {
   return {
-    name: 'harness-run-runtime', inject: [...new Set([sessionRunServiceKey, ...(bindingSource ? [environmentManagerKey, skillsServiceKey] : []), ...(binding?.inject ?? [])])],
+    name: 'harness-run-runtime', inject: [...new Set([sessionRunServiceKey, ...(bindingSource ? [environmentManagerKey, skillsServiceKey, scriptsServiceKey] : []), ...(binding?.inject ?? [])])],
     apply(ctx, _config, deps) {
       const bindings = typeof bindingSource === 'function' ? bindingSource(deps) : bindingSource
       const manager = bindings ? deps[environmentManagerKey] as ExecutionEnvironmentManager : undefined
@@ -254,8 +259,25 @@ export function createRunRuntimeComponent(inputs: RuntimeInputs, binding?: ToolE
           }
           const skillNames = new Set(skillTools(program.input).map(tool => tool.name))
           const asksUser = questionTools(program.input).length > 0
+          const scripted = scriptTools(program.input).length > 0
           // Built-in calls never open an environment scope or consult environment grants.
-          const builtin = (name: string) => skillNames.has(name) || asksUser && name === askUserTool.name
+          const builtin = (name: string) => skillNames.has(name) || asksUser && name === askUserTool.name || scripted && name === scriptTool.name
+          const boundTools = program.initialization.schemaVersion === 3 && program.initialization.toolEnvironments.schemaVersion === 3
+            ? program.initialization.toolEnvironments.environments.flatMap(environment => environment.tools) : []
+          /** The durable intent of one environment or built-in call, whoever asked for it. */
+          const toolIntent = (request: ValidatedToolRequest) => {
+            const bound = boundTools.find(tool => tool.definition.name === request.name && tool.workspaceBindingId !== undefined)
+            return { name: request.name, requestId: request.id, arguments: request.arguments,
+              ...(bound?.workspaceBindingId && bound.originalName && bound.targetId ? { workspaceBindingId: bound.workspaceBindingId,
+                originalName: bound.originalName, toolId: bound.toolId, targetId: bound.targetId } : {}) }
+          }
+          /** Before any call of a batch or a program: the Run's routes and grants are still the accepted ones. */
+          const checkAccess = async () => {
+            if (!manager) return
+            checkTargets()
+            if (!originalAccess) throw new RunFailure('tool-unavailable')
+            assertRunGrants(await manager.get(originalAccess.agentId), originalAccess)
+          }
           const questions = new Map<string, PendingQuestion>()
           const settleQuestion = (operationId: string, error?: unknown) => {
             for (const pending of questions.values()) if (pending.operationId === operationId) pending.settle(error)
@@ -281,8 +303,55 @@ export function createRunRuntimeComponent(inputs: RuntimeInputs, binding?: ToolE
             questions.set(request.id, pending)
             return { result, done: result.then(() => {}, () => {}), cancel: stop }
           }
+          // A program reaches the Run's environment tools only. Each of its calls is an operation of its own,
+          // registered and observed like a call of the model, under the script call that made it.
+          const runScript = (request: ValidatedToolRequest, operationId: string, resuming: boolean): OwnedCall<ToolObservation> => {
+            // The outcome of an earlier owner's program is unknown, and running the text again could repeat its calls.
+            if (resuming) throw new RunFailure('tool-unavailable')
+            const stop = new AbortController(), signal = AbortSignal.any([controller.signal, stop.signal])
+            const service = deps[scriptsServiceKey], code = request.arguments.code
+            let handle: ScriptRun | undefined, index = 0, broken: { readonly error: unknown } | undefined
+            const call = async (name: string, args: JsonValue): Promise<JsonValue> => {
+              // After a call failed below its tool, nothing more is registered.
+              if (broken) throw broken.error
+              let nested: ValidatedToolRequest
+              try {
+                nested = validateToolBatch([{ id: scriptCallRequestId(request.id, index), name, arguments: args }],
+                  program.initialization.tools, originalComputerNames(program.initialization))[0]!
+              } catch { throw new ScriptCallRejection(`The arguments do not match the declared parameters of ${name}. The tool was not called.`) }
+              // Only a call that passed validation takes a number, so the registered calls of a program are numbered without gaps.
+              const position = index++
+              try {
+                await checkAccess()
+                ensureRunning()
+                const operation: RunOperationStart = { id: scriptCallOperationId(operationId, position), kind: 'tool', tool: nested,
+                  parent: { operationId, requestId: request.id }, intent: toolIntent(nested) }
+                acceptedTools.add(operation.id)
+                const value = await track(perform<ToolObservation>(operation, again => executeTool(nested, operation.id, again),
+                  observed => ({ kind: 'value', tool: observed })))
+                // Images stay with the Session's record of the call; a program receives JSON only.
+                return toolObservation(nested, value).result
+              } catch (error) { broken = { error }; throw error }
+            }
+            const unavailable = (): ToolObservation => ({ name: request.name, result: scriptFailure('script-engine-failed',
+              'The script engine is not available to this conversation right now. Call the tools directly instead.', emptyScriptLogs, []) as JsonValue })
+            const result = (async (): Promise<ToolObservation> => {
+              if (typeof code !== 'string' || !service) return unavailable()
+              const current = await service.identity(signal).catch(() => undefined)
+              if (signal.aborted) throw new RunFailure('tool-cancelled')
+              // A program of this Run runs on the engine the Run was accepted with, or not at all.
+              if (!sameScriptEngine(current, runScripts(program.input)?.engine)) return unavailable()
+              try { handle = service.run({ code, tools: program.initialization.tools.map(tool => tool.name), call, signal }) }
+              catch { return unavailable() }
+              return { name: request.name, result: await handle.result as JsonValue }
+            })()
+            return { result, cancel() { stop.abort(); handle?.cancel() },
+              // The script process has exited; its calls were each joined before the result settled.
+              done: result.then(() => {}, () => {}).then(() => handle?.done) }
+          }
           const executeTool = (request: ValidatedToolRequest, operationId: string, resuming = false): OwnedCall<ToolObservation> => {
             if (asksUser && request.name === askUserTool.name) return askUser(request, operationId)
+            if (scripted && request.name === scriptTool.name) return runScript(request, operationId, resuming)
             if (skillNames.has(request.name)) {
               return executeSkillTool(program.input, skillDocuments, deps[skillsServiceKey], request, resuming, controller.signal)
             }
@@ -396,22 +465,12 @@ export function createRunRuntimeComponent(inputs: RuntimeInputs, binding?: ToolE
             async executeTools(requests, scheduling = 'serial', batchId) {
               if (scheduling !== 'serial') throw new RunFailure('invalid-tool-request')
               const batch = validateToolBatch(requests, withRunTools(program.initialization.tools, program.input), originalComputerNames(program.initialization)), output: ToolObservation[] = []
-              if (manager) {
-                checkTargets()
-                if (!originalAccess) throw new RunFailure('tool-unavailable')
-                assertRunGrants(await manager.get(originalAccess.agentId), originalAccess)
-              }
+              await checkAccess()
               ensureRunning()
               const ids = batch.map((_request, index) => batchId ? `${runId}:tool:${batchId}:${index}` : inputs.newId())
               if (batchId) await persist(() => records.saveRunResume(runId, ownerEpoch, { batch: { id: batchId, requests: batch, operationIds: ids } }, inputs.now()))
-              const snapshot = program.initialization.schemaVersion === 3 && program.initialization.toolEnvironments
-              const scoped = snapshot && snapshot.schemaVersion === 3 ? snapshot.environments.flatMap(environment => environment.tools) : []
               for (const [index, request] of batch.entries()) {
-                const bound = scoped.find(tool => tool.definition.name === request.name && tool.workspaceBindingId !== undefined)
-                const operation: RunOperationStart = { id: ids[index]!, kind: 'tool', tool: request,
-                  intent: { name: request.name, requestId: request.id, arguments: request.arguments,
-                    ...(bound?.workspaceBindingId && bound.originalName && bound.targetId ? { workspaceBindingId: bound.workspaceBindingId,
-                      originalName: bound.originalName, toolId: bound.toolId, targetId: bound.targetId } : {}) } }
+                const operation: RunOperationStart = { id: ids[index]!, kind: 'tool', tool: request, intent: toolIntent(request) }
                 acceptedTools.add(operation.id)
                 let value: ToolObservation
                 // An answer is reported as saved only once it is this call's durable observation.
@@ -521,7 +580,13 @@ export function createRunRuntimeComponent(inputs: RuntimeInputs, binding?: ToolE
             if (environmentRun) {
               // A cancelling or unresumable program still owns the already-accepted tool facts.
               const savedResume = await records.loadRunResumeState(runId)
-              for (const id of new Set([...acceptedTools,...(savedResume?.batch?.operationIds ?? [])])) {
+              const pending = new Set([...acceptedTools,...(savedResume?.batch?.operationIds ?? [])])
+              // The calls a program of an earlier owner registered are known only from the record.
+              if (scripted && !stateFailed) for (const id of [...pending]) {
+                if ((await records.getRunOperation(runId, id))?.start.tool?.name !== scriptTool.name) continue
+                for (let index = 0; await records.getRunOperation(runId, scriptCallOperationId(id, index)); index++) pending.add(scriptCallOperationId(id, index))
+              }
+              for (const id of pending) {
                 const prior = await records.getRunOperation(runId,id)
                 if (!prior?.start.tool || prior.observation || stateFailed) continue
                 let observed: Observed<ToolObservation>

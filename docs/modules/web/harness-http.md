@@ -60,7 +60,7 @@ Effect 停止新业务，取消并等待受管资源请求和 SSE、释放目录
 | `POST /sessions/:id/images/renew` | `{ assetIds }`（最多 8 项）；返回 `{ valid, invalid }`，不复活已过期图片 |
 | `GET /runs/:id` | 已提交 Run 状态 DTO |
 | `GET /runs/:id/view` | 原生白名单视图；运行中可为 provisional，结束后为 committed |
-| `GET /runs/:id/events` | 可选非负安全整数 `afterSeq`，默认 0。多工作区工具轨迹包括原工具名、Run 固定的工作区名称及目录 |
+| `GET /runs/:id/events` | 可选非负安全整数 `afterSeq`，默认 0。多工作区工具轨迹包括原工具名、Run 固定的工作区名称及目录。[工具脚本](../execution/run-runtime.md#工具脚本)里发起的调用，其 `tool-started` 事件带 `parentRequestId`，值是所属 `run_tool_script` 调用的请求 ID |
 | `GET /runs/:id/wait` | 可选 `timeoutMs`（0..25000，默认 25000）；返回 `{ done, timedOut, run }` |
 | `POST /runs/:id/cancel` | `{}`；请求取消并返回当前状态，实际结束由 wait/查询确认 |
 | `POST /runs/:id/questions/:requestId/answer` | `{ answer }`，去掉首尾空白后 1..16384 UTF-8 字节；回答正在等待的 `ask_user` 调用，`requestId` 为 `tool-started` 事件中的调用 ID。回答成为该调用的耐久结果后返回 `{ requestId, answer }`；同一文本重复提交返回同一结果，不同文本返回 409 `question-answered`，没有在等待的调用返回 409 `question-not-pending`，Run 不存在返回 404 `run-not-found` |

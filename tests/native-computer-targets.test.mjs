@@ -113,7 +113,7 @@ test('two dial-out Computers supply unrelated native catalogs and distinct schem
   const events = await api.getRunEvents(run.id)
   assert.equal(run.status, 'completed', JSON.stringify({ error: run.error, events }))
   assert.deepEqual(requests[0].tools.map(tool => [tool.name, tool.parameters.required]).sort(), [
-    ['main__inspect', ['label']], ['workspace2__inspect', ['index']], ['workspace2__switch_mode', ['enabled']],
+    ['main__inspect', ['label']], ['run_tool_script', ['code']], ['workspace2__inspect', ['index']], ['workspace2__switch_mode', ['enabled']],
   ])
   const system = requests[0].messages.filter(message => message.role === 'system').map(message => message.content).join('\n')
   assert.match(system, /main__inspect defaults to Bash/)

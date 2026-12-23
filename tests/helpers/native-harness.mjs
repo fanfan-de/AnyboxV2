@@ -5,7 +5,8 @@ import { createModelsComponent, createModelsStoreComponent, createModelsVaultCom
   createResponsesProtocol, createAnthropicMessagesProtocol, createChatCompletionsProtocol, createGeminiInteractionsProtocol } from '@anybox/models'
 import { createLocalSqliteComponent } from '../../packages/storage-sqlite/dist/sqlite.js'
 import { createImageAssetsComponent } from '../../packages/app-harness/dist/core/image/component.js'
-import { createTestHarnessServerCore } from './harness-server-core.mjs'
+import { createLocalComputerWorkerComponent } from '../../packages/app-harness/dist/core/computer/worker-client.js'
+import { createTestHarnessServerCore, nodeScriptRuntime } from './harness-server-core.mjs'
 import { createFixtureApplicationApiComponent } from './application-api.mjs'
 import { createHostAccessComponent, hostAccessServiceKey } from '../../packages/host/dist/access.js'
 
@@ -44,7 +45,7 @@ export function requestTexts(protocolId, body) {
  * `state.route(body, protocolId)` may answer a request itself; returning undefined falls back to the queue.
  */
 export async function nativeHarness(directory, state, { protocolId = 'chat-completions', models = [{ id: 'default' }], streaming = false,
-  timeoutMs = 5000, http = false, authenticated = false, agentModelId = models[0].id } = {}) {
+  timeoutMs = 5000, http = false, authenticated = false, agentModelId = models[0].id, agent = {}, core = {}, legacyTools = true, imageInput = false, workerDirectory, scripts = false } = {}) {
   state.requests ??= []; state.responses ??= []; state.secrets ??= new Map()
   const root = new Context()
   await root.installComponent(createModelsStoreComponent({ path: join(directory, 'models.sqlite') }))
@@ -69,7 +70,8 @@ export async function nativeHarness(directory, state, { protocolId = 'chat-compl
   for (const id of protocols) root.get('models.protocols').register(factories[id]({ fetch: transport(id) }))
   const settings = root.get('models.settings')
   if (!settings.configuredProviders().length) {
-    const capabilities = { ...unknownCapabilities(), tools: { support: 'supported' }, streaming: { support: streaming ? 'supported' : 'unsupported' } }
+    const capabilities = { ...unknownCapabilities(), tools: { support: 'supported' }, streaming: { support: streaming ? 'supported' : 'unsupported' },
+      ...(imageInput ? { imageInput: { support: 'supported' } } : {}) }
     for (const id of protocols) {
       const provider = await settings.createProvider({ id: `${id}-provider`, name: `${id} provider`, connectionHints: { protocolIds: [id] } })
       await settings.createProviderSettings({ providerId: provider.id, name: `${id} connection`, enabled: true,
@@ -81,7 +83,7 @@ export async function nativeHarness(directory, state, { protocolId = 'chat-compl
       const declared = model.search ? { ...capabilities, webSearch: { support: 'supported' } } : capabilities
       const hosted = !model.search ? {} : { tools: id === 'responses' ? [{ type: 'web_search' }] : [{ type: 'web_search_20250305', name: 'web_search' }] }
       const definition = await settings.createModel({ id: model.id, name: model.id, providerId: `${id}-provider`, remoteModelId: `remote-${model.id}`, capabilities: declared,
-        controls: { temperature: 'unknown' }, modalities: { input: ['text'], output: ['text'] },
+        controls: { temperature: 'unknown' }, modalities: { input: ['text', ...(imageInput ? ['image'] : [])], output: ['text'] },
         limits: model.context === undefined ? {} : { context: model.context }, connectionHints: { protocolIds: [id] } })
       await settings.createModelSettings({ modelId: definition.id, name: model.id, enabled: true, capabilities: declared,
         parameters: { protocolId: id, formatVersion: 1, value: { ...(id === 'anthropic-messages' ? { max_tokens: 4096 } : {}), ...hosted } } })
@@ -95,7 +97,9 @@ export async function nativeHarness(directory, state, { protocolId = 'chat-compl
     access = root.get(hostAccessServiceKey); token = await access.issue('Browser device')
   }
   await root.installComponent(createImageAssetsComponent({ directory: join(directory, 'sessions.sqlite') + '.images' }))
-  const harness = await createTestHarnessServerCore(root, { agents: [{ id: 'assistant', instructions: 'Root instructions', modelId: agentModelId }] })
+  // A worker the caller opened in `workerDirectory` outlives this harness; without one, tools run inside the fixture.
+  if (workerDirectory) await root.installComponent(createLocalComputerWorkerComponent({ directory: workerDirectory, autoStart: false }))
+  const harness = await createTestHarnessServerCore(root, { ...(scripts ? { scriptRuntime: nodeScriptRuntime } : {}), ...core, agents: [{ id: 'assistant', instructions: 'Root instructions', modelId: agentModelId, ...agent }] }, { legacyTools })
   const project = await harness.openProject(directory)
   if (http || authenticated) await root.installComponent(createFixtureApplicationApiComponent(root, harness.listAgents(), 0, authenticated ? { authenticated: true } : {}))
   return { root, harness, project, settings, state, ...(http || authenticated ? { web: root.get('host.http') } : {}), ...(authenticated ? { access, token } : {}), close: () => harness.close(),
@@ -103,7 +107,8 @@ export async function nativeHarness(directory, state, { protocolId = 'chat-compl
     createSession: modelId => harness.createSession(project.id, 'assistant', modelId),
     /** Start a Run, wait for settlement and require success. */
     async run(sessionId, parentNodeId, input, extra = {}) {
-      const accepted = await harness.startRun({ sessionId, parentNodeId, input, idempotencyKey: extra.key ?? input, ...(extra.modelId ? { modelId: extra.modelId } : {}) })
+      const accepted = await harness.startRun({ sessionId, parentNodeId, input, idempotencyKey: extra.key ?? input, ...(extra.modelId ? { modelId: extra.modelId } : {}),
+        ...(extra.questions ? { questions: true } : {}) })
       const settled = await harness.waitRun(accepted.id)
       assert.equal(settled.status, 'completed', JSON.stringify(settled))
       return settled

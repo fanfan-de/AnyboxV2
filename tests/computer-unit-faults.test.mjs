@@ -327,14 +327,14 @@ async function recoverAfterHarnessCrash(t, { withNotes = false, pauseAfterComput
     assert.equal(report.pins.length, 2)
     assert.deepEqual(report.scopeAdmissions.map(scope => scope.state), ['exited', 'exited'])
     assert.deepEqual(report.scopeAdmissions.map(scope => scope.operation), accepted.scopeAdmissions.map(scope => scope.operation))
-    assert.deepEqual(modelCalls[0].tools.sort(), ['main__bash', 'workspace2__bash'])
+    assert.deepEqual(modelCalls[0].tools.sort(), ['main__bash', 'run_tool_script', 'workspace2__bash'])
     assert.deepEqual(modelCalls.map(call => call.processId), [ready.processId, restarted.processId])
     assert.equal(await readFile(join(mainProjectDirectory, 'effect.log'), 'utf8'), 'main-once\n')
   }
   if (withNotes) {
     const computer = accepted.access.functions.find(({ name }) => name === 'bash').grant.tool
     assert.deepEqual(accepted.access.functions.map(({ name }) => name).sort(), ['bash', 'notes_read', 'notes_search'])
-    assert.deepEqual(modelCalls[0].tools.sort(), ['bash', 'notes_read', 'notes_search'])
+    assert.deepEqual(modelCalls[0].tools.sort(), ['bash', 'notes_read', 'notes_search', 'run_tool_script'])
     assert.deepEqual(accepted.scopeAdmissions, [{ operation: [started.runId, 'scope', computer.environmentId, computer.targetId], state: 'sent' }])
     assert.equal(openedNotesBeforeCrash, false, 'declaring Notes does not open its provider scope')
     assert.deepEqual(report.scopeAdmissions, [{ operation: [started.runId, 'scope', computer.environmentId, computer.targetId], state: 'exited' }])

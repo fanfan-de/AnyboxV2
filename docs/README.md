@@ -65,6 +65,7 @@ Anybox 是 NyaCore 应用的宿主产品，Anybox Harness 是其中的 Agent 产
 | [通用内容生成设计](./content-generation-design.md) | 复用 Models 的单次非流式生成、默认与用途选模、资源退出及标题接入，待实施 |
 | [会话自动命名实施计划](./session-titles-design.md) | 首轮摘要、后台模型命名、持久标题、人工改名保护及列表同步，待实施 |
 | [上下文压缩设计与实施](./context-compaction-design.md) | Run 之间的应用层压缩：摘要边界、阈值触发、摘要调用、取消与历史兼容；已实施，含实施结果与未验证范围 |
+| [Code Mode 设计](./code-mode-design.md) | 模型用受限 JavaScript 组合本次 Run 的工具：Agent 服务的内置工具、单独脚本进程里锁定的 V8、嵌套调用逐条入账、结果形状说明；脚本引擎和内置工具已实施，按账本重放与展示待实施，未用真实模型验证 |
 | [Prompt 管理设计](./prompt-management-design.md) | 提示词产品语义、权限与版本固定 |
 | [业务 SQLite 设计](./local-sqlite-storage.md) | 存储契约、领域迁移及已有表归属 |
 | [Web 客户端设计](./web-client-design.md) | 本机协议、分屏、变更通知与交互验收 |

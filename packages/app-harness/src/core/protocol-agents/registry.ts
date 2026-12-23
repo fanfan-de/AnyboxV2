@@ -2,6 +2,7 @@ import { originalComputerNames } from '../run/domain.js'
 import { encodeFileContents } from '../project-files/domain.js'
 import { skillContext } from '../skill/runtime.js'
 import { withRunTools } from '../run/builtin-tools.js'
+import { scriptContext } from '../run/scripts.js'
 import { randomUUID } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
 import type { Component } from '@nya/core'
@@ -77,7 +78,7 @@ function encodeInitial(protocolId: string, input: PrepareRunInput, includeInitia
   const withoutExpiry = ({ expiresAt: _expiry, ...file }: import('../project-files/domain.js').FileRef) => file
   if (!prefix && !isDeepStrictEqual(contents.map(value => withoutExpiry(value.file)), inputFiles(input.input).map(withoutExpiry))) throw modelFailure('unsupported-request')
   const fileText = encodeFileContents(contents)
-  const text = [input.input.text, prefix ? '' : skillContext(input.input), fileText].filter(Boolean).join('\n\n')
+  const text = [input.input.text, prefix ? '' : skillContext(input.input), prefix ? '' : scriptContext(input.input), fileText].filter(Boolean).join('\n\n')
   const prompts = includeInitialization ? initialMessages(input.initialization) : []
   const tools = withRunTools(input.initialization.tools, input.input)
   const withTools = (encoded: readonly NativeObject[]): NativeObject => includeInitialization ? { tools: encoded } : {}

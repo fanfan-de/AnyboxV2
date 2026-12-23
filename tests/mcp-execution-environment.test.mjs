@@ -86,7 +86,9 @@ async function seed(config, openEntry) {
   } finally { await root.fiber.dispose() }
 }
 
-const expectedTools = (appId, ...searches) => appId === 'agent' ? [...searches, 'create_skill'] : searches
+// Anybox Harness adds its built-in tools after the environment tools; Personal Agent has none.
+const builtinTools = ['create_skill', 'run_tool_script']
+const expectedTools = (appId, ...searches) => appId === 'agent' ? [...searches, ...builtinTools] : searches
 
 function modelFixture() {
   const declared = []
@@ -100,7 +102,7 @@ function modelFixture() {
     const names = (request.tools ?? []).map(tool => tool.function.name)
     declared.push(names)
     // The fixture issues searches only. Keep all declarations for the grant assertions.
-    const requested = forced ? [forced] : names.filter(name => name !== 'create_skill').map(name => ({ name, query: 'proof' }))
+    const requested = forced ? [forced] : names.filter(name => !builtinTools.includes(name)).map(name => ({ name, query: 'proof' }))
     forced = undefined
     if (!requested.length) return Response.json({ choices: [{ index: 0, finish_reason: 'stop', message: { role: 'assistant', content: 'no tools' } }] })
     return Response.json({ choices: [{ index: 0, finish_reason: 'tool_calls', message: { role: 'assistant', content: null,

@@ -21,6 +21,8 @@ export interface McpEnvironmentPort {
   readonly environmentId: typeof mcpEnvironmentId
   readonly version: typeof mcpEnvironmentVersion
   targets(reader?: StorageReader): readonly { readonly targetId: string; readonly selectionId: string; readonly name: string; readonly tools: readonly ToolDescriptor[] }[]
+  /** The server's description of `structuredContent` for exactly this discovered tool, when it supplied one. */
+  resultSchema(toolId: string, version: string): Readonly<Record<string, JsonValue>> | undefined
   openTargetScope(targetId: string, context: ToolEnvironmentScopeContext): ToolEnvironmentScope
   stdioSupported(): boolean
   connections(): readonly McpConnectionView[]
@@ -179,8 +181,11 @@ async function openMcpEnvironment(db: LocalStoragePort, options: McpEnvironmentO
     locals.delete(local)
   })().catch(() => markLocalUnknown(local.launchId, local.resourceKey))
   const discoverTools = async (connection: McpConnection, client: McpClient, signal: AbortSignal) => {
-    const tools = normalizeTools(connection, await client.discover(signal))
-    if (Buffer.byteLength(JSON.stringify(tools), 'utf8') > 1_048_576) throw mcpError('mcp-catalog-too-large', 502)
+    const size = (list: readonly McpTool[]) => Buffer.byteLength(JSON.stringify(list), 'utf8')
+    let tools = normalizeTools(connection, await client.discover(signal))
+    // Result descriptions are optional and never push a catalog over its limit.
+    if (size(tools) > 1_048_576) tools = Object.freeze(tools.map(({ resultSchema: _dropped, ...tool }) => Object.freeze(tool)))
+    if (size(tools) > 1_048_576) throw mcpError('mcp-catalog-too-large', 502)
     return tools
   }
   const retire = (remote: RemoteSession) => {
@@ -210,12 +215,18 @@ async function openMcpEnvironment(db: LocalStoragePort, options: McpEnvironmentO
     return [...connections.values()].flatMap(connection => {
       if (connection.status !== 'ready' || writes.has(connection.id) || !ready(connection) || uncertainProcesses.has(connection.resourceKey) ||
         eligible && eligible.get(connection.id) !== connection.revision) return []
-      const tools = connection.tools.flatMap(({ nativeName, ...descriptor }) => {
+      const tools = connection.tools.flatMap(({ nativeName, resultSchema: _described, ...descriptor }) => {
         const key = unknownKey(connection.resourceKey, nativeName)
         return uncertain.has(key) || storedUnknown?.has(key) ? [] : [Object.freeze(descriptor)]
       })
       return [Object.freeze({ targetId: targetId(connection.id), selectionId: connection.id, name: connection.name, tools: Object.freeze(tools) })]
     })
+  }
+
+  const resultSchema: McpEnvironmentPort['resultSchema'] = (toolId, version) => {
+    // Tool IDs are `mcp.<connection id>.<native name>`; the connection ID contains no dot.
+    const connection = connections.get(toolId.split('.')[1] ?? '')
+    return connection?.tools.find(tool => tool.toolId === toolId && tool.version === version)?.resultSchema
   }
 
   const createConnection: McpEnvironmentPort['createConnection'] = input => track(async () => {
@@ -486,7 +497,7 @@ async function openMcpEnvironment(db: LocalStoragePort, options: McpEnvironmentO
       localReady.clear()
     })().finally(() => owners.delete(db))
   }
-  return { environmentId: mcpEnvironmentId, version: mcpEnvironmentVersion, targets, openTargetScope, stdioSupported: () => stdioAvailable,
+  return { environmentId: mcpEnvironmentId, version: mcpEnvironmentVersion, targets, resultSchema, openTargetScope, stdioSupported: () => stdioAvailable,
     connections: () => [...connections.values()].map(project), createConnection, refreshConnection, disableConnection, close }
 }
 

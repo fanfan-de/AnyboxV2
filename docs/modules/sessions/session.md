@@ -88,6 +88,8 @@ Harness 的 run-state v14 和 Personal Agent 的 v20 为环境偏好、会话选
 
 计算工具的 startOperation 在同一业务事务中复核固定工具声明，调用 Computer Operations.acceptIn 并传入 Run 固定的 Computer 附着引用，提交 Session 意图、started 事件、计算声明和逻辑实例/工作区需求。observeOperation 同事务提交真实工具观察、图片保留以及 Operations.observeIn 的 observed 标记。事务内不等待激活、目录检查或实际工具退出；模型 operation 和旧会话兼容的计划工具不创建 computer 声明。新增账本仍归各领域组件，Session 不直接读写其表。
 
+`RunOperationStart` 的可选 `parent: { operationId, requestId }` 表示这次工具调用由一段[工具脚本](../execution/run-runtime.md#工具脚本)发起。只有 Run 的输入带 `scripts` 时才接受它，登记时核对：kind 为 tool；父操作属于同一 Run，已开始、尚无观察，工具名是 `run_tool_script`，请求 ID 等于 `parent.requestId`；被调用的工具在会话固定的环境工具声明里，内置工具不能被嵌套调用。通过后 `tool-started` 事件带 `parentRequestId`，旧事件没有这个字段。
+
 run-state v10 新增独立版本化 RunResumeState，不复活旧 Run phase 写入器。接受、模型意图、完整工具批次、工具观察/额度、清理及结算提案与恢复游标原子提交；runOwnerEpoch 是授权，写操作拒绝旧 owner。protocolCursor 由 Loop 解释，Session 只保存不透明 JSON。startOperation、observeOperation 与 settleRun 接受 ownerEpoch，缺省值只用于原 owner 兼容调用。
 
 当前消费事实使用 Operations 的 observed:boolean 及 Session 原观察账本。下一原生请求记录与 stage=model-pending 同事务固定，是工具结果已进入请求的隐含证明；目标三态中的 incorporated 尚无独立持久字段。重复消费不增事件、计数或额度；下一响应未保存时不会从 model-pending 重发请求，任意模型阶段接续仍待独立 exchange owner。

@@ -81,6 +81,8 @@ H-02 依赖 H-01。命名计划写的是在 `run-state` 账本新增 v9，而该
 | V-02 | 各平台系统凭据库验收：macOS Keychain、Windows Credential Manager、Linux Secret Service | `ANYBOX_KEYRING_TESTS=1` 门控；Models Vault 的验收不能继承旧凭据组件的结论 | [计划：当前基线](harness-server-plan.md#当前基线) |
 | V-03 | 平台服务托管：systemd unit 与真实 macOS 部署，以及 launchd、Windows 服务的独立启动、停止、重启和状态观察 | 仓库只提供 unit 示例，尚未按实际运维环境验收 | [HTTPS 和进程服务](harness-server-deployment.md#https-和进程服务)、[通信与生命周期](runtime-roles-and-distribution.md#4-通信与生命周期) |
 | V-04 | 远端 harness server 进程被 SIGKILL 的真实跨机器验收 | 2026-10-14 的真实验收未做这一项，只有进程内子进程用例覆盖 | [U1 验收记录](composable-units-design.md#9-分阶段实施与验收) |
+| V-05 | [工具脚本](code-mode-design.md)的真实模型评估：模型是否在合适的时机使用 `run_tool_script`、结果形状说明是否够用、写出的程序撞上文本限制的频率 | 没有做过；四种协议的行为测试用的是模拟的模型服务 | [未验证](code-mode-design.md#未验证) |
+| V-06 | 工具脚本在 macOS、Windows 上的验证，以及从 Electron 的 `utilityProcess` 用入库的引擎代码重测 | 只在 Linux x64 的 Node.js 22.13.0 和 24.22.3 上测过 | [未验证](code-mode-design.md#未验证) |
 
 ## 8. 在宿主侧推进、Harness 受其约束的发行事项
 
@@ -90,8 +92,17 @@ H-02 依赖 H-01。命名计划写的是在 `run-state` 账本新增 v9，而该
 | --- | --- | --- |
 | D-01 | D2 在线分发：官方目录、缓存、目标选择、下载与重试 | [应用包设计：实施顺序](application-packages-design.md#12-实施顺序) |
 | D-02 | D3 更新及旧版迁移：Harness 从静态默认组合迁为按需安装的应用包，含多版本升级、数据门禁和兼容回退 | [应用包设计：实施顺序](application-packages-design.md#12-实施顺序) |
-| D-03 | 三平台宿主与独立应用包成品、自包含运行时、签名与公证；当前桌面打包只限 macOS arm64，Node 发行仍依赖目标机器安装 Node 和 npm 依赖 | [当前实现与差距](runtime-roles-and-distribution.md#6-当前实现与差距)、[完成条件](runtime-roles-and-distribution.md#7-完成条件) |
+| D-03 | 三平台宿主与独立应用包成品、自包含运行时、签名与公证；当前桌面打包只限 macOS arm64，Node 发行仍依赖目标机器安装 Node 和 npm 依赖。打包后的桌面版要有随包的 Node.js，才提供 Harness 的[工具脚本](code-mode-design.md#脚本运行时) | [当前实现与差距](runtime-roles-and-distribution.md#6-当前实现与差距)、[完成条件](runtime-roles-and-distribution.md#7-完成条件) |
 | D-04 | 宿主包管理在 Windows 与 Electron 下的后台 `prepare` 和独立角色启动限制。Harness 的原生 Windows worker 已可用，但不代表 Windows 已完成安装、生效、独立角色或卸载验收 | [与宿主包管理的区别](native-platform-support.md#与宿主包管理的区别) |
+
+## 9. 工具脚本（Code Mode）
+
+阶段一、二已在 2026-12-21 实施，现状见 [Run](modules/execution/run.md#工具脚本)。协作者建议先完成 V-05 的真实模型评估，再决定是否投入下面两项；用户还没有就此表态。
+
+| 编号 | 事项 | 就绪度 | 完成判据（摘要） | 依据 |
+| --- | --- | --- | --- | --- |
+| H-16 | 工具脚本的重放恢复：进程异常退出后按账本从头重放程序并继续执行，代替现在的以 `tool-unavailable` 结束 | 有验收标准 | 在三个位置对 Runtime 进程发送 SIGKILL：Computer 上每条命令只执行一次并继续完成；MCP 在途调用记为未知且不重发；意图不一致时不产生新调用 | [阶段三](code-mode-design.md#阶段三按账本重放恢复) |
+| H-17 | 工具脚本的展示：Web 把嵌套调用收在脚本调用下面，显示程序文本、日志和返回值；CLI 给嵌套调用加缩进 | 有验收标准 | 嵌套调用显示在脚本调用之下；刷新和重连后历史一致；多工作区别名与目标显示正确 | [阶段四](code-mode-design.md#阶段四展示) |
 
 ## 未列入：尚未确定的候选
 
@@ -100,7 +111,7 @@ H-02 依赖 H-01。命名计划写的是在 `run-state` 账本新增 v9，而该
 - **Run 内部的中途压缩与提供方服务端压缩**：Run 之间的应用层压缩已在 2026-12-16 实施，见[上下文压缩设计与实施](context-compaction-design.md)。长工具循环在一轮之内超窗的处理，以及 Anthropic、Responses 的服务端压缩，在[上下文压缩计划](context-compaction-design.md#范围)中写明不在范围内，没有设计。
 - **Anthropic 提示缓存**：Anthropic 驱动不发送缓存标记，长工具循环每次按全价计入完整历史；没有设计。
 - **加载项目指令文件**（`AGENTS.md`、`CLAUDE.md` 等）：没有设计；现在的指令来自 Prompt 管理中的绑定。
-- **PTY、独立后台作业、PDF、notebook、客户端联网搜索、子 Agent、通用脚本编排**：[工具库](tools-library-design.md#内置工具契约)只写“尚未接入”，[架构评估](https://github.com/fanfan-de/AnyboxV2/blob/5e3abcd7c980d8ed1d099e071c75a967e8120d16/docs/harness-architecture-review-2026-10-15.md#待决定事项)把是否转向这些产品能力列为待决定事项。
+- **PTY、独立后台作业、PDF、notebook、客户端联网搜索、子 Agent**：[工具库](tools-library-design.md#内置工具契约)只写“尚未接入”，[架构评估](https://github.com/fanfan-de/AnyboxV2/blob/5e3abcd7c980d8ed1d099e071c75a967e8120d16/docs/harness-architecture-review-2026-10-15.md#待决定事项)把是否转向这些产品能力列为待决定事项。
 - **Git 集成与 commit、PR 文本生成**：[内容生成设计](content-generation-design.md)只说在这些功能实际实现时接入，Git 和 PR 功能本身没有计划。
 - **架构评估的七条建议**：Run 持久化拆出 Session、Run 生命周期显式状态机、栅栏标识显式化、门面合并与路由表、`computer` 目录按进程侧拆分、读兼容清理、固定 NyaCore 版本。[评估](https://github.com/fanfan-de/AnyboxV2/blob/5e3abcd7c980d8ed1d099e071c75a967e8120d16/docs/harness-architecture-review-2026-10-15.md)是评估稿，未采纳为计划，2026-12-17 已从文档树移除，链接指向最后一版。
 - **把两个应用的相同代码下沉为共享包**：与“应用间不设共享业务层”的现行约定相反，需要用户决定。

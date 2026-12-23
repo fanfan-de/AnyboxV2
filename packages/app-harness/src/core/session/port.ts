@@ -136,6 +136,8 @@ export interface RunOperationStart {
   readonly intent: JsonValue
   readonly records?: readonly ProtocolRecord[]
   readonly tool?: ValidatedToolRequest
+  /** The run_tool_script call whose program made this tool call. It must be started and not yet observed. */
+  readonly parent?: { readonly operationId: string; readonly requestId: string }
 }
 export interface RunOperationObservation {
   readonly kind: 'value' | 'error' | 'cleanup-failed'

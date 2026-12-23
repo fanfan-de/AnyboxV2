@@ -49,6 +49,37 @@ Run 把外部请求验证为一个已接受的执行计划，并把所有权交�
 
 `answerQuestion(runId, requestId, answer)` 先等启动恢复和该 Run 的交接完成，再交给 [RunRuntime](run-runtime.md#向用户提问)。只有当前进程持有的 Run 能接收回答。
 
+## 工具脚本
+
+内置工具 `run_tool_script` 让模型写一小段 JavaScript，在程序里调用本次 Run 的环境工具，只把最终值交回模型。它默认提供，没有开关。标准装配为此注入[脚本引擎](scripts.md)。下面的条件都满足时，准入才提供它：
+
+- 脚本引擎给出了引擎身份，也就是部署里有可用的独立 Node.js。
+- 模型支持工具。
+- 本次 Run 至少声明了一项环境工具。
+- 加上 Skill 工具和 `ask_user` 后不足 256 个函数。
+- 环境工具里没有同名工具。
+
+[纯函数](../../../packages/app-harness/src/core/run/scripts.ts)把结果写成 `NativeRunInput` v3 的可选 `scripts` v1：`{ version: 1, engine, results? }`。`engine` 是接受时的[引擎身份](scripts.md#引擎身份)，这次 Run 的程序只在这个引擎上执行。旧记录没有这个字段，恢复时也不会得到这项工具。声明顺序固定为环境工具、Skill 工具、`ask_user`、`run_tool_script`。和 `ask_user` 一样，是否声明会改变函数集合：升级后已有会话的第一次 Run 会改用应用历史重新编码一次。
+
+工具参数是 `{ code }`，`code` 为 1 到 32,768 个字符的程序文本。工具说明控制在 1,024 个字符以内，因为有报告称部分 Chat Completions 提供方拒绝更长的函数说明。执行和入账见 [RunRuntime](run-runtime.md#工具脚本)。
+
+### 结果形状
+
+模型直接调用工具时可以先看结果再决定下一步，写程序时必须事先知道结果长什么样。准入用[纯函数](../../../packages/app-harness/src/core/tool-environments/results.ts)按本次声明的工具生成一份说明，每行是一个工具返回值的类 TypeScript 写法：
+
+- **Computer 工具**：取自 [`@anybox/computer-tools`](../tools/README.md#独立包与环境接入)随工具维护的结果 schema，包括历史调用名。形状相同的工具合成一行；多工作区会话里同一工具的各个别名写成一次 `*__名称`。
+- **MCP 工具**：一行说明全部 MCP 工具共同的外层结构。服务端在工具目录里给出 `outputSchema` 的工具，再各加一行 `structuredContent` 的形状，见 [MCP 执行环境](../tools/mcp-environment.md#工厂与资源所有权)。
+- **其他环境的工具**：不描述。工具说明提示模型先直接调用一次。
+
+整份说明不超过 8,000 个字符，放不下的 MCP 工具行以一句“还有 N 个工具没有列出”代替。它只是描述，不用来校验结果。默认九项 Computer 工具的说明约 2,200 个字符。
+
+说明写在 `scripts.results` 里，随本轮用户文本发给模型，位置和 [Skill 上下文](protocol-agent-registry.md#用户级-skill)相同。`results.digest` 是说明全文的哈希。模型的上下文里已经有同一份说明时不重复发送，这次 Run 只保存哈希：
+
+- Run 续接父节点的原生上下文，并且父 Run 的 `results.digest` 相同。
+- Run 用应用历史重建上下文（切换模型，或函数声明变了），而历史里某个用户轮次已经带着同样的全文。
+
+其余情况发送全文：会话的第一次 Run、已有会话在升级后第一次得到这项工具、说明内容变了，以及从[压缩摘要](#上下文压缩)开始的 Run，因为摘要替换了原先带着说明的那一轮。
+
 ## 上下文压缩
 
 准入用 program 的输入估算和模型快照中的 `limits.context` 判断上下文压力，阈值见[预算](context-compaction.md#预算)。上限未知时不做自动判断，行为与没有压缩时一致。
@@ -84,6 +115,8 @@ Effect 清理先关闭新准入、中止正在准备的 execution，取消已接
 ## 验证
 
 [harness server 核心测试](../../../tests/harness-server-core.test.mjs) 验证幂等、未知模型、同步交接拒绝、快照不匹配、依赖替换与关闭，以及本机单元附着固定与失效附着的恢复结算；[工具库协议测试](../../../tests/native-tool-library.test.mjs) 验证初始 Chat 请求使用 `system` 角色传入 Computer 平台和目录，同时保留用户 Prompt 的角色；[会话树测试](../../../tests/conversation-tree.test.mjs) 验证同父并发、启动窗口取消、等待者中止与分支隔离；[原生 Session 测试](../../../tests/native-session.test.mjs) 验证父引用二次检查和首次初始化竞争；[恢复等待测试](../../../tests/computer-run-wait.test.mjs) 验证跨 Run 等待隔离、观察中止不取消原操作，以及 Effect 仍等待全部恢复与遗留 scope 实际退出。统一执行 `npm run check`。
+
+[工具脚本测试](../../../tests/tool-scripts.test.mjs)验证四种协议下的声明顺序和结果形状说明、同一上下文不重复发送、切换模型后仍只有一份、从压缩摘要开始时重新发送、没有脚本运行时的部署不声明这项工具，以及默认九项 Computer 工具的真实返回值符合各自的结果 schema。其余测试的夹具不提供脚本运行时，所以它们的 Run 不声明这项工具；走默认装配的端到端测试声明它。
 
 [上下文上限准入测试](../../../tests/context-window-admission.test.mjs)验证上限未知、低于上限和达到上限三种准入结果，以及提供方报告超窗时的固定类别；[压缩接入测试](../../../tests/context-compaction-runs.test.mjs)验证后台触发、已有摘要只准备一次且请求不含旧历史、硬阈值等待与同父共享、等待期间关闭、摘要失败的回退与拒绝、重启和切换协议后的前缀。
 

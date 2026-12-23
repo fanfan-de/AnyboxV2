@@ -42,7 +42,8 @@ const models = controlledModels({ call(input) {
       { id: 'original-main', name: 'main__bash', arguments: { command: "printf 'main-once\\n' >> effect.log; printf main-result" } },
       { id: 'original-remote', name: 'workspace2__bash', arguments: { command: settings.command } },
     ] }
-    const later = last?.content === laterInput
+    // The user's text may be followed by what the Harness appends to a turn, such as the result shapes of its tools.
+    const later = typeof last?.content === 'string' && last.content.startsWith(laterInput)
     return { status: 'completed', text: '', toolCalls: [{ id: later ? 'later-call' : 'original-call', name: 'bash',
       arguments: { command: later ? "printf 'later\\n' >> effect.log; printf 'later-result'" : settings.command } }] }
   })()

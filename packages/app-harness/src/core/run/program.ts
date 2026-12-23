@@ -5,6 +5,7 @@ import type { FileRef, FileContent } from '../project-files/domain.js'
 import type { ImageRef } from '../image/port.js'
 import type { RunSkills } from '../skill/runtime.js'
 import type { RunQuestions } from './questions.js'
+import type { RunScripts } from './scripts.js'
 import type { ToolDefinition } from '@anybox/tool-api'
 import type { ToolSelectionSnapshot } from '../tool/catalog.js'
 import type { ToolEnvironmentSnapshot } from '../tool-environments/domain.js'
@@ -66,6 +67,8 @@ export type NativeRunInput = {
   readonly skills?: RunSkills
   /** The submitting client can answer ask_user. Absent on older Runs. */
   readonly questions?: RunQuestions
+  /** The Run can run tool programs on this engine. Absent on older Runs and where no engine was available. */
+  readonly scripts?: RunScripts
   readonly template: PromptSnapshot | null
 }
 

@@ -331,7 +331,8 @@ function runEventView(event: RunEvent, access?: RunEnvironmentAccess, units?: Ru
     case 'operation-failed': return { ...base, operationId: event.operationId, category: event.category, ...processExitProjection(event.result, Boolean(units?.workspaces)) }
     case 'model-started': return base
     case 'model-tool-calls': return { ...base, calls: event.calls.map(call => toolCallView(call, access, units)) }
-    case 'tool-started': return { ...base, ...toolCallView(event.call, access, units), requestId: event.call.id }
+    case 'tool-started': return { ...base, ...toolCallView(event.call, access, units), requestId: event.call.id,
+      ...(event.parentRequestId === undefined ? {} : { parentRequestId: event.parentRequestId }) }
     case 'tool-observed': {
       if (event.name === 'apply_patch') return { ...base, name: event.name, requestId: event.requestId, result: event.result }
       const result = event.result && typeof event.result === 'object' && !Array.isArray(event.result)

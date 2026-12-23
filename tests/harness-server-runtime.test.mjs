@@ -44,7 +44,7 @@ test('harness server owns its full installation and reopening preserves data in 
   for (const key of ['tools.bash', 'tools.apply-patch', 'tools.processes', 'tools.files']) assert.equal(root.get(key), undefined, `${key} is owned by the independent worker`)
   const components = createHarnessServerAgentComponents(root, { agents }, { isClosing: () => false })
   assert.deepEqual(components.find(component => component.name === 'harness-run-runtime').inject,
-    ['harness.session-runs', 'harness.execution-environments', 'harness.skills', 'harness.computer-operations',
+    ['harness.session-runs', 'harness.execution-environments', 'harness.skills', 'harness.scripts', 'harness.computer-operations',
       'harness.unit-attachments', 'harness.unit-transport', 'computer.local-worker', mcpEnvironmentServiceKey])
   assert.ok(components.find(component => component.name === 'harness-computer-operations').inject.includes('computer.worker'))
   assert.equal(components.some(component => component.inject?.some(key => key.startsWith('tools.'))), false, 'Authority execution depends on durable operations, not worker tool services')

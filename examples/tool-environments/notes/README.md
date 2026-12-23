@@ -44,7 +44,7 @@ await installHarnessServerCore(root, {
 | 场景 | 模型收到的工具 | 实际调用 |
 | --- | --- | --- |
 | 未插入环境的会话 | `[]` | 无 |
-| 插入环境后新建会话 | `notes_search`、`notes_read` | 搜索“发布检查”，按命中 ID 读取文档 |
+| 插入环境后新建会话 | `notes_search`、`notes_read`，以及 Harness 在有环境工具时自带的 [`run_tool_script`](../../../docs/modules/execution/run.md#工具脚本) | 搜索“发布检查”，按命中 ID 读取文档 |
 | 重新运行原来的旧会话 | `[]` | 无 |
 
 新会话答案包含 [`data/release-checklist.md`](data/release-checklist.md) 的实际内容，例如“执行 `npm run check`”和“验证取消会等待调用和进程资源真正退出”。`computerOperations` 为 `0`，调用未借用 Computer 执行器。

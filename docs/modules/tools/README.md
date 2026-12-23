@@ -14,7 +14,7 @@
 
 [`@anybox/tool-api`](../../../packages/tool-api/README.md) 定义中立的 `ToolDefinition`、`ToolDescriptor`、`ToolCall`、纯 `ToolEnvironmentDescriptor` 与带执行入口的 `ToolEnvironment`，不依赖模型、Harness、Nya 或传输。受信组合根把描述注入纯目录，Agent 的 `environmentIds` 选择其环境；省略时使用 `computer`。Session 只消费目录，运行时将当前依赖代的执行提供方精确绑定到目录；绑定不打开 scope，缺失、重复或声明不匹配均拒绝。模型协议 Loop 只编码已固定的定义。
 
-[`@anybox/computer-tools`](../../../packages/computer-tools/README.md) 是独立计算机工具能力包。`/contracts` 保存内置声明、历史契约和纯校验，`/adapters` 将模型调用转换成中立请求，两者均不导入 Node 或执行组件。`/bash`、`/processes`、`/apply-patch`、`/files` 提供实际 Nya 组件。工具包不读取 Agent、Session、Projects 或 Computer 业务；Harness 的 Computer 环境适配继续持有工作区绑定、权限和耐久操作。
+[`@anybox/computer-tools`](../../../packages/computer-tools/README.md) 是独立计算机工具能力包。`/contracts` 保存内置声明、历史契约和纯校验，`/adapters` 将模型调用转换成中立请求，两者均不导入 Node 或执行组件。`/contracts` 还为每类工具保存一份[结果 schema](../../../packages/computer-tools/src/contracts/results.ts)，`/adapters` 的 `computerToolResultSchema(name)` 按调用名返回它，包括历史调用名。它描述工具实际返回的 JSON，供 Anybox Harness 生成[工具脚本的结果形状](../execution/run.md#结果形状)，不用于校验结果；修改某个工具的返回字段时同步修改这份 schema。`/bash`、`/processes`、`/apply-patch`、`/files` 提供实际 Nya 组件。工具包不读取 Agent、Session、Projects 或 Computer 业务；Harness 的 Computer 环境适配继续持有工作区绑定、权限和耐久操作。
 
 ## 组件
 

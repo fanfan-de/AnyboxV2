@@ -1,5 +1,6 @@
 import type { JsonValue } from '@anybox/tool-api'
 import { validateLibraryArguments } from './contracts/index.js'
+import { computerToolResultSchemas, type ComputerToolResultSchema } from './contracts/results.js'
 
 export interface FileToolRequest {
   readonly operation: 'read' | 'image' | 'write' | 'edit' | 'glob' | 'grep'
@@ -30,6 +31,17 @@ export function computerToolExecutor(name: string): ComputerToolExecutor | undef
   if (fileOperations.has(name)) return 'files'
   if (processOperations.has(name)) return 'processes'
   return undefined
+}
+
+/** The shape of `result` for a current or historical tool name, by the resource owner that produces it. */
+export function computerToolResultSchema(name: string): ComputerToolResultSchema | undefined {
+  const executor = computerToolExecutor(name)
+  if (executor === 'bash') return computerToolResultSchemas.bash
+  if (executor === 'apply-patch') return computerToolResultSchemas.patch
+  if (executor === 'processes') return computerToolResultSchemas.process
+  const operation = fileOperations.get(name)
+  if (!operation) return undefined
+  return operation === 'write' || operation === 'edit' ? computerToolResultSchemas.mutation : computerToolResultSchemas[operation]
 }
 
 export function adaptFileToolCall(name: string, raw: unknown): FileToolRequest {

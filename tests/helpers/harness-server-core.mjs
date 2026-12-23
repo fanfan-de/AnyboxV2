@@ -6,6 +6,12 @@ import { createProcessToolsComponent } from '@anybox/computer-tools/processes'
 import { createFileToolsComponent } from '@anybox/computer-tools/files'
 import { createControlledComputerWorker } from './computer-services.mjs'
 
+/** The deployment's own Node.js, for fixtures whose Runs are offered run_tool_script. */
+export const nodeScriptRuntime = () => ({ executable: process.execPath, prefixArgs: [] })
+// Fixtures stand for a deployment without a script runtime unless they supply one: their Runs declare
+// exactly the tools a test selects and send exactly the text it wrote.
+const noScriptRuntime = () => { throw new Error('background-runtime-unavailable') }
+
 /** Test application host: its close owns the root; the Harness facade has no close method. */
 export async function createTestHarnessServerCore(root, options, { legacyTools = true } = {}) {
   let installation
@@ -23,7 +29,7 @@ export async function createTestHarnessServerCore(root, options, { legacyTools =
       const worker = createControlledComputerWorker(root, { serviceKey: 'computer.local-worker' })
       await root.installComponent(worker.component)
     }
-    installation = await installHarnessServerCore(root, options)
+    installation = await installHarnessServerCore(root, { scriptRuntime: noScriptRuntime, ...options })
   }
   catch (error) {
     try { await root.fiber.dispose() } catch (cleanup) { throw new AggregateError([error, cleanup], 'Test application startup and cleanup failed') }

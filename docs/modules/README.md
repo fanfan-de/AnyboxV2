@@ -16,7 +16,7 @@ Anybox Harness 的[原生 Computer 支持](../native-platform-support.md)由既�
 | [package-management/](./package-management/README.md) | 独占安装注册库、耐久操作、版本快照、跨进程使用凭证、本地文件安装、正式加载、生效、卸载回收与恢复，以及归档/产物辅助工具 | 3 |
 | [personal-agent/](./personal-agent/README.md) | Personal Agent 的 Agent 目录及独立 Prompt、唯一 Session 与历史子链、客户端与执行端装配 | Agent 目录及对应组件手册 |
 | [models/](./models/README.md) | 可复用模型配置、凭据、原生驱动及可选公开目录 | 11 |
-| [execution/](./execution/README.md) | Run 准入、运行资源、上下文压缩、原生协议 Agent 绑定与循环 | 8 |
+| [execution/](./execution/README.md) | Run 准入、运行资源、上下文压缩、脚本引擎、原生协议 Agent 绑定与循环 | 9 |
 | [computers/](./computers/README.md) | 按需本机资源、独立 worker、固定工作区、耐久工具操作协调、单元拨出与按附着路由 | 9 |
 | [sessions/](./sessions/README.md) | 项目身份与目录浏览、文件快照、会话树、归档、Run 持久事实及恢复 | 3 |
 | [units/](./units/README.md) | 可部署单元的附着账本、本机自动附着、Run 固定的附着引用与单元拨出传输 | 2 |
@@ -53,6 +53,7 @@ Anybox Harness 的[原生 Computer 支持](../native-platform-support.md)由既�
 | 执行 | [Run](./execution/run.md) | `harness-runs` | `harness.runs`、`harness.run-admission` |
 | 执行 | [RunRuntime](./execution/run-runtime.md) | `harness-run-runtime` | `harness.run-runtime` |
 | 执行 | [上下文压缩](./execution/context-compaction.md) | `harness-context-compaction` | `harness.context-compaction` |
+| 执行 | [脚本引擎](./execution/scripts.md) | `harness-scripts` | `harness.scripts` |
 | 执行 | [协议应用注册](./execution/protocol-agent-registry.md) | `harness-protocol-agents` | `harness.protocol-agents` |
 | 执行 | [Responses 应用绑定](./execution/responses-agent.md) | `harness-protocol-agent-responses` | 将该驱动代与 Responses Loop 绑定 |
 | 执行 | [Chat Completions 应用绑定](./execution/chat-completions-agent.md) | `harness-protocol-agent-chat-completions` | 将该驱动代与 Chat Loop 绑定 |
@@ -120,7 +121,8 @@ Models 配置库、目录缓存库和业务 SQLite 是三套独立连接，不�
 | worker 附着迁移域 | `computer-worker-attachments` v1 | 独立 worker 服务的 harness server 记录、作用域上限与凭据意图；单元凭证只在系统凭据命名空间 |
 | Run 根初始化 | `NativeInitialization` v2 / `tool-library-v1` | 复制 Session 工具快照；旧 v1 / `known-tools-v1` 定义与 JSON 保持原样 |
 | 用户级 Skill | [skills](./skills/skills.md) v1，记录停用项 | Run 输入可选 skills v1，旧记录保持原样 |
-| Run 原始输入 | `NativeRunInput` v3，保存 raw/text/template/images/files；可选 `questions` v1 记录这次 Run 提供了 [`ask_user`](./execution/run.md#向用户提问) | v1 无附件，v2 只有图片；文件正文另存快照并进入本轮原生请求 |
+| Run 原始输入 | `NativeRunInput` v3，保存 raw/text/template/images/files；可选 `questions` v1 记录这次 Run 提供了 [`ask_user`](./execution/run.md#向用户提问)；可选 `scripts` v1 记录这次 Run 提供了 [`run_tool_script`](./execution/run.md#工具脚本)、接受时的引擎身份和结果形状说明 | v1 无附件，v2 只有图片；文件正文另存快照并进入本轮原生请求；没有 `scripts` 的 Run 恢复时不提供这项工具 |
+| 工具脚本的嵌套调用 | 操作 ID `<脚本操作 ID>:call:<序号>`；`tool-started` 事件的可选 `parentRequestId`，见 [RunRuntime](./execution/run-runtime.md#工具脚本) | 不新建表，不升级 `run-state`；旧事件没有该字段 |
 | 四协议驱动 / 应用绑定 | 驱动 2.1.0、Loop 1.3.0、原生记录 v2 | 读取 Loop 1.0/1.1/1.2/1.3；双读旧文本 v1，仍检查账户、模型和执行语义兼容 |
 | 资源迁移域 | `image-assets` v1、`project-files` v1 | 使用既有业务连接，与接受 Run 同事务保留；失败和取消不释放已接受引用 |
 | 项目迁移域 | `projects` v2 | 项目绑定一个 Computer 附着，同一路径可在不同单元各登记一次；旧项目迁入时绑定 `local:computer` |
