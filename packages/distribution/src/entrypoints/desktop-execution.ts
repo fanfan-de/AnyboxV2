@@ -1,6 +1,7 @@
 import { mkdir } from 'node:fs/promises'
 import { pathToFileURL } from 'node:url'
 import { desktopPaths } from '../desktop/paths.js'
+import { assertSeparateStoragePaths } from '../composition/storage-paths.js'
 import type { DesktopWorkerStart } from '../desktop/paths.js'
 import { createDesktopApplicationLifecycle, runDesktopWorker } from '@anybox/host/desktop/worker-runtime'
 import type { DesktopRpc, DesktopRoleHost } from '@anybox/host/desktop/worker-runtime'
@@ -23,6 +24,7 @@ export async function startDesktopExecution(options: DesktopWorkerStart, rpc: De
     ANYBOX_IMAGE_ASSETS_DIRECTORY: paths.images, ANYBOX_MODELS_NAMESPACE: `${options.namespace}.models` })
   const personalAgent = parsePersonalAgentServerConfig({ ANYBOX_PERSONAL_AGENT_EXECUTION_DATABASE: paths.personalAgentExecution,
     ANYBOX_PERSONAL_AGENT_MODELS_CONFIG: paths.personalAgentModels, ANYBOX_PERSONAL_AGENT_MODELS_NAMESPACE: `${options.namespace}.personal-agent.models` }, paths.client)
+  assertSeparateStoragePaths(config, personalAgent, paths.client)
   const host = await createExecutionHost({ databasePath: paths.harness, port: 0, name: '本机 Anybox Harness', host: '127.0.0.1',
     applications: [harnessServerApplication(config), personalAgentServerApplication(personalAgent)] })
   const access = () => {

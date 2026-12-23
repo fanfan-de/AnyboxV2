@@ -5,6 +5,7 @@ import { createHostAccessComponent, hostAccessServiceKey } from '@anybox/host/ac
 import type { HostAccessPort } from '@anybox/host/access'
 import { parseHarnessServerConfig } from '@anybox/app-harness/server-config'
 import { createHarnessServer } from '../composition/harness-server.js'
+import { assertSeparateStoragePaths } from '../composition/storage-paths.js'
 import { personalAgentServerApplication } from '@anybox/app-personal-agent/registration'
 import { parsePersonalAgentServerConfig } from '@anybox/app-personal-agent/server-config'
 import { describeError } from './error-report.js'
@@ -31,8 +32,10 @@ export async function main(args: readonly string[] = process.argv.slice(2)) {
   if (command !== 'serve') throw new Error('Use serve, init, recover-access or new-identity')
   const projects: unknown = JSON.parse(process.env.ANYBOX_PROJECTS ?? '[]')
   if (!Array.isArray(projects) || projects.some(path => typeof path !== 'string')) throw new Error('ANYBOX_PROJECTS must be a JSON array of absolute paths')
+  const personalAgent = parsePersonalAgentServerConfig(process.env, config.harnessDatabasePath)
+  assertSeparateStoragePaths(config, personalAgent)
   const host = await createHarnessServer(config, { name: process.env.ANYBOX_HARNESS_NAME, host: process.env.ANYBOX_HARNESS_BIND ?? '127.0.0.1', projects,
-    additionalApplications: [personalAgentServerApplication(parsePersonalAgentServerConfig(process.env, config.harnessDatabasePath))] })
+    additionalApplications: [personalAgentServerApplication(personalAgent)] })
   process.stdout.write(`harness server: ${host.url} (${host.instance.instanceId})\n`)
   process.send?.({ type: 'ready', instanceId: host.instance.instanceId, url: host.url }, () => {})
   installProcessShutdown(host.close, error => { process.stderr.write(`harness server shutdown failed: ${describeError(error)}\n`) })

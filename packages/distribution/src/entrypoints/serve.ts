@@ -3,6 +3,7 @@ import { personalAgentServerApplication } from '@anybox/app-personal-agent/regis
 import { parsePersonalAgentServerConfig } from '@anybox/app-personal-agent/server-config'
 import { readApplicationTrustPolicy } from '@anybox/host/package-management/policy'
 import { createLocalWebHost } from '../composition/local-web.js'
+import { assertSeparateStoragePaths } from '../composition/storage-paths.js'
 import { installProcessShutdown } from './process-shutdown.js'
 import { describeError } from './error-report.js'
 
@@ -20,6 +21,7 @@ async function main() {
     catch (error) { process.stderr.write(`harness server could not start: ${describeError(error)}\n`) }
     const path = process.env.ANYBOX_CLIENT_DATABASE ?? './data/client.sqlite'
     const personalAgent = parsePersonalAgentServerConfig(process.env, path)
+    if (config) assertSeparateStoragePaths(config, personalAgent)
     const port = Number(process.env.ANYBOX_WEB_PORT ?? 3000)
     if (!Number.isInteger(port) || port < 0 || port > 65535) throw new Error('Invalid client port')
     const projects: unknown = JSON.parse(process.env.ANYBOX_PROJECTS ?? '[]')

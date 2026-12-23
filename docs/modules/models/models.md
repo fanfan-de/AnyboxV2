@@ -40,11 +40,11 @@ Settings 的完整操作分组：
 
 补齐只为尚未保存设置的模型创建默认值。适用条件包含定义存在、未弃用、文本输入/输出、已装协议、显式协议提示或 `sourceMappings`，以及模型特殊地址的一致性。未知协议、其他模态和不适用模型仍可通过 `providerModels()` 查看原因。协议 `initialParameters()` 生成保存时默认值，例如 Anthropic 的有界 `max_tokens: 4096`。
 
-模型配置同步以 `pending`、`ready`、`failed` 表示，不增加提供方设置版本。补齐失败不删除已保存的提供方设置或 Key，`retryProviderSettings(id)` 可幂等修复。来源目标守卫防止旧批次覆盖新来源的同步状态。当前没有单独删除配置或定义的 Settings 接口。
+模型配置同步以 `pending`、`ready`、`failed` 表示，不增加提供方设置版本。补齐失败不删除已保存的提供方设置或 Key，`retryProviderSettings(id)` 可幂等修复。补齐时按提供方查询定义，按固定版本 ID 查询历史上限。持久同步状态相同且没有新增设置时跳过写入，有新增设置时仍检查来源目标守卫。来源或模型占用变化会重新计算，外部改动编辑文件引发的持续冲突会记为失败，避免阻塞关闭。详见[索引查询与补齐测试](../../../packages/models/tests/provider-model-queries.test.mjs)。当前没有单独删除配置或定义的 Settings 接口。
 
 Anybox Harness 的模型设置只读展示配置的工具、流式、图片、搜索与推理能力，包括可声明的推理档位、模式和预算范围；原生生成参数仍可在界面修改。能力声明表示模型支持什么，生成参数才表达本次执行如何使用该能力。新自定义模型继承定义能力。界面只读展示能力声明。
 
-人工修正能力需停止所属执行设备的 Agent，在 [JSON 配置文件](json-store.md)的 `modelSettings[].capabilities` 中修改，再重新装配 Agent。JSON 是当前 Models 配置的实际存储，管理接口提交也原子保存到同一文件。它不存密钥，不改变已打开 execution 或 Session/Run 历史；生成参数与能力仍由协议分别校验。运行中外部改文件会使后续保存返回冲突，避免覆盖人工修改。
+人工修正能力需停止所属执行设备的 Agent，在 [JSON 配置文件](json-store.md)的 `modelSettings[].capabilities` 中修改，再重新装配 Agent。管理接口提交到专属 SQLite 配置库，设置变化时同步导出可编辑字段。手工变更不影响已打开的 execution 或 Session/Run 历史。生成参数与能力仍由协议分别校验。运行中外部改文件会使后续设置保存返回冲突，避免覆盖人工修改。
 
 ## Key 与提供方设置删除
 
@@ -155,7 +155,7 @@ execution 发出的请求在没有收到任何模型内容时可以自动重发�
 
 有效图片能力是配置声明与已实现驱动的交集；Responses、Anthropic、Gemini、Chat Completions 均已实现。工具、图片、搜索与推理能力仍要求显式声明，缺失推理模式不猜测；流式采用上述默认开启规则。配置和 Key 修改只影响新 execution。公共错误使用固定 `ModelsError.code`；非秘密查询不因系统凭据不可用而被全部关闭。原生记录和原生事件均属于受信边界，不能原样推送浏览器。
 
-可替换 [JSON Store](json-store.md)、[SQLite Store](store.md)、[Vault](vault.md) 或注册其他 `NativeProtocol`；协调层保持与协议停止语义无关。`createNativeEventQueue` 是可选有界订阅帮助函数，不是新组件，也不是恢复存储。
+可替换 [配置库与停机编辑](json-store.md)、[SQLite Store](store.md)、[Vault](vault.md) 或注册其他 `NativeProtocol`；协调层保持与协议停止语义无关。`createNativeEventQueue` 是可选有界订阅帮助函数，不是新组件，也不是恢复存储。
 
 ## 测试与关联文档
 

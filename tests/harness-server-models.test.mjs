@@ -164,16 +164,32 @@ test('existing SQLite connection, Key and stable default configuration remain us
   assert.equal(keyring.operations.filter(operation => operation.kind === 'write').length, 1)
 })
 
-test('editable JSON capability changes retain configuration identity, parameters, Key and revision history across restarts', async t => {
+test('the current JSON wins over legacy SQLite and lightweight edits preserve pinned settings and Key across restarts', async t => {
   const f = await fixture(t), keyring = memoryKeyring(), seed = f.root()
   const connection = await seedProvider(seed, f.config, keyring, { protocolId: 'responses', apiKey: 'private-json-test-key' })
-  await seedDefaultModel(seed, connection)
+  const original = await seedDefaultModel(seed, connection)
+  // The previous application left the import database in place. A stopped-process edit exists only in JSON.
+  const store = seed.get('models.store')
+  const legacy = JSON.stringify({
+    schemaVersion: 3, providers: store.providers(), models: store.models(), providerSettings: store.configuredProviders(),
+    modelSettings: [{ ...original, name: 'Edited in v3' }], sources: store.sources(), syncStates: [store.syncState(connection.id)],
+    credentialIntents: store.intents(), tombstones: { providerSettings: [], modelSettings: [] },
+    history: { providers: store.providerHistory(connection.id), models: store.modelHistory(original.id),
+      providerSettings: store.providerSettingsHistory(connection.id), modelSettings: store.modelSettingsHistory(original.id), retiredConnections: [] },
+  }, null, 2)
   await seed.fiber.dispose()
+  await writeFile(f.config.modelsConfigPath, legacy)
   const first = f.root()
   await installHarnessServerModels(first, f.config, { openEntry: keyring.openEntry })
   const before = first.get('models.settings').modelSettings().find(model => model.id === 'default')
+  assert.equal(before.name, 'Edited in v3')
+  assert.equal(before.revision, original.revision + 1)
   await first.fiber.dispose()
+  assert.equal(await readFile(f.config.modelsConfigPath + '.v3.bak', 'utf8'), legacy)
   const document = JSON.parse(await readFile(f.config.modelsConfigPath, 'utf8'))
+  assert.equal(document.schemaVersion, 4)
+  assert.deepEqual(Object.keys(document).sort(), ['modelSettings', 'providerSettings', 'schemaVersion', 'storeId'])
+  assert.doesNotMatch(JSON.stringify(document), /credentialRef|historyScopeEpoch|restoreScopeId|private-json-test-key/)
   const edited = document.modelSettings.find(model => model.id === 'default')
   edited.capabilities.reasoning = { support: 'supported', efforts: ['low', 'high'] }
   await writeFile(f.config.modelsConfigPath, JSON.stringify(document, null, 2) + '\n')
@@ -185,8 +201,7 @@ test('editable JSON capability changes retain configuration identity, parameters
   assert.deepEqual(after.parameters, before.parameters)
   assert.equal(after.modelDefinitionVersionId, before.modelDefinitionVersionId)
   const history = second.get('models.settings').modelSettingsHistory('default')
-  assert.deepEqual(history.at(-2), before)
-  assert.deepEqual(history.at(-1), after)
+  assert.deepEqual(history, [original, before, after])
   assert.equal(second.get('models.settings').configuredProviders()[0].credentialConfigured, true)
   assert.equal(keyring.operations.filter(operation => operation.kind === 'write').length, 1)
   assert.doesNotMatch(await readFile(f.config.modelsConfigPath, 'utf8'), /private-json-test-key/)
@@ -194,6 +209,7 @@ test('editable JSON capability changes retain configuration identity, parameters
   const third = f.root()
   await installHarnessServerModels(third, f.config, { openEntry: keyring.openEntry })
   assert.equal(third.get('models.settings').modelSettings().find(model => model.id === 'default').revision, after.revision)
+  assert.equal(await readFile(f.config.modelsConfigPath + '.v3.bak', 'utf8'), legacy)
 })
 
 for (const id of ['anybox-imported-default', 'user-managed']) test(`startup preserves the existing ${id} connection without inventing a missing model`, async t => {

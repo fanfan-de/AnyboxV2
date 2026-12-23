@@ -12,7 +12,7 @@ Electron 主进程持有窗口、原生菜单、目录对话框、固定页面�
 
 默认桌面组合保持私有。静态组合可显式选择[终端受管服务](cli.md#受管本机服务)，另用独立客户端配置接入，桌面退出不取得共享服务的关闭权。
 
-每个 worker 使用真实可写目录作为 cwd，配置从主进程的私有启动消息提供，不继承 CLI 数据库路径。正式版数据位于 `app.getPath('userData')/data`，开发版位于独立的 `Anybox Development` 用户目录；客户端、业务、Models JSON、旧库导入位置、目录缓存与图片路径彼此独立。正式凭据 namespace 为 `anybox.desktop.client.agent`、`anybox.desktop.client.personal-agent` 和 `anybox.desktop.models`，原 `anybox.desktop.client` 仅作只读迁入来源，开发版增加 `.dev`，测试使用独立 namespace。桌面不读取仓库 `data/` 或旧 `anybox` 凭据。
+每个 worker 使用真实可写目录作为 cwd，配置从主进程的私有启动消息提供，不继承 CLI 数据库路径。正式版数据位于 `app.getPath('userData')/data`，开发版位于独立的 `Anybox Development` 用户目录；客户端、业务、Models 配置库及编辑文件、旧库导入位置、目录缓存与图片路径彼此独立。正式凭据 namespace 为 `anybox.desktop.client.agent`、`anybox.desktop.client.personal-agent` 和 `anybox.desktop.models`，原 `anybox.desktop.client` 仅作只读迁入来源，开发版增加 `.dev`，测试使用独立 namespace。桌面不读取仓库 `data/` 或旧 `anybox` 凭据。
 
 ## 共享页面协议
 

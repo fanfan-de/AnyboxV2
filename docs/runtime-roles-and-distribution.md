@@ -35,7 +35,7 @@ Windows、macOS、Linux 保持统一 Anybox 产品与宿主入口。用户首次
 
 桌面界面是一个运行角色，Electron 主进程、renderer、GPU 等平台进程仍按桌面运行时需要存在；四个角色不意味着操作系统中固定只有四个 PID。这里的客户端服务进程也不同于执行工具的 Computer worker，桌面代码中的 client/execution utility worker 不新增产品角色。
 
-数据库、Models JSON、图片目录、worker 账本与文件锁保持各自的排他所有权。其他角色通过接口访问数据，不直接打开另一个服务正在持有的存储。凭据继续使用所属角色的系统 Vault；独立部署不引入明文文件或 SQLite 凭据后备。
+数据库、Models 配置库及编辑文件、图片目录、worker 账本与文件锁保持各自的排他所有权。其他角色通过接口访问数据，不直接打开另一个服务正在持有的存储。凭据继续使用所属角色的系统 Vault；独立部署不引入明文文件或 SQLite 凭据后备。
 
 ## 3. 部署组合
 

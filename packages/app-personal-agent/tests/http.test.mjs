@@ -11,7 +11,7 @@ import { setTimeout as wait } from 'node:timers/promises'
 import { Context } from '@nya/core'
 import sharp from 'sharp'
 import { createAnthropicMessagesProtocolComponent, createChatCompletionsProtocolComponent, createGeminiInteractionsProtocolComponent,
-  createModelsComponent, createModelsJsonStoreComponent, createModelsVaultComponent, createResponsesProtocolComponent, unknownCapabilities } from '@anybox/models'
+  createModelsComponent, createModelsConfigStoreComponent, createModelsVaultComponent, createResponsesProtocolComponent, unknownCapabilities } from '@anybox/models'
 import { createLocalSqliteComponent } from '@anybox/storage-sqlite/sqlite'
 import { createLocalWebHost } from '../../distribution/dist/composition/local-web.js'
 import { parseHarnessServerConfig } from '../../app-harness/dist/server-config.js'
@@ -48,7 +48,7 @@ async function seedPersonalModels(config, openEntry, ...definitions) {
   }
   const root = new Context()
   try {
-    await root.installComponent(createModelsJsonStoreComponent({ path: config.modelsConfigPath }))
+    await root.installComponent(createModelsConfigStoreComponent({ path: config.modelsConfigPath }))
     await root.installComponent(createModelsVaultComponent({ namespace: config.credentialNamespace, openEntry }))
     await root.installComponent(createModelsComponent())
     for (const id of new Set(definitions.map(definition => definition.protocolId ?? 'chat-completions'))) {

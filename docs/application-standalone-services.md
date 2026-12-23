@@ -41,7 +41,7 @@ node packages/app-harness/dist/entrypoints/server-main.js serve
 
 ## 数据与进程兼容
 
-独立服务沿用 `ANYBOX_HARNESS_DATABASE` 和默认 `./data/harness.sqlite`，不借此拆库或搬表。实例 UUID、设备令牌格式、`host-access` v2 迁移域和原 `host_identity` / `host_access_tokens` 表保持兼容；应用内部服务名不改变已有持久标识。Models JSON、目录缓存、图片目录、Computer worker 目录及系统凭据继续沿用现有归属与路径规则。
+独立服务沿用 `ANYBOX_HARNESS_DATABASE` 和默认 `./data/harness.sqlite`，不借此拆库或搬表。实例 UUID、设备令牌格式、`host-access` v2 迁移域和原 `host_identity` / `host_access_tokens` 表保持兼容；应用内部服务名不改变已有持久标识。托管与独立服务共用 [Models 配置库和编辑文件](modules/models/json-store.md)。目录缓存、图片目录、Computer worker 目录及系统凭据继续沿用现有归属与路径规则。
 
 托管实例与 Harness 独立服务不能同时打开同一数据文件。切换方式是先正常关闭原持有者，再以目标入口打开；需要并行运行时须明确选择不同的业务数据位置，Harness 的其他独占配置和资源目录也必须分别设置，不能仅更换监听端口。
 

@@ -9,6 +9,10 @@
     ".": {
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js"
+    },
+    "./config-paths": {
+      "types": "./dist/config-paths.d.ts",
+      "import": "./dist/config-paths.js"
     }
   },
   "files": [

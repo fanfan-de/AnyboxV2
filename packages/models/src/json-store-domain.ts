@@ -1,11 +1,11 @@
 import { modelsError } from './errors.js';
 import { equalJson, modelInput, modelSettingsInput, providerInput, providerSettingsInput, validateModel, validateModelSettings, validateProvider, validateProviderSettings } from './domain.js';
-import { configurationRecord, intentRecord, legacyConfigurationRecord, legacyConnectionRecord, legacySyncState, modelRecord, modelSettingsIdentity, modelSettingsRecord, providerRecord, providerSettingsRecord, sourceIdentity, sourceState, syncState, validateModelSettingsWrite, validateProviderSettingsWrite, validateVersion } from './store-domain.js';
-import type { CredentialIntent, Model, ModelSettings, Provider, ProviderSettingsRecord, ProviderSyncState, SourceState, StoreChange, Versioned } from './types.js';
+import { configurationRecord, intentRecord, legacyConfigurationRecord, legacyConnectionRecord, legacySyncState, modelRecord, modelSettingsIdentity, modelSettingsRecord, providerRecord, providerSettingsRecord, sourceIdentity, sourceState, syncState } from './store-domain.js';
+import type { CredentialIntent, Model, ModelSettings, Provider, ProviderSettingsRecord, ProviderSyncState, SourceState, Versioned } from './types.js';
 
 import type { LegacyConfiguration, LegacyConnectionRecord, LegacyModelConfiguration, LegacySyncState } from './store-domain.js';
 
-/** Current arrays are editable; history and tombstones are the immutable identity ledger. */
+/** Legacy import shape. History and tombstones form the immutable identity ledger. */
 export interface ModelsJsonSnapshot {
   readonly schemaVersion: 3;
   readonly providers: readonly Provider[];
@@ -29,19 +29,6 @@ export interface ModelsJsonSnapshotV2 extends Omit<ModelsJsonSnapshot, 'schemaVe
   readonly configurations: readonly LegacyModelConfiguration[];
   readonly history: Omit<ModelsJsonSnapshot['history'], 'modelSettings'> & { readonly configurations: readonly LegacyModelConfiguration[] };
   readonly tombstones: { readonly providerSettings: readonly string[]; readonly configurations: readonly string[] };
-}
-export function emptyModelsJsonSnapshot(): ModelsJsonSnapshot {
-  return { schemaVersion: 3, providers: [], models: [], providerSettings: [], modelSettings: [], sources: [], syncStates: [], credentialIntents: [],
-    history: { providers: [], models: [], providerSettings: [], retiredConnections: [], modelSettings: [] }, tombstones: { providerSettings: [], modelSettings: [] } };
-}
-/** Keep editable fields indented and each immutable revision on one line. */
-export function serializeModelsJsonSnapshot({ history, ...current }: ModelsJsonSnapshot): string {
-  const fields = Object.entries(history).map(([key, versions]) => {
-    const rows = versions.map(version => JSON.stringify(version)).join(',\n      ');
-    return `    ${JSON.stringify(key)}: ${rows ? `[\n      ${rows}\n    ]` : '[]'}`;
-  });
-  const editable = JSON.stringify(current, null, 2);
-  return `${editable.slice(0, -2)},\n  "history": {\n${fields.join(',\n')}\n  }\n}\n`;
 }
 const same = equalJson;
 function object(value: unknown, keys: readonly string[]): asserts value is Record<string, unknown> {
@@ -92,18 +79,18 @@ function validateHistory<T extends Versioned>(records: readonly T[], immutable: 
   }
 }
 function reconcile<T extends Versioned>(current: readonly T[], history: readonly T[], immutable: readonly string[], decisions: ModelsJsonEditDecisions,
-  revise?: (record: T, previous: T) => T, key: (record: T) => string = record => record.id): { current: T[]; history: T[]; changed: boolean } {
+  revise?: (record: T, previous: T) => T, key: (record: T) => string = record => record.id): { current: T[]; history: T[] } {
   unique(current, record => record.id);
-  const nextHistory = [...history], latest = latestById(history, key); let changed = false;
+  const nextHistory = [...history], latest = latestById(history, key);
   const next = current.map(record => {
     const previous = latest.get(key(record));
     if (!previous) throw modelsError('invalid-config');
     if (same(record, previous)) return record;
     assertFieldsEqual(record, previous, [...versionKeys, ...immutable]);
     const revised = { ...(revise ? revise(record, previous) : record), revision: previous.revision + 1, versionId: decisions.versionId(record.id, previous.revision + 1), updatedAt: decisions.now };
-    nextHistory.push(revised); changed = true; return revised;
+    nextHistory.push(revised); return revised;
   });
-  return { current: next, history: nextHistory, changed };
+  return { current: next, history: nextHistory };
 }
 function validateCurrent<T extends Versioned>(current: readonly T[], history: readonly T[], tombstones: readonly string[], key: (record: T) => string = record => record.id): void {
   const latest = latestById(history, key), currentIds = new Set(current.map(key)), deletedIds = new Set(tombstones);
@@ -114,7 +101,7 @@ function validateCurrent<T extends Versioned>(current: readonly T[], history: re
   for (const id of latest.keys()) if (!currentIds.has(id) && !deletedIds.has(id)) throw modelsError('invalid-config');
   for (const id of tombstones) if (!latest.has(id)) throw modelsError('invalid-config');
 }
-function validateSnapshot(snapshot: ModelsJsonSnapshot): void {
+function validateSnapshot(snapshot: ModelsJsonSnapshot, pinnedModel?: (versionId: string) => Model | undefined): void {
   unique(snapshot.providers, record => record.id); unique(snapshot.models, record => record.id);
   unique(snapshot.providerSettings, record => record.id); unique(snapshot.modelSettings, record => record.id);
   unique(snapshot.sources, record => record.sourceId); unique(snapshot.syncStates, record => record.providerId); unique(snapshot.credentialIntents, record => record.id);
@@ -152,7 +139,7 @@ function validateSnapshot(snapshot: ModelsJsonSnapshot): void {
   const modelVersions = new Map(snapshot.history.models.map(record => [record.versionId, record]));
   for (const record of snapshot.history.modelSettings) {
     const definition = models.get(record.id);
-    const pinned = modelVersions.get(record.modelDefinitionVersionId);
+    const pinned = modelVersions.get(record.modelDefinitionVersionId) ?? pinnedModel?.(record.modelDefinitionVersionId);
     if (!providerIdsWithHistory.has(record.providerId) || !definition || !pinned) throw modelsError('not-found');
     if (record.providerId !== definition.providerId || pinned.id !== record.id || pinned.remoteModelId !== record.remoteModelId) throw modelsError('invalid-config');
   }
@@ -287,12 +274,12 @@ function migrateModelSettings(input: unknown, decisions: ModelsJsonEditDecisions
 }
 
 /** Accept only stopped-process edits of mutable current fields, preserving the identity ledger. */
-export function parseModelsJsonSnapshot(input: unknown, decisions: ModelsJsonEditDecisions): { snapshot: ModelsJsonSnapshot; changed: boolean } {
+export function parseModelsJsonSnapshot(input: unknown, decisions: ModelsJsonEditDecisions, pinnedModel?: (versionId: string) => Model | undefined): ModelsJsonSnapshot {
   if (input && typeof input === 'object' && 'schemaVersion' in input && input.schemaVersion === 1) {
-    return { snapshot: parseModelsJsonSnapshot(migrateLegacySnapshot(input), decisions).snapshot, changed: true };
+    return parseModelsJsonSnapshot(migrateLegacySnapshot(input), decisions, pinnedModel);
   }
   if (input && typeof input === 'object' && 'schemaVersion' in input && input.schemaVersion === 2) {
-    return { snapshot: parseModelsJsonSnapshot(migrateModelSettings(input, decisions), decisions).snapshot, changed: true };
+    return parseModelsJsonSnapshot(migrateModelSettings(input, decisions), decisions, pinnedModel);
   }
   object(input, ['schemaVersion', 'providers', 'models', 'providerSettings', 'modelSettings', 'sources', 'syncStates', 'credentialIntents', 'history', 'tombstones']);
   if (input.schemaVersion !== 3) throw modelsError('invalid-config');
@@ -311,81 +298,6 @@ export function parseModelsJsonSnapshot(input: unknown, decisions: ModelsJsonEdi
     sources: records(input.sources, sourceState), syncStates: records(input.syncStates, syncState), credentialIntents: records(input.credentialIntents, intentRecord),
     history: { providers: providers.history, models: models.history, providerSettings: providerSettings.history, retiredConnections: history.retiredConnections, modelSettings: modelSettings.history },
     tombstones: { providerSettings: ids(input.tombstones.providerSettings), modelSettings: ids(input.tombstones.modelSettings) } };
-  validateSnapshot(snapshot);
-  return { snapshot, changed: providers.changed || models.changed || providerSettings.changed || modelSettings.changed };
-}
-
-/** Atomic in-memory candidate; publication belongs to the persistence adapter. */
-export function applyModelsJsonChange(snapshot: ModelsJsonSnapshot, change: StoreChange): ModelsJsonSnapshot {
-  const providers = [...snapshot.providers], models = [...snapshot.models], providerSettings = [...snapshot.providerSettings], modelSettings = [...snapshot.modelSettings];
-  const history = { ...snapshot.history, providers: [...snapshot.history.providers], models: [...snapshot.history.models], providerSettings: [...snapshot.history.providerSettings], modelSettings: [...snapshot.history.modelSettings] };
-  const sources = [...snapshot.sources], syncStates = [...snapshot.syncStates], credentialIntents = [...snapshot.credentialIntents];
-  const tombstones = { providerSettings: [...snapshot.tombstones.providerSettings], modelSettings: [...snapshot.tombstones.modelSettings] };
-  const putter = <T>(items: T[], key: (value: T) => string) => {
-    const indexes = new Map(items.map((item, index) => [key(item), index]));
-    return (record: T) => { const id = key(record), index = indexes.get(id); if (index === undefined) { indexes.set(id, items.length); items.push(record); } else items[index] = record; };
-  };
-  const synced = new Map(syncStates.map(record => [record.providerId, record]));
-  for (const guard of change.syncGuards ?? []) if ((synced.get(guard.providerId)?.targetSourceVersion ?? null) !== guard.targetSourceVersion) throw modelsError('conflict');
-  const write = <T extends Versioned>(items: T[], archived: T[], updates: readonly { readonly record: T; readonly expectedRevision: number | null }[], immutable: readonly string[]) => {
-    const currentById = new Map(items.map(record => [record.id, record])), put = putter(items, record => record.id);
-    for (const { record, expectedRevision } of updates) {
-      const current = currentById.get(record.id); validateVersion(record, current, expectedRevision);
-      if (current) assertFieldsEqual(record, current, immutable);
-      archived.push(record); put(record); currentById.set(record.id, record);
-    }
-  };
-  const existingProviders = new Map(providers.map(record => [record.id, record]));
-  for (const { record } of change.providers ?? []) {
-    const current = existingProviders.get(record.id);
-    if (current && sourceIdentity(record.source) !== sourceIdentity(current.source)) throw modelsError('invalid-config');
-  }
-  write(providers, history.providers, change.providers ?? [], []);
-  const existingModels = new Map(models.map(record => [record.id, record]));
-  for (const { record } of change.models ?? []) {
-    const current = existingModels.get(record.id);
-    if (current && sourceIdentity(record.source) !== sourceIdentity(current.source)) throw modelsError('invalid-config');
-  }
-  write(models, history.models, change.models ?? [], ['providerId']);
-  if (change.providerSettings) {
-    if (change.deleteProviderSettings) throw modelsError('invalid-config');
-    const { record, expectedRevision } = change.providerSettings;
-    validateProviderSettingsWrite(record, providerSettings.find(item => item.id === record.id), latestById(history.providerSettings).get(record.id), expectedRevision);
-    history.providerSettings.push(record);
-    putter(providerSettings, item => item.id)(record);
-    const index = tombstones.providerSettings.indexOf(record.id);
-    if (index >= 0) tombstones.providerSettings.splice(index, 1);
-  }
-  if (change.modelSettings?.length) {
-    const current = new Map(modelSettings.map(record => [record.id, record]));
-    const latest = latestById(history.modelSettings);
-    const runtimeIds = new Set(history.modelSettings.map(record => record.runtimeModelId));
-    const put = putter(modelSettings, record => record.id);
-    for (const { record, expectedRevision } of change.modelSettings) {
-      const previous = current.get(record.id);
-      validateModelSettingsWrite(record, previous, latest.get(record.id)?.revision, expectedRevision);
-      if (!previous && runtimeIds.has(record.runtimeModelId)) throw modelsError('conflict');
-      history.modelSettings.push(record); runtimeIds.add(record.runtimeModelId);
-      current.set(record.id, record); put(record);
-    }
-  }
-  const putSource = putter(sources, record => record.sourceId), putSync = putter(syncStates, record => record.providerId);
-  for (const record of change.sources ?? []) putSource(record);
-  for (const record of change.syncStates ?? []) putSync(record);
-  const intentIds = new Set(credentialIntents.map(record => record.id));
-  for (const record of change.addIntents ?? []) {
-    if (intentIds.has(record.id)) throw modelsError('conflict'); credentialIntents.push(record); intentIds.add(record.id);
-  }
-  const removedIntents = new Set(change.removeIntentIds ?? []);
-  for (let i = credentialIntents.length - 1; i >= 0; i--) if (removedIntents.has(credentialIntents[i].id)) credentialIntents.splice(i, 1);
-  if (change.deleteProviderSettings) {
-    const { id, expectedRevision } = change.deleteProviderSettings, current = providerSettings.find(item => item.id === id);
-    if (!current) throw modelsError('not-found'); if (current.revision !== expectedRevision) throw modelsError('conflict');
-    tombstones.providerSettings.push(id);
-    for (let i = modelSettings.length - 1; i >= 0; i--) if (modelSettings[i].providerId === id) { tombstones.modelSettings.push(modelSettings[i].runtimeModelId); modelSettings.splice(i, 1); }
-    providerSettings.splice(providerSettings.indexOf(current), 1);
-    for (let i = syncStates.length - 1; i >= 0; i--) if (syncStates[i].providerId === id) syncStates.splice(i, 1);
-  }
-  const result: ModelsJsonSnapshot = { ...snapshot, providers, models, providerSettings, modelSettings, history, sources, syncStates, credentialIntents, tombstones };
-  validateSnapshot(result); return result;
+  validateSnapshot(snapshot, pinnedModel);
+  return snapshot;
 }

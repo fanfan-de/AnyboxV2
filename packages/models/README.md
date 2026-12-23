@@ -11,7 +11,7 @@ Reusable Nya module owning unified sourced Provider/Model definitions, per-provi
 ```ts
 import { Context, FiberState } from '@nya/core'
 import {
-  createModelsJsonStoreComponent, createModelsVaultComponent, createModelsComponent,
+  createModelsConfigStoreComponent, modelsConfigStoragePaths, createModelsVaultComponent, createModelsComponent,
   createResponsesProtocolComponent, createChatCompletionsProtocolComponent,
   createAnthropicMessagesProtocolComponent, createGeminiInteractionsProtocolComponent,
   createModelsDevCatalogSourceComponent, createModelsCatalogCacheComponent,
@@ -21,7 +21,7 @@ import {
 
 const root = new Context()
 for (const component of [
-  createModelsJsonStoreComponent({ path: '/absolute/app-data/models.json' }),
+  createModelsConfigStoreComponent({ path: '/absolute/app-data/models.json' }),
   createModelsVaultComponent({ namespace: 'com.example.app.models' }),
   createModelsComponent(),
   createResponsesProtocolComponent(),
@@ -31,7 +31,7 @@ for (const component of [
   // Optional public directory. Startup uses bundled/cached data before a refresh.
   createModelsDevCatalogSourceComponent(),
   createModelsCatalogCacheComponent({ path: '/absolute/app-data/models-catalog.sqlite',
-    reservedPaths: ['/absolute/app-data/models.json'] }),
+    reservedPaths: modelsConfigStoragePaths('/absolute/app-data/models.json') }),
   createModelsCatalogComponent(),
 ]) {
   const fiber = root.installComponent(component)
@@ -49,13 +49,13 @@ const catalog = root.get<ModelsCatalogService>('models.catalog')!
 
 Models uses each stored protocol ID directly for configuration validation, execution and restore. It does not translate retired protocol IDs or rewrite snapshots and native records to another protocol. Unsupported protocol IDs remain readable configuration and history but are unavailable for execution.
 
-The host chooses a private configuration file and credential namespace. Anybox Harness uses the JSON store; hosts may instead select the SQLite store implementing the same `ModelsStore` contract. Each configuration store has one exclusive owner. Public catalog caching remains a separate SQLite resource. The default vault uses macOS Keychain, Windows Credential Manager, or Linux Secret Service. An unavailable vault reports `credential-unavailable`; metadata can still be viewed. There is no plaintext or SQLite secret fallback.
+The host chooses a private configuration file and credential namespace. Anybox Harness and Personal Agent each use a dedicated SQLite configuration database with an editable JSON file. A standalone SQLite provider implements the same `ModelsStore` contract. Each configuration store has one exclusive owner. Public catalog caching remains a separate SQLite resource. The default vault uses macOS Keychain, Windows Credential Manager, or Linux Secret Service. An unavailable vault reports `credential-unavailable`; metadata can still be viewed. There is no plaintext or SQLite secret fallback.
 
 The components register these services:
 
 | Component | Provides | Injects | Owned resources |
 |---|---|---|---|
-| `createModelsJsonStoreComponent` | `models.store` | — | JSON configuration file, exclusive ownership, atomic writes, immutable versions and credential journal |
+| `createModelsConfigStoreComponent` | `models.store` | — | Exclusive SQLite configuration database, editable settings, immutable versions and credential journal |
 | `createModelsStoreComponent` | `models.store` | — | Alternate SQLite connection, transactions, immutable versions and credential journal; legacy import reader |
 | `createModelsVaultComponent` | `models.vault` | — | OS vault operations and per-slot queues |
 | `createModelsComponent` | `models`, `models.settings`, `models.protocols`, `models.source-data` | `models.store`, `models.vault` | Unified data, per-connection reconciliation, registrations, executions and network work |
@@ -214,13 +214,13 @@ Raw bundled JSON, provenance, SHA-256 validation and upstream MIT attribution re
 
 ## Persistent upgrade
 
-`createModelsJsonStoreComponent({ path, legacyPath?, reservedPaths?, legacyParameterConverters? })` is the Anybox Harness configuration provider. It stores actual definitions, provider settings, model configurations, immutable histories, source/synchronization ledgers and credential intents in a single non-secret JSON file. If JSON is absent, the optional legacy SQLite file is imported with IDs and full histories intact; the old file is retained. Existing JSON is authoritative, and invalid JSON never falls back to an older database. Keys remain in the system Vault.
+`createModelsConfigStoreComponent({ path, legacyPath?, reservedPaths?, legacyParameterConverters? })` owns the authoritative schema 6 SQLite database at `${path}.sqlite`. It also exports current settings to `path` as schema 4 JSON. The previous `createModelsJsonStoreComponent` name is an alias. Reserve the full set of paths with `modelsConfigStoragePaths(path)`. Keys remain in the system Vault.
 
-Edit current mutable fields only while the host is stopped; for capability corrections, change `modelSettings[].capabilities`. Keep stable identities, associations, revisions/version IDs/timestamps, credential references/epochs, history, tombstones and source ledgers intact. Startup validates changes against latest history and generates new immutable revisions automatically; endpoint/auth changes rotate the epoch. There is no live file watcher. A running store detects external file changes and refuses to overwrite them. Writes use an exclusive queue and atomic file replacement; closure waits admitted writes before releasing ownership. See the [JSON store manual](../../docs/modules/models/json-store.md) for schema, lock recovery and host operation.
+First startup imports existing schema 1–3 JSON, checks the complete definition histories and preserves a byte-for-byte `${path}.v3.bak`. Only a first startup without JSON consults the optional legacy SQLite source. A damaged database or invalid input stops startup. Back up the database and its paired files together after stopping the application.
 
-The SQLite provider remains an alternative for standalone hosts and a compatibility reader for JSON import.
+Edit mutable settings only while stopped. Keep the store identity, records, revisions, version IDs, protocol and model associations intact. For capability corrections edit `modelSettings[].capabilities`. Startup validates the entire change and generates new revisions. Atomic database commits track interrupted exports for recovery. Catalog-only changes leave the edit file untouched. See the [configuration storage manual](../../docs/modules/models/json-store.md) for ownership and recovery.
 
-SQLite schema 5 and JSON schema 3 use provider and model definition IDs as their settings identities. Upgrades preserve runtime model IDs, pinned definitions, revisions, credential references and the original native history scope. If a legacy provider has several current accounts, the upgrade reports the conflicting IDs and leaves the input unchanged. Use the previous version to retain the intended settings before upgrading. If a legacy model has several active settings, leave exactly one enabled in the previous version. Other model IDs stay in the immutable history. See the [upgrade details](../../docs/modules/models/json-store.md#sqlite-导入与兼容).
+The standalone `createModelsStoreComponent` uses SQLite schema 5. Upgrades preserve runtime model IDs, pinned definitions, revisions, credential references and the original native history scope. If a legacy provider has several current accounts, the upgrade reports the conflicting IDs and leaves the input unchanged. Use the previous version to retain the intended settings before upgrading. If a legacy model has several active settings, leave exactly one enabled in the previous version. Other model IDs stay in the immutable history. See the [upgrade details](../../docs/modules/models/json-store.md#sqlite-导入与兼容).
 
 The four built-in legacy converters map `maxOutputTokens` and old `protocol.*` fields to native field names without inserting defaults. An extension supplies its own pure converter through `createModelsStoreComponent({ path, legacyParameterConverters: { [protocolId]: converter } })`. Unknown or unsupported old settings remain readable as `formatVersion: 0` and unavailable for native execution; providing a converter at a later startup converts them transactionally. There is no old execution fallback or old-format configuration writer.
 

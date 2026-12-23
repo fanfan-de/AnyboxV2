@@ -185,8 +185,12 @@ export interface ModelsStore {
   provider(id: string): Provider | undefined;
   providerHistory(id: string): readonly Provider[];
   models(): readonly Model[];
+  /** Optional indexed equivalent of filtering models() by provider, in the same order. */
+  modelsForProvider?(providerId: string): readonly Model[];
   model(id: string): Model | undefined;
   modelHistory(id: string): readonly Model[];
+  /** Exact definition version, including a superseded or missing model. */
+  modelVersion?(versionId: string): Model | undefined;
   configuredProviders(): readonly ProviderSettingsRecord[];
   providerSettings(id: string): ProviderSettingsRecord | undefined;
   providerSettingsHistory(id: string): readonly ProviderSettingsRecord[];

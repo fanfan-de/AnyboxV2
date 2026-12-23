@@ -7,13 +7,13 @@ import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const preload = new URL('./helpers/client-role-process.mjs', import.meta.url).href
-function launch(entry, args, directory, guard = 'client') {
+function launch(entry, args, directory, guard = 'client', environment = {}) {
   const child = fork(fileURLToPath(new URL(`../packages/distribution/dist/entrypoints/${entry}.js`, import.meta.url)), args, {
     cwd: directory, execArgv: ['--import', preload], stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
     env: { ...process.env, ANYBOX_TEST_ROLE_GUARD: guard, ANYBOX_WEB_PORT: '0', ANYBOX_CLIENT_DATABASE: join(directory, 'client.sqlite'),
       ANYBOX_HARNESS_DATABASE: join(directory, 'harness.sqlite'), ANYBOX_MODELS_CONFIG: join(directory, 'models.json'),
       ANYBOX_MODELS_DATABASE: join(directory, 'models.sqlite'), ANYBOX_MODELS_CATALOG_DATABASE: join(directory, 'catalog.sqlite'),
-      ANYBOX_COMPUTER_UNIT: 'invalid-client-must-ignore' },
+      ANYBOX_COMPUTER_UNIT: 'invalid-client-must-ignore', ...environment },
   })
   let output = ''
   child.stdout.on('data', bytes => { output += bytes }); child.stderr.on('data', bytes => { output += bytes })
@@ -25,6 +25,17 @@ function launch(entry, args, directory, guard = 'client') {
   void ready.catch(() => {})
   return { child, exited, ready, output: () => output }
 }
+
+test('the client rejects a Models database path before creating a profile or loading the execution runtime', { timeout: 10000 }, async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'anybox-client-models-'))
+  const runtime = launch('client-main', [], directory, 'client', { ANYBOX_CLIENT_DATABASE: join(directory, 'models.json.sqlite') })
+  t.after(async () => {
+    if (runtime.child.exitCode === null) { runtime.child.kill('SIGKILL'); await runtime.exited }
+    await rm(directory, { recursive: true, force: true })
+  })
+  await assert.rejects(runtime.ready, /Client and execution databases must be different files/)
+  assert.deepEqual(await readdir(directory), [])
+})
 
 for (const [entry, args] of [['client-main', []], ['anybox-main', ['client']]]) {
   test(`${entry} opens only the client, including application restore, with no executor imports or subprocesses`, { timeout: 20000 }, async t => {

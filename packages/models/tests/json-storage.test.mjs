@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { once } from 'node:events'
-import { mkdtemp, readFile, rm, symlink, writeFile, access } from 'node:fs/promises'
+import { mkdtemp, readFile, rm, stat, symlink, writeFile, access } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
 import { test } from 'node:test'
 import { Context, FiberState } from '@nya/core'
 import { createModelsJsonStoreComponent, createModelsStoreComponent } from '../dist/index.js'
@@ -38,12 +39,17 @@ async function edit(path, mutate) {
   await writeFile(path, JSON.stringify(value, null, 2) + '\n')
 }
 
-test('the next JSON save compacts old v3 history without losing duplicate revisions or pinned versions', async t => {
-  const { path } = await temporary(t), first = await open(path)
-  await first.store.commit(initial())
-  await first.root.fiber.dispose()
+function v3Snapshot() {
+  return {
+    schemaVersion: 3, providers: [provider()], models: [model()], providerSettings: [providerSettings()], modelSettings: [localModelSettings()],
+    sources: [], syncStates: [], credentialIntents: [], tombstones: { providerSettings: [], modelSettings: [] },
+    history: { providers: [provider()], models: [model()], providerSettings: [providerSettings()], modelSettings: [localModelSettings()], retiredConnections: [] },
+  }
+}
+
+test('v3 migration backs up original bytes and moves all catalog revisions to SQLite without losing pinned versions', async t => {
+  const { path } = await temporary(t), snapshot = v3Snapshot()
   // Reproduce old full-directory refreshes with identical content but distinct version IDs.
-  const snapshot = JSON.parse(await readFile(path, 'utf8'))
   const source = { kind: 'external', sourceId: 'catalog', providerId: 'upstream', sourceVersion: 'v1' }
   snapshot.providers[0].source = source
   snapshot.history.providers = snapshot.providers
@@ -54,20 +60,40 @@ test('the next JSON save compacts old v3 history without losing duplicate revisi
   snapshot.models = [snapshot.history.models.at(-1)]
   const original = JSON.stringify(snapshot, null, 2) + '\n'
   await writeFile(path, original)
-  const second = await open(path)
-  assert.equal(await readFile(path, 'utf8'), original)
-  await second.store.commit({})
-  await second.root.fiber.dispose()
+  const first = await open(path)
+  assert.deepEqual(first.store.modelHistory('m'), snapshot.history.models)
+  await first.root.fiber.dispose()
+  assert.deepEqual(await readFile(path + '.v3.bak'), Buffer.from(original))
   const saved = await readFile(path, 'utf8')
   assert.ok(saved.length < original.length)
-  assert.deepEqual(JSON.parse(saved), snapshot)
+  const config = JSON.parse(saved)
+  assert.equal(config.schemaVersion, 4)
+  assert.deepEqual(Object.keys(config).sort(), ['modelSettings', 'providerSettings', 'schemaVersion', 'storeId'])
+  assert.doesNotMatch(saved, /existing-slot|original-scope|credentialRef|restoreScopeId|historyScopeEpoch/)
   assert.ok(saved.includes('"modelSettings": [\n    {\n'))
   const reopened = await open(path)
   assert.deepEqual(reopened.store.modelHistory('m'), snapshot.history.models)
   assert.equal(reopened.store.modelSettings('m').modelDefinitionVersionId, 'm-v1')
+  assert.deepEqual(reopened.store.modelVersion('m-v1'), snapshot.history.models[0])
+  assert.deepEqual(reopened.store.modelsForProvider('p'), snapshot.models)
 })
 
-test('JSON is authoritative and reopening manual capability and parameter edits creates one new immutable version', async t => {
+test('pending edits to user definitions in a v3 file become revisions exactly once during migration', async t => {
+  const { path } = await temporary(t), snapshot = v3Snapshot()
+  snapshot.providers[0].name = 'Renamed provider'
+  snapshot.models[0].limits = { context: 8192 }
+  await writeFile(path, JSON.stringify(snapshot))
+  const first = await open(path)
+  assert.equal(first.store.provider('p').name, 'Renamed provider')
+  assert.deepEqual(first.store.model('m').limits, { context: 8192 })
+  await first.root.fiber.dispose()
+  const { store } = await open(path)
+  assert.deepEqual(store.providerHistory('p'), [provider(), store.provider('p')])
+  assert.deepEqual(store.modelHistory('m'), [model(), store.model('m')])
+  assert.equal(store.modelSettings('m').modelDefinitionVersionId, 'm-v1')
+})
+
+test('reopening manual JSON capability and parameter edits creates one new immutable version', async t => {
   const { path } = await temporary(t), first = await open(path)
   await first.store.commit(initial())
   await first.root.fiber.dispose()
@@ -113,7 +139,7 @@ test('manual endpoint edits rotate account scope while renames preserve it and c
   assert.equal(await readFile(path, 'utf8'), before)
 })
 
-test('failed JSON batches preserve the complete file and admitted commits finish before close releases ownership', async t => {
+test('failed batches preserve JSON and SQLite and admitted commits finish before close releases ownership', async t => {
   const { path } = await temporary(t), first = await open(path)
   await first.store.commit(initial())
   const before = await readFile(path, 'utf8')
@@ -129,7 +155,29 @@ test('failed JSON batches preserve the complete file and admitted commits finish
   await first.root.fiber.dispose(); await committing
   const second = await open(path); t.after(() => second.root.fiber.dispose())
   assert.equal(second.store.providerSettings('p').name, 'Committed')
+  assert.deepEqual(second.store.intents(), [])
+  assert.deepEqual(second.store.modelSettingsHistory('m'), [localModelSettings()])
   await assert.rejects(first.store.commit({}), { code: 'closed' })
+})
+
+test('definition, synchronization and credential journal writes leave the editable file untouched', async t => {
+  const { path } = await temporary(t), { root, store } = await open(path)
+  await store.commit(initial())
+  const bytes = await readFile(path), before = await stat(path, { bigint: true })
+  const changed = { ...model(), name: 'Updated definition', revision: 2, versionId: 'm-v2' }
+  const sync = { providerId: 'p', state: 'pending', targetSourceVersion: 'new', syncedSourceVersion: null }
+  const intent = { id: 'cleanup', providerId: 'p', slotId: 'orphan', createdAt: '2026-01-02' }
+  await store.commit({ models: [{ record: changed, expectedRevision: 1 }], syncStates: [sync], addIntents: [intent] })
+  await root.fiber.dispose()
+  const after = await stat(path, { bigint: true })
+  assert.equal(after.ino, before.ino)
+  assert.equal(after.mtimeNs, before.mtimeNs)
+  assert.deepEqual(await readFile(path), bytes)
+  const reopened = await open(path)
+  assert.deepEqual(reopened.store.modelHistory('m'), [model(), changed])
+  assert.deepEqual(reopened.store.syncState('p'), sync)
+  assert.deepEqual(reopened.store.intents(), [intent])
+  assert.deepEqual(reopened.store.modelSettings('m'), localModelSettings())
 })
 
 test('external edits made while active are preserved and writes refuse to overwrite them', async t => {
@@ -148,6 +196,7 @@ test('external edits made while active are preserved and writes refuse to overwr
 test('deletion preserves immutable history and cleanup intents without allowing manual resurrection', async t => {
   const { path } = await temporary(t), first = await open(path)
   await first.store.commit(initial())
+  const active = await readFile(path)
   const intent = { id: 'retired', providerId: 'p', slotId: 'existing-slot', createdAt: '2026-01-02' }
   await first.store.commit({ deleteProviderSettings: { id: 'p', expectedRevision: 1 }, addIntents: [intent] })
   await first.root.fiber.dispose()
@@ -159,7 +208,7 @@ test('deletion preserves immutable history and cleanup intents without allowing 
   assert.deepEqual(second.store.intents(), [intent])
   await assert.rejects(second.store.commit(initial()), { code: 'conflict' })
   await second.root.fiber.dispose()
-  await edit(path, value => { value.providerSettings.push(providerSettings()); value.modelSettings.push(localModelSettings()) })
+  await writeFile(path, active)
   await assert.rejects(open(path))
 })
 
@@ -197,8 +246,13 @@ test('JSON v1 upgrades by provider ID and preserves the live model ID, scope, re
   assert.equal(store.syncState('p').state, 'ready')
   await root.fiber.dispose()
   const snapshot = JSON.parse(await readFile(path, 'utf8'))
-  assert.equal(snapshot.schemaVersion, 3)
-  assert.deepEqual(snapshot.history.retiredConnections, [legacy.history.connections[2]])
+  assert.equal(snapshot.schemaVersion, 4)
+  assert.equal(snapshot.history, undefined)
+  const db = new DatabaseSync(path + '.sqlite', { readOnly: true })
+  try {
+    const retired = db.prepare('SELECT record FROM retired_provider_settings').all().map(row => JSON.parse(row.record))
+    assert.deepEqual(retired, [legacy.history.connections[2]])
+  } finally { db.close() }
   const reopened = await open(path)
   assert.deepEqual(reopened.store.providerSettings('p'), setting)
 })
@@ -242,11 +296,14 @@ test('JSON v2 requires exactly one enabled option among old presets and retires 
   assert.deepEqual(store.modelSettingsHistory('m').filter(record => record.runtimeModelId === baseline.id).map(record => record.enabled), [true, false])
   await root.fiber.dispose()
   const migrated = JSON.parse(await readFile(path, 'utf8'))
-  assert.equal(migrated.schemaVersion, 3)
-  assert.deepEqual(migrated.tombstones.modelSettings, [baseline.id])
+  assert.equal(migrated.schemaVersion, 4)
+  assert.deepEqual(migrated.modelSettings.map(row => row.runtimeModelId), [preset.id])
+  const reopened = await open(path)
+  assert.equal(reopened.store.runtimeModelSettings(baseline.id), undefined)
+  assert.equal(reopened.store.modelRuntimeIdExists(baseline.id), true)
 })
 
-test('JSON enforces one settings record per model, pinned definitions and sync guards atomically', async t => {
+test('the config store enforces one settings record per model, pinned definitions and sync guards atomically', async t => {
   const { path } = await temporary(t), { root, store } = await open(path); t.after(() => root.fiber.dispose())
   await store.commit(initial())
   await assert.rejects(store.commit({ modelSettings: [{ record: { ...localModelSettings(), runtimeModelId: 'duplicate', versionId: 'duplicate-v1' }, expectedRevision: null }] }))
@@ -283,9 +340,10 @@ test('malformed and structurally invalid JSON remains untouched and does not fal
   await writeFile(path, '{ invalid JSON')
   await assert.rejects(open(path, { legacyPath }))
   assert.equal(await readFile(path, 'utf8'), '{ invalid JSON')
-  const cleanPath = path + '.valid', first = await open(cleanPath)
+  await rm(path)
+  const first = await open(path)
   await first.store.commit(initial()); await first.root.fiber.dispose()
-  const clean = await readFile(cleanPath, 'utf8'), invalidBytes = Buffer.from(clean)
+  const clean = await readFile(path, 'utf8'), invalidBytes = Buffer.from(clean)
   invalidBytes[invalidBytes.indexOf('Local model')] = 0xff
   await writeFile(path, invalidBytes)
   await assert.rejects(open(path, { legacyPath }))
@@ -298,7 +356,7 @@ test('malformed and structurally invalid JSON remains untouched and does not fal
   assert.equal(await readFile(path, 'utf8'), before)
 })
 
-test('unknown native extensions imported to JSON remain readable and upgrade later without rewriting their historical parameters', async t => {
+test('unknown native extensions remain readable and upgrade later without rewriting their historical parameters', async t => {
   const { path, legacyPath } = await temporary(t), oldRoot = new Context()
   await oldRoot.installComponent(createModelsStoreComponent({ path: legacyPath }))
   const data = initial()
@@ -313,11 +371,12 @@ test('unknown native extensions imported to JSON remain readable and upgrade lat
   assert.equal(second.store.runtimeModelSettings('s').id, before.id)
   assert.deepEqual(second.store.runtimeModelSettings('s').parameters, { protocolId: 'custom', formatVersion: 1, value: { temperature: 0, future: false } })
   const stored = JSON.parse(await readFile(path, 'utf8'))
-  assert.deepEqual(stored.history.modelSettings[0].parameters, before.parameters)
+  assert.deepEqual(stored.modelSettings[0].parameters, second.store.runtimeModelSettings('s').parameters)
+  assert.deepEqual(second.store.modelSettingsHistory('m')[0].parameters, before.parameters)
   await second.root.fiber.dispose()
 })
 
-test('manual capability structure errors reject the whole edit while preserving the source file', async t => {
+test('invalid manual capabilities roll back provider and model edits together and preserve the edited file', async t => {
   const { path } = await temporary(t), first = await open(path)
   await first.store.commit(initial()); await first.root.fiber.dispose()
   const clean = await readFile(path, 'utf8')
@@ -328,6 +387,7 @@ test('manual capability structure errors reject the whole edit while preserving 
     { support: 'supported', budget: { min: 20, max: 10 } },
   ]) {
     const document = JSON.parse(clean)
+    document.providerSettings[0].baseUrl = 'https://changed.invalid'
     document.modelSettings[0].name = 'Should not commit'
     document.modelSettings[0].capabilities.reasoning = reasoning
     await writeFile(path, JSON.stringify(document))
@@ -335,6 +395,10 @@ test('manual capability structure errors reject the whole edit while preserving 
     await assert.rejects(open(path))
     assert.equal(await readFile(path, 'utf8'), before)
   }
+  await writeFile(path, clean)
+  const { store } = await open(path)
+  assert.deepEqual(store.providerSettingsHistory('p'), [providerSettings()])
+  assert.deepEqual(store.modelSettingsHistory('m'), [localModelSettings()])
 })
 
 test('the JSON store holds exclusive ownership across aliases and rejects reserved storage paths', async t => {

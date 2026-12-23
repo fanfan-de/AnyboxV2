@@ -7,7 +7,7 @@ import { test } from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
 import { Context } from '@nya/core'
-import { createChatCompletionsProtocolComponent, createModelsComponent, createModelsJsonStoreComponent, createModelsVaultComponent } from '@anybox/models'
+import { createChatCompletionsProtocolComponent, createModelsComponent, createModelsConfigStoreComponent, createModelsVaultComponent } from '@anybox/models'
 import { createLocalWebHost } from '../packages/distribution/dist/composition/local-web.js'
 import { parseHarnessServerConfig } from '../packages/app-harness/dist/server-config.js'
 import { parsePersonalAgentServerConfig } from '../packages/app-personal-agent/dist/server-config.js'
@@ -76,7 +76,7 @@ async function openMcpServer(label, useEvents) {
 async function seed(config, openEntry) {
   const root = new Context()
   try {
-    await root.installComponent(createModelsJsonStoreComponent({ path: config.modelsConfigPath }))
+    await root.installComponent(createModelsConfigStoreComponent({ path: config.modelsConfigPath }))
     await root.installComponent(createModelsVaultComponent({ namespace: config.credentialNamespace, openEntry }))
     await root.installComponent(createModelsComponent())
     await root.installComponent(createChatCompletionsProtocolComponent())

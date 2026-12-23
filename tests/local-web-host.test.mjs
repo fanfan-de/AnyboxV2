@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { mkdtemp, rm } from 'node:fs/promises'
+import { access, mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createServer } from 'node:http'
@@ -86,6 +86,16 @@ test('local Web shares exactly one root while keeping storage, targets and appli
     assert.equal(host.root.get('personal-agent.models.settings'), personalModels)
     const urls = [host.url, host.execution.url]
     await Promise.all([host.close(), host.close()])
+    const storeIds = new Set()
+    for (const [config, expectedModels] of [[f.config, ['default']], [personalConfig, []]]) {
+      await access(config.modelsConfigPath + '.sqlite')
+      const editable = JSON.parse(await readFile(config.modelsConfigPath, 'utf8'))
+      assert.equal(editable.schemaVersion, 4)
+      assert.deepEqual(editable.modelSettings.map(model => model.id), expectedModels)
+      assert.equal('history' in editable, false)
+      storeIds.add(editable.storeId)
+    }
+    assert.equal(storeIds.size, 2)
     for (const url of urls) await assert.rejects(fetch(url))
     await reopen(f.client.path); await reopen(f.config.harnessDatabasePath); await reopen(personalConfig.harnessDatabasePath)
   } finally { await host?.close(); await rm(directory, { recursive: true, force: true }) }

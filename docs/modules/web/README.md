@@ -10,7 +10,7 @@ Anybox Harness 的三栏工作区、目录树与文件标签由这些组件的�
 
 浏览器内部的 `web/session-menu.ts` 管理会话行三个点触发的悬浮操作菜单，包括视口定位、键盘焦点与临时监听清理；它由工作区创建和销毁，不新增 Nya 组件或服务。行为验证位于 `tests/session-menu.test.mjs`。
 
-Anybox Harness 的模型设置由 `web/models-client.ts` 管理。模型能力、推理档位、模式及预算范围只读展示，实际原生生成参数仍可编辑。能力修正需停止所属执行设备的 Agent，在实际 Models JSON 配置中修改，再重新启动；界面保存也写入同一配置文件。界面与草稿规则见[Web 客户端设计](../../web-client-design.md)，格式及生效步骤见[模型 JSON 配置](../../harness-server-deployment.md#模型-json-配置)。浏览器控制器不新增组件。
+Anybox Harness 的模型设置由 `web/models-client.ts` 管理。模型能力、推理档位、模式及预算范围只读展示，实际原生生成参数仍可编辑。能力修正需停止所属执行设备的 Agent，在配套的 JSON 编辑文件中修改，再重新启动。界面保存通过 Models 写入配置库。界面与草稿规则见[Web 客户端设计](../../web-client-design.md)，格式及生效步骤见[模型 JSON 配置](../../harness-server-deployment.md#模型-json-配置)。浏览器控制器不新增组件。
 
 | 组件 | 职责 |
 | --- | --- |

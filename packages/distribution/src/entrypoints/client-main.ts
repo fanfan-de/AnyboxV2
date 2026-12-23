@@ -1,7 +1,7 @@
 import type { Context } from '@nya/core'
 import { createDirectoryPickerComponent, directoryPickerCapabilityId, directoryPickerCapabilityVersion, directoryPickerServiceKey, directoryPickerSupported } from '@anybox/directory-picker'
 import { pathToFileURL } from 'node:url'
-import { join, resolve } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 import { createClientHost as createApplicationClientHost } from '@anybox/host/client'
 import { readApplicationTrustPolicy } from '@anybox/host/package-management/policy'
 import type { ApplicationTrustPolicy } from '@anybox/host/package-management/policy'
@@ -13,6 +13,7 @@ import { parsePersonalAgentServerConfig } from '@anybox/app-personal-agent/serve
 import type { HarnessClientRuntimeOptions } from '@anybox/app-harness/client/runtime'
 import type { ApplicationRegistration } from '@anybox/application-api/nya'
 import { defaultModelsConfigPath } from '@anybox/app-harness/server-config'
+import { modelsConfigStoragePaths } from '@anybox/models/config-paths'
 import { describeError } from './error-report.js'
 import { installProcessShutdown } from './process-shutdown.js'
 
@@ -59,9 +60,10 @@ export async function main(args: readonly string[] = process.argv.slice(2)) {
   const database = process.env.ANYBOX_CLIENT_DATABASE ?? './data/client.sqlite'
   const profile = await cliClientProfile(database)
   const path = profile?.path ?? database
-  const legacyModelsPath = process.env.ANYBOX_MODELS_DATABASE ?? './data/models.sqlite'
-  const forbidden = [process.env.ANYBOX_HARNESS_DATABASE ?? './data/harness.sqlite', legacyModelsPath,
-    process.env.ANYBOX_MODELS_CONFIG ?? defaultModelsConfigPath(legacyModelsPath), process.env.ANYBOX_MODELS_CATALOG_DATABASE ?? './data/models-catalog.sqlite']
+  const legacyModelsPath = process.env.ANYBOX_MODELS_DATABASE?.trim() ?? './data/models.sqlite'
+  const forbidden = [process.env.ANYBOX_HARNESS_DATABASE?.trim() ?? './data/harness.sqlite', legacyModelsPath,
+    ...modelsConfigStoragePaths(process.env.ANYBOX_MODELS_CONFIG?.trim() ?? defaultModelsConfigPath(legacyModelsPath)),
+    process.env.ANYBOX_MODELS_CATALOG_DATABASE?.trim() ?? join(dirname(legacyModelsPath), 'models-catalog.sqlite')]
   if (forbidden.some(other => resolve(other) === resolve(path))) throw new Error('Client and execution databases must be different files')
   const port = Number(process.env.ANYBOX_WEB_PORT ?? 3000)
   if (!Number.isInteger(port) || port < 0 || port > 65535) throw new Error('Invalid client port')

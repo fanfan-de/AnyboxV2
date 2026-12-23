@@ -9,7 +9,7 @@ Models 负责统一模型定义、提供方设置、可执行配置、系统凭�
 | 组件 | 提供的服务或注册项 | 说明 |
 | --- | --- | --- |
 | [Models 协调服务](models.md) | `models`、`models.settings`、`models.protocols`、`models.source-data` | 查询、配置、来源接纳、协议代、execution 与单次生成所有权 |
-| [JSON 配置存储](json-store.md) | `models.store` | Anybox Harness 当前提供方；独占 JSON、原子保存、不可变版本与凭据操作日志 |
+| [配置库与停机编辑](json-store.md) | `models.store` | 两款应用各自独占 SQLite 配置库，支持旧数据迁入与轻量 JSON 编辑 |
 | [SQLite 配置存储](store.md) | `models.store` | 可替换提供方及旧配置读取；独占 SQLite、不可变版本、CAS 与迁移 |
 | [系统凭据](vault.md) | `models.vault` | 系统安全存储、按槽串行及实际退出等待 |
 | [目录来源](catalog-source.md) | `models.catalog-source` | 匿名获取并规范化 models.dev 数据 |
@@ -39,7 +39,7 @@ flowchart TD
 
 箭头表示服务提供方向。组件全部安装在应用的同一个 Nya 根上；这是文档按职责组织的模块，不是新增 Context。各 `apply(ctx, config, deps)` 使用当前依赖快照，资源清理由 Effect 和 Nya 依赖顺序驱动。
 
-当前模型配置使用独占 JSON 文件，目录缓存和业务数据分别独占 SQLite 连接；配置 JSON、旧配置导入库、目录缓存库和业务库路径不可相同。可替换的 SQLite 配置提供方同样要求排他所有权。Key 值仅在 Vault 与私有 execution 中存在。Models 保存非秘密引用与 `historyScopeEpoch`；原生增量记录交由受信 Session 保存。原生事件可能包含签名、加密 continuation 或工具 ID，浏览器只能消费宿主生成的白名单展示投影。
+各应用的模型配置、目录缓存和业务数据分别独占 SQLite 连接。配置库、编辑文件、备份、旧配置导入库、目录缓存库和业务库路径必须分开。可替换的 SQLite 配置提供方同样要求排他所有权。Key 值仅在 Vault 与私有 execution 中存在。Models 保存非秘密引用与 `historyScopeEpoch`；原生增量记录交由受信 Session 保存。原生事件可能包含签名、加密 continuation 或工具 ID，浏览器只能消费宿主生成的白名单展示投影。
 
 ## 核心数据关系
 
@@ -51,13 +51,13 @@ flowchart TD
 
 包要求 Node.js 22.13+。当前宿主在打开所选执行端 Agent 时调用 [installHarnessServerModels](../../../packages/app-harness/src/server-models.ts)，一般装配关系为：
 
-1. 安装 `createModelsJsonStoreComponent({ path })`、`createModelsVaultComponent({ namespace })` 和 `createModelsComponent()`，等待 Nya 激活；需要 SQLite 配置提供方时替换为 `createModelsStoreComponent({ path })`。
+1. 安装 `createModelsConfigStoreComponent({ path })`、`createModelsVaultComponent({ namespace })` 和 `createModelsComponent()`，等待 Nya 激活；独立宿主仅需 SQLite 时替换为 `createModelsStoreComponent({ path })`。
 2. 安装需要的协议组件。没有驱动时仍可查看和保存非秘密配置，执行保持不可用。
 3. 按需安装来源、独立缓存和 `createModelsCatalogComponent()`。目录故障不应成为已配置模型执行的实时依赖。
 4. 用根控制面的 `context.get()` 获取当前 `models.settings` / `models`；配置提供方后通过 `models.list()` 选择可执行模型 ID。
 5. 原生执行先获取协议代租约，再 `models.openNative({ modelId, lease })`；宿主记录 `prepareExchange()` 的意图后调用 `start()`，结束时等待 `execution.close()` 并释放租约。单次纯文本可直接 `models.generateText({ modelId, instruction?, input, signal? })`，该操作自行捕获协议代、关闭 execution 并释放租约后才结算。
 
-Anybox Harness 和 Personal Agent 各自在执行端保存模型设置。首次启动接纳 models.dev 目录。在模型管理中选中尚未配置或待填写 Key 的提供方，右列打开 API 设置。保存并完成认证后，系统自动准备适用模型，左列进入该提供方的模型列表。已配置的提供方在左列置顶，可直接进入模型列表并从右列编辑 API 设置。通用 Models 管理 API 支持受信用户定义。已有配置、模型 ID、凭据引用和历史按 JSON 存储迁移保留，稳定的 `default` 配置可作为启动后备。 [JSON 存储迁移](json-store.md#sqlite-导入与兼容)
+Anybox Harness 和 Personal Agent 各自在执行端保存模型设置。首次启动接纳 models.dev 目录。在模型管理中选中尚未配置或待填写 Key 的提供方，右列打开 API 设置。保存并完成认证后，系统自动准备适用模型，左列进入该提供方的模型列表。已配置的提供方在左列置顶，可直接进入模型列表并从右列编辑 API 设置。通用 Models 管理 API 支持受信用户定义。已有配置、模型 ID、凭据引用和历史按配置库迁移规则保留，稳定的 `default` 配置可作为启动后备。 [配置库迁移](json-store.md#sqlite-导入与兼容)
 
 完整关闭由应用宿主 `close()` 负责；运行期停止所选 Agent 时，由应用控制器卸载其 Models 组件。Models 停止准入、取消并等待初始化、请求、execution、来源接纳与配置写入退出，底层存储随后关闭。关闭后的门面不可复用；重新启动需重新装配。
 

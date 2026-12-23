@@ -16,6 +16,6 @@ npm run personal-agent
 
 首次使用时，在设置中选择执行设备，在「模型管理」中配置模型服务。点击左侧头像打开该设备上对应 Agent 的唯一 Session。顶部是该设备的主 Agent，其他 Agent 在下方。执行端首次打开对话时自动准备该 Agent 的工作目录。在「Agent 管理」中创建或编辑 Agent 时，直接填写该 Agent 自己的「Prompt」。详见 [Agent 目录](../../docs/modules/personal-agent/agent-directory.md)和[Session 子链与模型上下文](../../docs/modules/personal-agent/history.md)。
 
-旧版任务、对话和成果保留在原客户端数据库。新版工作区使用 Harness 原生会话与 Run 格式。模型配置继续使用 Personal Agent 的 JSON 和对应的系统 Vault。
+旧版任务、对话和成果保留在原客户端数据库。新版工作区使用 Harness 原生会话与 Run 格式。Personal Agent 独占[模型配置库和配套编辑文件](../../docs/modules/personal-agent/runtime.md#数据与凭据)，沿用原系统 Vault 命名空间。
 
 角色、资源边界、组件手册及验证入口见 [Personal Agent 手册](../../docs/modules/personal-agent/README.md)。

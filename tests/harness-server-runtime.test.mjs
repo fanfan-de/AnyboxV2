@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { Context, FiberState } from '@nya/core'
+import { modelsConfigStoragePaths } from '@anybox/models/config-paths'
 import { createLocalSqliteComponent } from '../packages/storage-sqlite/dist/sqlite.js'
 import { createApplicationRuntime } from '../packages/application-api/dist/nya.js'
 import { createHarnessServerRuntime } from '../packages/app-harness/dist/server-runtime.js'
@@ -36,6 +37,7 @@ test('harness server owns its full installation and reopening preserves data in 
   const workerDirectory = `${config.harnessDatabasePath}.computer-worker`
   assert.equal(runtime.inspect(), 'disabled')
   assert.equal(existsSync(config.modelsDatabasePath), false)
+  for (const path of modelsConfigStoragePaths(config.modelsConfigPath)) assert.equal(existsSync(path), false)
   await runtime.open()
   assert.equal(runtime.inspect(), 'active')
   assert.equal(root.get('app.activity'), undefined, 'business startup requires no Anybox activity service')
@@ -206,6 +208,6 @@ test('the Harness runtime and standalone core gate the bound writer before insta
   await assert.rejects(installHarnessServerCore(root, { agents, serviceBindings }), { code: 'schema-version' })
   assert.deepEqual(calls, [[3, 'agent'], [3, 'agent']])
   assert.equal(root.get('models'), undefined)
-  assert.equal(existsSync(config.modelsConfigPath), false)
+  for (const path of modelsConfigStoragePaths(config.modelsConfigPath)) assert.equal(existsSync(path), false)
   assert.equal(root.get('harness.execution-environments'), undefined)
 })

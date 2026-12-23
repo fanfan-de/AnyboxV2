@@ -52,7 +52,7 @@ Run 先检查幂等键，再由协议应用绑定通过 `models.openNative()` �
 
 Prompt 支持草稿、不可变发布版本及 Agent 绑定，用途为 `agent-instruction`、`task-template`、`context`；`task-template` 必须恰含一个 `{{input}}`。编辑、发布后还需绑定；Session 首次接受固定初始 instruction/context，所有根分支与后代沿用原记录。当前 task-template 仅处理每个新 Run 的原始输入一次；应用新初始指令需新会话。身份与授权由受信宿主提供，不能信任客户端自报 `actorId`。详见 [Prompt 管理](docs/prompt-management-design.md)。
 
-旧 Models SQLite 的原生参数 schema v3 迁移继续用于兼容读取，当前 harness server 首次装配时将旧配置完整导入 `models.json`；业务 run-state 沿用独立迁移账本。升级真实数据前先关闭旧 harness server 并备份配置、业务数据库及附件，导入后将 JSON 一并纳入备份；迁移任一失败阻止运行，回退代码须恢复升级前备份。模型参数改为版本化原生结构；成功修改 Key、地址或认证范围后不能继续旧父链，改名不影响续接。
+升级前先正常停服并备份数据。Models 与业务库分别迁移，具体文件和回退条件见[模型配置升级与备份](docs/harness-server-deployment.md#模型配置升级与备份)。模型参数使用版本化原生结构。成功修改 Key、地址或认证范围后不能继续旧父链，改名不影响续接。
 
 ## 模型配置与凭据
 
@@ -62,7 +62,7 @@ harness server 装配在 Models 启用后安装 Responses、标准 Chat Completi
 
 DeepSeek 使用标准 Chat Completions。通用参数支持互斥的 `max_tokens` / `max_completion_tokens`，以及显式 `thinking: { type: 'disabled' | 'enabled' }`；省略时沿用服务商默认。宿主显式注入旧 `deepseek-chat-completions` 读取转换；包不硬编码 DeepSeek。旧连接存储身份、Key 引用与历史账本保留，当前 Settings 展示标准协议，后续连接修改沿用原存储身份及既有 epoch 规则。新配置参数和原生 Run 记录使用 `chat-completions`，旧原生历史不改写，满足其余恢复条件时可续接；未知参数转换失败保留原 value 为只读待迁移状态。接口依据见 [DeepSeek Chat Completions API](https://api-docs.deepseek.com/api/create-chat-completion/)。Responses 使用 `store: false`，原生 reasoning、phase 与函数续轮记录由 Session 受信持久化，执行时由私有 execution 恢复。Responses web_search 和 Anthropic web_search_20250305 默认关闭，显式声明能力后可在参数表单启用；Anthropic pause_turn 自动续轮。
 
-Models 默认独占 `./data/models.json`，直接保存非秘密配置、历史、凭据引用与清理日志。首次 JSON 不存在时完整导入旧 `models.sqlite`，保留旧库；已有 JSON 为当前权威，不与 harness server 数据库或目录缓存共用路径。停止 Agent 后可编辑当前配置，启动时校验并生成新版本；运行中外部修改会使后续保存报告冲突。完整结构见 [JSON 配置存储](docs/modules/models/json-store.md)。密钥保存在 macOS Keychain、Windows Credential Manager 或 Linux Secret Service，系统存储不可用时返回固定 `credential-unavailable`，仍可查看非秘密配置，不回退到明文或 SQLite。管理读取、Run 快照和错误均不返回密钥。服务名不是权限边界，`models.settings` 只交给受信宿主。
+Anybox Harness 默认将配置与完整历史保存在 `./data/models.json.sqlite`。`./data/models.json` 仅供停机编辑当前设置，备份时须同时保留配套数据库。文件结构、旧数据兼容及运行时冲突处理见 [Models 配置存储](docs/modules/models/json-store.md)。密钥保存在 macOS Keychain、Windows Credential Manager 或 Linux Secret Service，系统存储不可用时返回固定 `credential-unavailable`，仍可查看非秘密配置，不回退到明文或 SQLite。管理读取、Run 快照和错误均不返回密钥。服务名不是权限边界，`models.settings` 只交给受信宿主。
 
 公开来源匿名读取 [models.dev](https://models.dev) 的完整 JSON，使用独立 `models-catalog.sqlite` 缓存。启动优先采用 Models 配置库已接纳的来源，再使用有效缓存或随包离线快照；成功检查（含 304）24 小时后过期，失败一小时后重试，手动刷新可立即检查。来源接纳到统一 Provider/Model 定义后，给新增的适用模型补齐本地设置；已有提供方设置、模型配置和在途 execution 保持固定，来源移除后已配置模型仍可用。能力、价格和限制带显式来源，未知字段保持未知。
 
@@ -92,8 +92,8 @@ Computer worker 安装 `tools.apply-patch`，通过[内置工具目录](docs/mod
 | --- | --- |
 | `ANYBOX_WEB_PORT` | `3000`，客户端本机端口 |
 | `ANYBOX_HARNESS_DATABASE` | `./data/harness.sqlite`，业务数据 |
-| `ANYBOX_MODELS_CONFIG` | 当前 Models JSON 配置，默认 `./data/models.json`；未设置时从旧 Models 路径派生 `.json` 路径 |
-| `ANYBOX_MODELS_DATABASE` | `./data/models.sqlite`，仅 JSON 不存在时的旧配置导入源 |
+| `ANYBOX_MODELS_CONFIG` | 停机编辑文件，默认 `./data/models.json`。配置库在该路径后追加 `.sqlite` |
+| `ANYBOX_MODELS_DATABASE` | 旧配置导入源，默认 `./data/models.sqlite`。仅首次装配且没有 JSON 时读取 |
 | `ANYBOX_MODELS_CATALOG_DATABASE` | 默认在旧 Models 路径旁的 `models-catalog.sqlite`，不能与配置文件或其他库共用文件及文件别名 |
 | `ANYBOX_MODELS_NAMESPACE` | `anybox.models`，系统凭据命名空间 |
 

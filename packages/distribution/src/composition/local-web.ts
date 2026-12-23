@@ -9,6 +9,7 @@ import type { DefaultClientHostOptions } from '../entrypoints/client-main.js'
 import { createHarnessServer } from './harness-server.js'
 import type { HarnessServerOptions } from './harness-server.js'
 import { createLocalPairingOptions } from '../entrypoints/local-pairing.js'
+import { assertSeparateStoragePaths } from './storage-paths.js'
 
 /** Explicit resource identities, not Contexts, security boundaries or another dependency graph. */
 export const localExecutionServiceBindings: Readonly<Record<string, string>> = Object.freeze({
@@ -25,6 +26,7 @@ export async function createLocalWebHost(options: {
   readonly execution?: { readonly config: HarnessServerConfig; readonly options?: HarnessServerOptions }
   readonly onExecutionError?: (error: unknown) => void
 }) {
+  if (options.execution) assertSeparateStoragePaths(options.execution.config, options.client.path)
   const root = new Context()
   let execution: Awaited<ReturnType<typeof createHarnessServer>> | undefined
   let client: Awaited<ReturnType<typeof createClientHost>> | undefined

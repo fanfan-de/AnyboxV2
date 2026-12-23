@@ -26,16 +26,16 @@
 
 ## 数据与凭据
 
-Personal Agent 与 Anybox Harness 各自持有执行 SQLite、Models JSON、目录缓存、图片目录、Computer worker 和系统 Vault 命名空间。Personal Agent 客户端拥有独立的设备连接表和凭据作用域。默认执行宿主可用同一监听器和实例身份承载两个应用。Nya 服务按资源归属绑定，组件通过本轮依赖找到所属资源。
+Personal Agent 与 Anybox Harness 各自持有执行 SQLite、Models 配置库及编辑文件、目录缓存、图片目录、Computer worker 和系统 Vault 命名空间。Personal Agent 客户端拥有独立的设备连接表和凭据作用域。默认执行宿主可用同一监听器和实例身份承载两个应用。Nya 服务按资源归属绑定，组件通过本轮依赖找到所属资源。
 
-应用沿用 Personal Agent 已有的 Models JSON 路径和模型 Vault 命名空间。原 0.1 对话、任务、文本 Run、委派、成果和偏好记录仍保存在原客户端业务库的 `personal_agent_*` 表中。0.2 使用原生 Session/Run 数据模型，旧文本历史保留原有语义，当前工作区没有这些旧记录的浏览、迁入或继续执行入口。
+应用沿用 Personal Agent 已有的 Models JSON 路径和模型 Vault 命名空间。默认配置库为 `personal-agent-models.json.sqlite`，从旧 JSON 迁入时保留 `personal-agent-models.json.v3.bak`。执行端的[升级与备份](../../harness-server-deployment.md#模型配置升级与备份)步骤同样适用于本应用。原 0.1 对话、任务、文本 Run、委派、成果和偏好记录仍保存在原客户端业务库的 `personal_agent_*` 表中。0.2 使用原生 Session/Run 数据模型，旧文本历史保留原有语义，当前工作区没有这些旧记录的浏览、迁入或继续执行入口。
 
 | Node 配置 | 默认值与用途 |
 | --- | --- |
 | `ANYBOX_PERSONAL_AGENT_DATABASE` | `npm run personal-agent` 的客户端库，默认 `./data/personal-agent.sqlite` |
 | `ANYBOX_PERSONAL_AGENT_EXECUTION_DATABASE` | 新工作区的执行库，默认同一数据目录内 `personal-agent-execution.sqlite` |
 | `ANYBOX_PERSONAL_AGENT_IMAGE_ASSETS_DIRECTORY` | 图片字节目录，默认为执行库路径加 `.images` |
-| `ANYBOX_PERSONAL_AGENT_MODELS_CONFIG` | Models 配置，默认同一数据目录内 `personal-agent-models.json` |
+| `ANYBOX_PERSONAL_AGENT_MODELS_CONFIG` | 停机编辑文件，默认同一数据目录内 `personal-agent-models.json`。配置库在该路径后追加 `.sqlite` |
 | `ANYBOX_PERSONAL_AGENT_MODELS_DATABASE` | 先前的 Models SQLite 导入路径，默认同一数据目录内 `personal-agent-models.sqlite` |
 | `ANYBOX_PERSONAL_AGENT_MODELS_CATALOG_DATABASE` | 公开目录缓存，默认同一数据目录内 `personal-agent-models-catalog.sqlite` |
 | `ANYBOX_PERSONAL_AGENT_MODELS_NAMESPACE` | 系统 Vault 命名空间，Node 默认 `anybox.personal-agent.models`，桌面沿用其用户配置命名空间 |

@@ -1,4 +1,6 @@
 import { dirname, join, resolve } from 'node:path'
+import { modelsConfigStoragePaths } from '@anybox/models/config-paths'
+
 export interface HarnessServerConfig {
   readonly port: number
   readonly harnessDatabasePath: string
@@ -28,14 +30,11 @@ export function parseHarnessServerConfig(env: Environment): HarnessServerConfig 
   const harnessDatabasePath = optionalValue(env, 'ANYBOX_HARNESS_DATABASE') ?? './data/harness.sqlite'
   const imageAssetsDirectory = optionalValue(env, 'ANYBOX_IMAGE_ASSETS_DIRECTORY') ?? `${harnessDatabasePath}.images`
   const modelsDatabasePath = optionalValue(env, 'ANYBOX_MODELS_DATABASE') ?? './data/models.sqlite'
-  if (resolve(harnessDatabasePath) === resolve(modelsDatabasePath)) throw new TypeError('ANYBOX_MODELS_DATABASE and ANYBOX_HARNESS_DATABASE must be different files')
   const modelsConfigPath = optionalValue(env, 'ANYBOX_MODELS_CONFIG') ?? defaultModelsConfigPath(modelsDatabasePath)
-  if ([harnessDatabasePath, modelsDatabasePath].some(path => resolve(path) === resolve(modelsConfigPath))) {
-    throw new TypeError('ANYBOX_MODELS_CONFIG must be different from business and legacy Models databases')
-  }
   const modelsCatalogDatabasePath = optionalValue(env, 'ANYBOX_MODELS_CATALOG_DATABASE') ?? join(dirname(modelsDatabasePath), 'models-catalog.sqlite')
-  if ([harnessDatabasePath, modelsDatabasePath, modelsConfigPath].some(path => resolve(path) === resolve(modelsCatalogDatabasePath))) {
-    throw new TypeError('ANYBOX_MODELS_CATALOG_DATABASE must be different from Models and harness server databases')
+  const paths = [harnessDatabasePath, imageAssetsDirectory, modelsDatabasePath, modelsCatalogDatabasePath, ...modelsConfigStoragePaths(modelsConfigPath)]
+  if (new Set(paths.map(path => resolve(path))).size !== paths.length) {
+    throw new TypeError('Models, catalog and harness server data paths must be different files')
   }
   const credentialNamespace = optionalValue(env, 'ANYBOX_MODELS_NAMESPACE') ?? 'anybox.models'
   for (const name of ['ANYBOX_COMPUTER_UNIT', 'ANYBOX_COMPUTER_ATTACHMENT']) {

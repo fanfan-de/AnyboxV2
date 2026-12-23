@@ -1,7 +1,7 @@
 import { Context, FiberState } from '@nya/core'
 import type { Fiber } from '@nya/core'
 import {
-  builtinProviderTemplates, createModelsJsonStoreComponent, createModelsVaultComponent, createModelsComponent,
+  builtinProviderTemplates, modelsConfigStoragePaths, createModelsConfigStoreComponent, createModelsVaultComponent, createModelsComponent,
   createResponsesProtocolComponent, createChatCompletionsProtocolComponent,
   createAnthropicMessagesProtocolComponent, createGeminiInteractionsProtocolComponent,
   createModelsDevCatalogSourceComponent, createModelsCatalogCacheComponent, createModelsCatalogComponent,
@@ -30,9 +30,10 @@ export async function installHarnessServerModels(root: Context, config: HarnessS
       if (fiber.state !== FiberState.ACTIVE) throw new Error('Models startup failed')
     }
   }
+  const reservedPaths = [config.harnessDatabasePath, config.imageAssetsDirectory]
   await install([
-    createModelsJsonStoreComponent({ path: config.modelsConfigPath, legacyPath: config.modelsDatabasePath,
-      reservedPaths: [config.harnessDatabasePath, config.modelsCatalogDatabasePath] }),
+    createModelsConfigStoreComponent({ path: config.modelsConfigPath, legacyPath: config.modelsDatabasePath,
+      reservedPaths: [...reservedPaths, config.modelsCatalogDatabasePath] }),
     createModelsVaultComponent({ namespace: config.credentialNamespace, openEntry: options.openEntry }),
     createModelsComponent({ requireManagedTools: true }),
     createResponsesProtocolComponent({ fetch: options.fetch }),
@@ -40,7 +41,8 @@ export async function installHarnessServerModels(root: Context, config: HarnessS
     createAnthropicMessagesProtocolComponent({ fetch: options.fetch }),
     createGeminiInteractionsProtocolComponent({ fetch: options.fetch }),
     createModelsDevCatalogSourceComponent({ fetch: options.catalogFetch }),
-    createModelsCatalogCacheComponent({ path: config.modelsCatalogDatabasePath, reservedPaths: [config.modelsConfigPath, config.modelsDatabasePath, config.harnessDatabasePath] }),
+    createModelsCatalogCacheComponent({ path: config.modelsCatalogDatabasePath,
+      reservedPaths: [...reservedPaths, config.modelsDatabasePath, ...modelsConfigStoragePaths(config.modelsConfigPath)] }),
     createModelsCatalogComponent({ autoRefresh: options.catalogAutoRefresh }),
   ])
 }

@@ -40,7 +40,7 @@ Anybox Harness 的[原生 Computer 支持](../native-platform-support.md)由既�
 | 包管理 | [正式角色加载、生效与卸载](./package-management/activation.md) | `host-package-activation` | `host.package-activation`；注入注册库、Products 与 Activity |
 | 包管理 | [本地文件安装](./package-management/installation.md) | `host-package-installer` | `host.package-installer`；注入 `host.package-registry` |
 | Models | [协调服务](./models/models.md) | `models` | `models`、`models.settings`、`models.protocols`、`models.source-data` |
-| Models | [JSON 配置存储](./models/json-store.md) | `models-json-store` | `models.store` |
+| Models | [配置库与停机编辑](./models/json-store.md) | `models-config-store` | `models.store` |
 | Models | [SQLite 配置替换提供方](./models/store.md) | `models-store` | `models.store` |
 | Models | [系统凭据](./models/vault.md) | `models-vault` | `models.vault` |
 | Models | [目录来源](./models/catalog-source.md) | `models-catalog-source` | `models.catalog-source` |
@@ -113,7 +113,7 @@ Models 配置库、目录缓存库和业务 SQLite 是三套独立连接，不�
 
 | 边界 | 当前写入 | 读取与兼容 |
 | --- | --- | --- |
-| Models 配置库 / 原生参数 | 配置库 v3；参数 `{ protocolId, formatVersion: 1, value }` | 未知扩展保留待迁移状态；历史 JSON 不改写 |
+| Models 配置库 / 原生参数 | 应用配置库 v6，编辑 JSON v4，独立 SQLite v5。参数 `{ protocolId, formatVersion: 1, value }` | 未知扩展保留待迁移状态；历史 JSON 不改写 |
 | 应用目标迁移账本 | `app-products` v2；按注册 ID 保存打开目标 | 执行库首次按 run-state 保留 Agent；旧组合只迁入内置目标；客户端默认关闭 |
 | 包管理注册库 | 独立 `registry.sqlite` 中的 `host-package-registry` v2 | 原地保留 v1；新增预身份文件安装任务、CAS 回执与工作锚历史；安装、操作、快照与使用凭证分表，与 Products 目标及应用业务库分开；未知退出阻塞恢复和回收 |
 | Session 迁移账本 | `run-state` v11 | v11 在 `harness_runs` 增加固定的单元附着引用；v10 独立 Run 恢复游标与 owner；保留 v5 原生记录、v6 图片引用、v7 归档、v8 默认模型、v9 工具选择；旧 `dialogue-v1` 只读，没有引用的旧 Run 按本机形态解释 |

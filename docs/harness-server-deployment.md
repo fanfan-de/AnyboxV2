@@ -63,8 +63,8 @@ npm run harness:server
 | `ANYBOX_HARNESS_PORT` | `3001`，执行 API 端口，0 为临时端口 |
 | `ANYBOX_HARNESS_NAME` | `harness server`，新实例显示名称；已有实例名保留 |
 | `ANYBOX_HARNESS_DATABASE` | `./data/harness.sqlite`，含 `host-access`、`app-products` 与各业务迁移域 |
-| `ANYBOX_MODELS_CONFIG` | 当前 Models JSON 配置；默认 `./data/models.json`，或旧 Models 路径对应的 JSON 文件 |
-| `ANYBOX_MODELS_DATABASE` | `./data/models.sqlite`，仅 JSON 不存在时的旧配置导入源 |
+| `ANYBOX_MODELS_CONFIG` | 停机编辑文件，默认 `./data/models.json`。配置库在该路径后追加 `.sqlite` |
+| `ANYBOX_MODELS_DATABASE` | 旧配置导入源，默认 `./data/models.sqlite`。仅首次装配且没有 JSON 时读取 |
 | `ANYBOX_MODELS_CATALOG_DATABASE` | 旧 Models 路径旁的 `models-catalog.sqlite`；独立覆盖 JSON 路径不移动它 |
 | `ANYBOX_IMAGE_ASSETS_DIRECTORY` | `${harnessDatabasePath}.images`，原字节 |
 | `ANYBOX_PROJECTS` | `[]`，JSON 绝对路径数组 |
@@ -81,21 +81,36 @@ harness server 的端口规范变量为 `ANYBOX_HARNESS_PORT`；配置解析保�
 
 本机 harness server 使用服务器 Computer 的实测形态（2026-10-15）：服务器上的 Anybox Harness 执行目标与 worker unit 保持运行（它是该 worker 的附着控制面），本机 harness server 只监听回环，因此由本机建立 SSH 反向隧道 `ssh -N -R 127.0.0.1:3101:127.0.0.1:3001 <user>@<server>`，服务器 worker 以 `harnessUrl=http://127.0.0.1:3101` 拨出：拨出规则只对回环放行明文 HTTP，加密由 SSH 负责；隧道端口只在服务器回环可达，拥有者路由仍要设备令牌、单元路由仍要附着凭证。附着后在本机 `POST /projects` 传服务器目录路径与 `computerAttachmentId` 即可，同时仍可服务本机项目；隧道由本机终端或 launchd 保持，断开期间该单元离线。
 
-执行端 Models JSON、旧 SQLite 导入源、目录缓存、业务数据库与客户端数据库必须分开，不能共用文件或文件别名。客户端配置中只有令牌引用，没有完整令牌。业务库只存设备令牌 SHA-256 摘要；这些令牌均代表实例拥有者，Prompt 仍映射 `local-web-user`。不使用 dotenv。
+执行端 Models 配置库、编辑文件、迁移备份、旧 SQLite 导入源、目录缓存、业务数据库与客户端数据库必须分开，不能共用文件或文件别名。客户端配置中只有令牌引用，没有完整令牌。业务库只存设备令牌 SHA-256 摘要；这些令牌均代表实例拥有者，Prompt 仍映射 `local-web-user`。不使用 dotenv。
 
 Linux 的 Models 凭据和客户端凭据要求用户 D-Bus 会话中可用且已解锁的 Secret Service；禁止退回内核 keyring、文件或 SQLite。无桌面服务器需由运维准备 Secret Service 和解锁过程。凭据库不可用时仍可查看非秘密元数据，但不能读取 Key 或保存、使用远端连接的令牌；启动器自动建立的本机连接不依赖凭据库。macOS 使用当前用户 Keychain。
 
+### 模型配置升级与备份
+
+Anybox Harness 和 [Personal Agent](modules/personal-agent/runtime.md#数据与凭据) 分别在执行端首次打开应用时升级。只启动客户端不会迁移数据。以下用 Anybox Harness 的默认文件名说明。
+
+| 文件 | 用途 |
+| --- | --- |
+| `models.json.sqlite` | 当前配置库，保存定义、全部版本、设置、来源同步状态、凭据引用和清理意图 |
+| `models.json` | 与配置库配套的小型 JSON，供停机编辑当前设置 |
+| `models.json.v3.bak` | 从 JSON 升级时保留的原文件，旧版 schema 1、2、3 均使用此后缀 |
+| `models.sqlite` | 更早版本的导入源，可能已落后于现有配置。升级后继续保留 |
+| `models-catalog.sqlite` | 公开目录缓存，单独管理 |
+
+1. **升级前**，正常停止使用同一数据目录的服务，等待进程和存储实际退出。备份原配置、旧库、业务数据库和附件，给新库、原文件副本以及事务临时文件留足磁盘空间。密钥始终由所属用户的系统 Vault 保管。
+2. **首次打开应用**，新库不存在时优先导入原 JSON，校验通过后保留原文件的逐字节备份，在原路径生成编辑文件。原 JSON 不存在时才尝试导入旧 SQLite。若迁移中断，用同一版本和路径重启，系统会核对已提交的状态并尝试补齐文件。遇到文件损坏、身份冲突或备份不匹配时，保留现场并排查，避免删除文件后回退到过期配置。
+3. **升级后备份或迁机**，先正常停服，将同一时间点的配置库、编辑文件和已有的迁移备份一起复制。业务数据和附件按原有归属一并备份。变更 `ANYBOX_MODELS_CONFIG` 时也要按新前缀迁移配套文件。单独复制编辑文件无法恢复历史或凭据引用，跨设备还需让目标账户能够使用相应的系统凭据。
+4. **回退旧代码**，停服并另存当前数据，在单独的恢复目录使用升级前对应版本的完整备份。旧程序无法使用新的编辑文件。自动生成的 `.v3.bak` 只包含升级时的 JSON，后续修改不会写回旧文件或旧库。若期间更换或删除过 Key，还要核对原有凭据是否仍可用。
+
 ### 模型 JSON 配置
 
-Models 的非秘密配置直接保存在 JSON，默认路径为 `data/models.json`。`ANYBOX_MODELS_CONFIG` 指定当前文件；未设置时，从 `ANYBOX_MODELS_DATABASE` 的路径派生：`.sqlite` 或 `.db` 后缀替换为 `.json`，其他路径追加 `.json`。目录缓存的默认位置仍取旧 Models 路径所在目录，不随单独的 JSON 路径覆盖移动。
-
-首次装配且 JSON 不存在时，从 `ANYBOX_MODELS_DATABASE` 导入旧 SQLite，保留 ID、不可变版本、能力、参数、连接、来源状态及凭据引用；旧库保留，后续以 JSON 为权威。已有 JSON 损坏时拒绝启动，不退回旧库。密钥值始终保存在系统 Vault，文件只保存引用和清理意图。
+`ANYBOX_MODELS_CONFIG` 指定编辑文件。未设置时，系统将 `ANYBOX_MODELS_DATABASE` 路径的 `.sqlite`、`.sqlite3` 或 `.db` 后缀换成 `.json`，其他路径则追加 `.json`。目录缓存的默认位置仍取旧 Models 路径所在目录。配置库、备份和锁文件都随编辑文件路径确定，具体见 [Models 配置存储](modules/models/json-store.md)。
 
 没有已有模型配置时，启动只加载 models.dev 目录，不自动创建“迁入”连接或默认模型。打开“设置 → Agent 服务 → 模型管理”，在左列选中提供方，在右列填写 API 设置与 Key。保存并完成认证后，左列打开该提供方的模型列表，系统自动准备适用模型。旧 `ANYBOX_LLM_*` 已停止解析与导入，也不读取或复制旧模型凭据；已有连接、模型配置、Key 引用及历史保留。
 
 模型设置只读展示工具、流式、图片输入、服务端搜索与推理能力，包括推理档位、模式和预算范围。推理能力为“支持”表示模型可以使用推理；实际启用方式和档位由可编辑的原生生成参数与提供方默认行为决定。
 
-人工修正能力时，先在「设置 → 客户端 → Agent 服务连接」中停止对应服务的 Agent，打开 JSON，在 `configurations` 数组中按 `id`、`connectionId` 和名称定位模型配置，只修改该项的 `capabilities`。例如推理声明可为：
+人工修正能力时，先等活动 Run 结束，再在「设置 → 客户端 → Agent 服务连接」中停止对应服务的 Agent。确认已停止后打开 JSON，在 `modelSettings` 数组中按 `id`、`providerId` 和名称定位模型配置，只修改该项的 `capabilities`。下面示例展示 `capabilities.reasoning` 的写法。
 
 ```json
 {
@@ -105,11 +120,9 @@ Models 的非秘密配置直接保存在 JSON，默认路径为 `data/models.jso
 }
 ```
 
-实际模式与档位须符合模型和协议；`support` 只接受 `supported`、`unsupported`、`unknown`，预算声明使用 `budget: {"min": ..., "max": ...}`。不要修改 ID、关联、修订号、版本、时间、凭据引用、epoch、来源账本、历史或删除账本，也不要直接增删记录；连接删除仍通过管理界面完成，以便清理系统凭据。来源拥有的定义继续由目录维护，目录刷新不覆盖已保存配置能力。完整文件结构见 [JSON 配置存储](modules/models/json-store.md#文件与管理契约)。
+实际模式与档位须符合模型和协议。`support` 只接受 `supported`、`unsupported`、`unknown`，预算声明使用 `budget: {"min": ..., "max": ...}`。保留 `storeId`、记录 ID、关联、协议和版本字段。通过管理界面增删连接和管理 Key，不要直接增删数组项或将 Key 写入文件。目录刷新不覆盖已保存配置能力。
 
-保存后重新启动该设备的 Agent，或重启 harness server。启动校验合法修改并自动生成新配置版本；地址或认证方式修改还会更新 `historyScopeEpoch`。格式、关联或身份错误保留文件并拒绝启动；与原生参数冲突的能力不能用于执行。关闭浏览器界面或刷新页面不会重新加载文件，运行中无文件监听器；外部改文件后后续保存会报告冲突，避免覆盖修改。已打开 execution 和历史保持原快照，后续执行使用重新加载的配置。
-
-活动 Run 期间按既有规则拒绝停止 Agent。配置文件、保存队列、原子替换临时资源及 `${path}.lock` 所有权锁由 `models-json-store` 独占；正常关闭等待已接纳保存退出再释放锁。只在确认原进程不存在后回收遗留锁，无法确认的旧锁拒绝自动移除。升级前先关闭宿主并备份旧库，导入后将 JSON 一并纳入备份；旧代码不会读取新 JSON，回退需恢复对应备份。
+保存后重新启动该设备的 Agent，或重启 harness server。启动时校验修改并生成新配置版本，地址或认证方式变化还会更新 `historyScopeEpoch`。格式、关联或身份错误会保留文件并拒绝启动。与原生参数冲突的能力不能用于执行。运行中外部编辑会使后续保存报告冲突，刷新浏览器不会重新加载文件。后续执行使用重新加载的配置，历史保持原快照。
 
 ## HTTPS 和进程服务
 

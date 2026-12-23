@@ -9,7 +9,7 @@ Computer 的全局 local/remote 形态已取消。本机 `local:computer` 与多
 
 ## 当前基线
 
-[通用 Models 模块](../packages/models/README.md)提供 `models`、`models.settings`、`models.protocols`，配置与业务分库。Provider/Model 管统一来源定义，ProviderSettings 按提供方 ID 管理唯一一套设置和密钥引用，ModelSettings 按模型定义保存执行版本、能力与参数；配置和不可变历史写入独占 JSON，秘密只存系统凭据库。Responses、Anthropic Messages、标准 Chat Completions 和 Gemini Interactions 四种协议可同时安装，支持多个提供方并发，以及文本、工具和流式事件。协议注册与注销按注册代隔离，取消后等待实际退出。旧应用 `llm` 及凭据包装已删除，仅保留旧数据和旧密钥的读取兼容。
+[通用 Models 模块](../packages/models/README.md)提供 `models`、`models.settings`、`models.protocols`，配置与业务分库。Provider/Model 管统一来源定义，ProviderSettings 按提供方 ID 管理唯一一套设置和密钥引用，ModelSettings 按模型定义保存执行版本、能力与参数；配置和不可变历史写入[独立配置库](modules/models/json-store.md)，秘密只存系统凭据库。Responses、Anthropic Messages、标准 Chat Completions 和 Gemini Interactions 四种协议可同时安装，支持多个提供方并发，以及文本、工具和流式事件。协议注册与注销按注册代隔离，取消后等待实际退出。旧应用 `llm` 及凭据包装已删除，仅保留旧数据和旧密钥的读取兼容。
 
 每个进程的组件直接安装在唯一 Nya 根；Authority 与 Runtime 同进程，工具执行采用独立 worker 根。Session 独占会话、Run、不可变节点、原生记录和恢复引用；Projects 管项目身份。Run 检查幂等、选模、指定父链和 Prompt，协议绑定准备固定驱动代的 PreparedRunProgram。RunRuntime 同步接管资源，管理意图/观察持久屏障、取消、退出与结算；协议独立 Loop 决定工具回填和续轮。旧 AgentLoop、统一消息和 `models.open()` 已删除。
 
@@ -366,7 +366,7 @@ macOS / Node.js 24.16.0 上运行 `npm run check`：类型检查、工作区构�
 
 复用既有 `host-package-activation` 接入显式 kind remove，不新增业务层或 Nya 组件。注册库 v4 原地规范旧批次的 activate 类型与 ownedUsageIds，仍保留安装、文件任务和使用历史。卸载意图固定目标应用全部未 removed 的版本，各自登记 remove 操作；prepare 不改指针或运行目标。全部相关角色的 Products 控制、Activity guard 和所有页面 canClose 通过后，实际 dispose 退出，才保存 client/execution 的关闭目标、原子清 selected/pending，并交接到排除目标应用的新目录。纯界面应用不产生后台目标；最后一个 execution 应用移除后不启动空 execution 进程。
 
-新角色 ready 与卸载完成分开：先证明旧角色、父 reservation、历史失败尝试及所有本机登记使用者实际退出，再进入 reclaiming。文件适配器只在 `withReclamation` 排他保护下回收固定身份容器，保留业务 SQLite、Models JSON、Vault、图片、项目、worker 及远端服务归属。每个版本实际删除并同步目录后才登记 removed；所有目标成功后 `completeRemoval` 才使批次 completed。审计历史与 usage-locks 不随代码删除；部分成功保留已 removed 事实，失败项和原批次待显式恢复。重装以新请求登记原身份，沿用应用兼容数据并保持关闭。
+新角色 ready 与卸载完成分开：先证明旧角色、父 reservation、历史失败尝试及所有本机登记使用者实际退出，再进入 reclaiming。文件适配器只在 `withReclamation` 排他保护下回收固定身份容器，保留业务 SQLite、Models 配置、Vault、图片、项目、worker 及远端服务归属。每个版本实际删除并同步目录后才登记 removed；所有目标成功后 `completeRemoval` 才使批次 completed。审计历史与 usage-locks 不随代码删除；部分成功保留已 removed 事实，失败项和原批次待显式恢复。重装以新请求登记原身份，沿用应用兼容数据并保持关闭。
 
 注册库通过 Effect 固定最初的真实根目录、O_NOFOLLOW/O_DIRECTORY 句柄与 dev/ino，并在受控文件回调前传递私有根身份锚。适配器核对捕获的根与该锚，逐层持有并复核目录身份，内部符号链接及硬链接仅 unlink 本目录项，不跟随外部目标。根、祖先或容器替换均拒绝，不以 fresh realpath 重新授权删除根；并发 interrupt 先检查全部回收目标，不得改写尚在删除的操作。启动失败、正常关闭和在途回收等待均验证句柄实际释放；回收资源未退出前不释放根锚。Windows 当前保留宿主、账本和纯界面安装，不能取得该安全目录句柄时只拒绝破坏性回收，不声称已完成 Windows 卸载验收。
 

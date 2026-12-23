@@ -6,7 +6,7 @@
 
 源码：[catalog-cache.ts](../../../packages/models/src/catalog-cache.ts)，契约：[catalog-types.ts](../../../packages/models/src/catalog-types.ts)。工厂 `createModelsCatalogCacheComponent(options)`，组件名 `models-catalog-cache`，提供 `models.catalog-cache: ModelsCatalogCache`，无注入依赖。
 
-它只保存公共来源快照及 ETag/check 时间，不保存执行配置或 Key。独立数据库不与 [JSON 配置存储](json-store.md)、[SQLite 替换提供方](store.md)或业务 SQLite 共用文件；缓存是性能和离线辅助，已接纳的统一来源账本仍由 Models Store 持有。
+它只保存公共来源快照及 ETag/check 时间，不保存执行配置或 Key。独立数据库不与 [配置库与停机编辑](json-store.md)、[SQLite 替换提供方](store.md)或业务 SQLite 共用文件；缓存是性能和离线辅助，已接纳的统一来源账本仍由 Models Store 持有。
 
 ## 配置与接口
 

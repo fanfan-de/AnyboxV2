@@ -3,7 +3,7 @@ import { bindManagedTools, captureManagedTools } from './managed-tools.js';
 import { randomUUID } from 'node:crypto';
 import { setImmediate as yieldToHost } from 'node:timers/promises';
 import type { Component } from '@nya/core';
-import { assert, identifier, immutable, keys, nonempty, providerSettingsInput, modelSettingsInput, modelInput, providerInput, validateModelSettings, validateProviderSettings, validateModel, validateParameters, validateProvider, validateSignal } from './domain.js';
+import { assert, equalJson, identifier, immutable, keys, nonempty, providerSettingsInput, modelSettingsInput, modelInput, providerInput, validateModelSettings, validateProviderSettings, validateModel, validateParameters, validateProvider, validateSignal } from './domain.js';
 import { modelsError, normalizeError } from './errors.js';
 import { createExecution, validateContinuation, validateRestore, type MaterializedNativeContinuation } from './execution.js';
 import { captureResourceResolver } from './resources.js';
@@ -134,15 +134,13 @@ function createRuntime(store: ModelsStore, vault: ModelsVault, requireManagedToo
       reasoning: declared.reasoning.support === 'supported' ? value.reasoning : { support: declared.reasoning.support },
     });
   };
-  const definitionLimits = (model: ModelSettings): ModelInput['limits'] | undefined => {
-    const current = store.model(model.id);
-    const definition = current?.versionId === model.modelDefinitionVersionId ? current :
-      store.modelHistory(model.id).find(value => value.versionId === model.modelDefinitionVersionId);
-    return definition?.limits;
+  const definitionLimits = (model: ModelSettings, current = store.model(model.id)): ModelInput['limits'] | undefined => {
+    const versionId = model.modelDefinitionVersionId;
+    if (current?.versionId === versionId) return current.limits;
+    const pinned = store.modelVersion ? store.modelVersion(versionId) : store.modelHistory(model.id).find(value => value.versionId === versionId);
+    return pinned?.id === model.id && pinned.versionId === versionId ? pinned.limits : undefined;
   };
-  const summary = (model: ModelSettings): RunnableModelSummary => {
-    const provider = getProviderSettings(model.providerId);
-    const limits = definitionLimits(model);
+  const availability = (model: ModelSettings, provider: ProviderSettingsRecord) => {
     let unavailableReason: RunnableModelSummary['unavailableReason'];
     let effectiveCapabilities: EffectiveCapabilities | undefined;
     if (!model.enabled) unavailableReason = 'disabled';
@@ -156,8 +154,12 @@ function createRuntime(store: ModelsStore, vault: ModelsVault, requireManagedToo
         effectiveCapabilities = effective(generation, model, nativeParameters(model, provider.protocolId));
       } catch { unavailableReason ??= 'invalid-configuration'; }
     }
+    return { available: !unavailableReason, ...(unavailableReason ? { unavailableReason } : {}), ...(effectiveCapabilities ? { effectiveCapabilities } : {}) };
+  };
+  const summary = (model: ModelSettings): RunnableModelSummary => {
     const { id, runtimeModelId, ...data } = model;
-    return immutable({ ...data, id: runtimeModelId, modelDefinitionId: id, source: store.model(id)!.source, ...(limits ? { limits } : {}), available: !unavailableReason, ...(unavailableReason ? { unavailableReason } : {}), ...(effectiveCapabilities ? { effectiveCapabilities } : {}) });
+    const current = definitionModel(id), limits = definitionLimits(model, current);
+    return immutable({ ...data, id: runtimeModelId, modelDefinitionId: id, source: current.source, ...(limits ? { limits } : {}), ...availability(model, getProviderSettings(model.providerId)) });
   };
   const readCredential = async (provider: ProviderSettingsRecord, signal: AbortSignal) => {
     throwAborted(signal);
@@ -193,7 +195,8 @@ function createRuntime(store: ModelsStore, vault: ModelsVault, requireManagedToo
       requireOpen(); keys(query, ['providerId', 'available']);
       if (query.providerId !== undefined) identifier(query.providerId);
       assert(query.available === undefined || typeof query.available === 'boolean');
-      return immutable(store.configuredModels().map(summary).filter(item => (!query.providerId || item.providerId === query.providerId) && (query.available === undefined || item.available === query.available)));
+      return immutable(store.configuredModels().filter(item => !query.providerId || item.providerId === query.providerId)
+        .map(summary).filter(item => query.available === undefined || item.available === query.available));
     },
     get(id) { requireOpen(); identifier(id); const model = store.runtimeModelSettings(id); return model ? summary(model) : undefined; },
     generateText(input) {
@@ -295,20 +298,19 @@ function createRuntime(store: ModelsStore, vault: ModelsVault, requireManagedToo
   const syncOverrides = new Map<string, ProviderSyncState>();
   const definitionProvider = (id: string) => { identifier(id); const value = store.provider(id); if (!value) throw modelsError('not-found'); return value; };
   const definitionModel = (id: string) => { identifier(id); const value = store.model(id); if (!value) throw modelsError('not-found'); return value; };
+  const modelsForProvider = (id: string) => store.modelsForProvider?.(id) ?? store.models().filter(value => value.providerId === id);
   const checkUserRemoteModelId = (id: string, model: ModelInput) => {
-    if (store.models().some(value => value.id !== id && value.providerId === model.providerId && value.remoteModelId === model.remoteModelId)) throw modelsError('conflict');
+    if (modelsForProvider(model.providerId).some(value => value.id !== id && value.remoteModelId === model.remoteModelId)) throw modelsError('conflict');
   };
-  const sourceVersion = (providerSettings: ProviderSettingsRecord): string | null => {
-    const source = definitionProvider(providerSettings.id).source;
+  const sourceVersion = ({ source }: Provider): string | null => {
     return source.kind === 'external' ? store.sources().find(item => item.sourceId === source.sourceId)?.snapshotVersion ?? null : null;
   };
-  const compatibility = (model: Model, providerSettings: ProviderSettingsRecord): string | undefined => {
+  const compatibility = (model: Model, providerSettings: ProviderSettingsRecord, provider: Provider): string | undefined => {
     if (model.state !== 'present') return 'definition-missing';
     if (model.status === 'deprecated') return 'deprecated';
     if (!model.modalities.input.includes('text') || !model.modalities.output.includes('text') || ['embedding', 'rerank', 'reranker', 'decision', 'image', 'audio', 'video'].includes(model.modelType ?? '')) return 'text-unsupported';
     const generation = generations.get(providerSettings.protocolId);
     if (!generation?.accepting) return 'protocol-unavailable';
-    const provider = definitionProvider(model.providerId);
     const mapped = model.connectionHints.protocolIds.includes(providerSettings.protocolId) ||
       model.source.kind === 'user' && model.connectionHints.protocolIds.length === 0 ||
       model.source.kind === 'external' && generation.protocol.descriptor.sourceMappings?.some(mapping => model.source.kind === 'external' && mapping.sourceId === model.source.sourceId && mapping.providerId === model.source.providerId && mapping.protocolIds.some(id => model.connectionHints.protocolIds.includes(id)));
@@ -329,51 +331,66 @@ function createRuntime(store: ModelsStore, vault: ModelsVault, requireManagedToo
     });
   };
   async function reconcile(id: string): Promise<ProviderSettings> {
-    const providerSettings = getProviderSettings(id), version = sourceVersion(providerSettings);
-    const previous = syncOverrides.get(id) ?? store.syncState(id);
+    const providerSettings = getProviderSettings(id), provider = definitionProvider(id), version = sourceVersion(provider);
+    const persisted = store.syncState(id), previous = syncOverrides.get(id) ?? persisted;
     const pending: ProviderSyncState = { providerId: id, state: 'pending', targetSourceVersion: version, syncedSourceVersion: previous?.syncedSourceVersion ?? null };
+    const additions: { record: ModelSettings; expectedRevision: null }[] = [];
+    const save = (state: ProviderSyncState, modelSettings: typeof additions = []) => {
+      // An override may describe a failure that never reached storage. Compare
+      // only with the persisted state, and guard additions even if it matches.
+      const changed = !equalJson(persisted, state);
+      if (!changed && !modelSettings.length) return;
+      return store.commit({ modelSettings, syncStates: changed ? [state] : [],
+        syncGuards: [{ providerId: id, targetSourceVersion: persisted?.targetSourceVersion ?? null }] });
+    };
     try {
       const generation = generations.get(providerSettings.protocolId);
       if (!providerSettings.enabled || providerSettings.auth === 'api-key' && !providerSettings.credentialRef || !generation?.accepting) {
-        await store.commit({ syncStates: [pending] }); syncOverrides.delete(id); return providerSettingsView(providerSettings);
+        await save(pending); syncOverrides.delete(id); return providerSettingsView(providerSettings);
       }
       generation.protocol.validateProvider(providerSettingsInput(providerSettings));
       const existing = new Set(store.configuredModels().filter(value => value.providerId === id).map(value => value.id));
-      const modelSettings: { record: ModelSettings; expectedRevision: null }[] = [];
-      for (const model of store.models().filter(value => value.providerId === providerSettings.id)) {
-        if (existing.has(model.id) || compatibility(model, providerSettings)) continue;
+      for (const model of modelsForProvider(id)) {
+        if (existing.has(model.id) || compatibility(model, providerSettings, provider)) continue;
         const parameters = initialParameters(model, generation.protocol);
         // Unsupported source options stay visible as unavailable definitions.
         try { assert(parameters.formatVersion === 1); generation.protocol.validateParameters(parameters.value, model.capabilities); } catch { continue; }
-        modelSettings.push({ expectedRevision: null, record: newModelSettings(model, { name: model.name, enabled: true, capabilities: model.capabilities, parameters }) });
+        additions.push({ expectedRevision: null, record: newModelSettings(model, { name: model.name, enabled: true, capabilities: model.capabilities, parameters }) });
       }
       const ready: ProviderSyncState = { ...pending, state: 'ready', syncedSourceVersion: version };
-      await store.commit({ modelSettings, syncStates: [ready], syncGuards: [{ providerId: id, targetSourceVersion: store.syncState(id)?.targetSourceVersion ?? null }] });
+      await save(ready, additions);
       syncOverrides.delete(id);
     } catch (error) {
-      if (normalizeError(error).code === 'conflict' || sourceVersion(getProviderSettings(id)) !== version) return reconcile(id);
-      const failed: ProviderSyncState = { ...pending, state: 'failed', error: normalizeError(error, 'invalid-config').code };
+      const code = normalizeError(error, 'invalid-config').code;
+      // Retry stale plans only. An external edit of the settings file also
+      // reports conflict, and retrying unchanged inputs would block shutdown.
+      if (sourceVersion(definitionProvider(id)) !== version || code === 'conflict' && (
+        store.syncState(id)?.targetSourceVersion !== persisted?.targetSourceVersion ||
+        additions.some(({ record }) => store.modelSettings(record.id) || store.modelRuntimeIdExists(record.runtimeModelId))
+      )) return reconcile(id);
+      const failed: ProviderSyncState = { ...pending, state: 'failed', error: code };
       syncOverrides.set(id, failed);
-      try { await store.commit({ syncStates: [failed] }); } catch { /* Saved provider settings and Key remain valid; retry repairs synchronization. */ }
+      try { await save(failed); } catch { /* Saved provider settings and Key remain valid; retry repairs synchronization. */ }
     }
     return providerSettingsView(getProviderSettings(id));
   }
-  const queryDefinitions = <T extends Provider | Model>(values: readonly T[], query: import('./types.js').DefinitionQuery = {}): readonly T[] => {
+  const queryDefinitions = <T extends Provider | Model>(read: (providerId?: string) => readonly T[], query: import('./types.js').DefinitionQuery = {}): readonly T[] => {
     keys(query, ['sourceId', 'providerId', 'search', 'includeMissing', 'includeDeprecated', 'textOnly']);
     assert(query.search === undefined || typeof query.search === 'string');
-    for (const key of ['sourceId', 'providerId']) assert(query[key as keyof typeof query] === undefined || typeof query[key as keyof typeof query] === 'string');
+    assert(query.providerId === undefined || typeof query.providerId === 'string');
+    assert(query.sourceId === undefined || typeof query.sourceId === 'string');
     for (const key of ['includeMissing', 'includeDeprecated', 'textOnly']) assert(query[key as keyof typeof query] === undefined || typeof query[key as keyof typeof query] === 'boolean');
     const search = typeof query.search === 'string' ? query.search.trim().toLocaleLowerCase() : '';
-    return immutable(values.filter(value => (!query.sourceId || value.source.kind === 'external' && value.source.sourceId === query.sourceId) &&
+    return immutable(read(query.providerId).filter(value => (!query.sourceId || value.source.kind === 'external' && value.source.sourceId === query.sourceId) &&
       (!query.providerId || 'providerId' in value && value.providerId === query.providerId) && (query.includeMissing || value.state === 'present') &&
       (!search || `${value.id} ${value.name} ${'remoteModelId' in value ? value.remoteModelId : value.source.kind === 'external' ? value.source.providerId : ''}`.toLocaleLowerCase().includes(search)) &&
       (!('remoteModelId' in value) || (query.includeDeprecated || value.status !== 'deprecated') && (!query.textOnly || value.modalities.input.includes('text') && value.modalities.output.includes('text') && !['embedding', 'rerank', 'reranker', 'decision', 'image', 'audio', 'video'].includes(value.modelType ?? '')))));
   };
   const settings: ModelsSettingsService = {
     protocols() { requireOpen(); return immutable([...generations.values()].filter(value => value.accepting).map(value => value.protocol.descriptor)); },
-    providers(query) { requireOpen(); return queryDefinitions(store.providers(), query); },
+    providers(query) { requireOpen(); return queryDefinitions(() => store.providers(), query); },
     providerHistory(id) { requireOpen(); identifier(id); return immutable(store.providerHistory(id)); },
-    models(query) { requireOpen(); return queryDefinitions(store.models(), query); },
+    models(query) { requireOpen(); return queryDefinitions(id => id ? modelsForProvider(id) : store.models(), query); },
     modelHistory(id) { requireOpen(); identifier(id); return immutable(store.modelHistory(id)); },
     async createProvider(input) {
       keys(input, ['id', 'name', 'documentationUrl', 'connectionHints']); const { id = randomUUID(), ...data } = input; identifier(id); validateProvider(data); const captured = immutable(data);
@@ -413,12 +430,12 @@ function createRuntime(store: ModelsStore, vault: ModelsVault, requireManagedToo
     modelSettings(providerId) { requireOpen(); if (providerId !== undefined) identifier(providerId); return immutable(store.configuredModels().filter(value => providerId === undefined || value.providerId === providerId)); },
     modelSettingsHistory(id) { requireOpen(); identifier(id); return immutable(store.modelSettingsHistory(id)); },
     providerModels(id) {
-      requireOpen(); const providerSettings = getProviderSettings(id);
+      requireOpen(); const providerSettings = getProviderSettings(id), provider = definitionProvider(id);
       const configured = new Map(store.configuredModels().filter(value => value.providerId === id).map(value => [value.id, value]));
-      return immutable(store.models().filter(value => value.providerId === id && (value.state === 'present' || configured.has(value.id))).map(model => {
+      return immutable(modelsForProvider(id).filter(value => value.state === 'present' || configured.has(value.id)).map(model => {
         const saved = configured.get(model.id);
-        if (saved) { const view = summary(saved); return { ...model, runtimeModelId: saved.runtimeModelId, available: view.available, ...(view.unavailableReason ? { unavailableReason: view.unavailableReason } : {}) }; }
-        const reason = compatibility(model, providerSettings) ?? (!providerSettings.enabled ? 'provider-disabled' : providerSettings.auth === 'api-key' && !providerSettings.credentialRef ? 'credential-missing' : 'invalid-configuration');
+        if (saved) { const view = availability(saved, providerSettings); return { ...model, runtimeModelId: saved.runtimeModelId, available: view.available, ...(view.unavailableReason ? { unavailableReason: view.unavailableReason } : {}) }; }
+        const reason = compatibility(model, providerSettings, provider) ?? (!providerSettings.enabled ? 'provider-disabled' : providerSettings.auth === 'api-key' && !providerSettings.credentialRef ? 'credential-missing' : 'invalid-configuration');
         return { ...model, available: false, unavailableReason: reason } as ProviderModel;
       }));
     },

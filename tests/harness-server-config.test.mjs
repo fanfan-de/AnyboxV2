@@ -2,6 +2,8 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { join } from 'node:path'
 import { parseHarnessServerConfig } from '../packages/app-harness/dist/server-config.js'
+import { parsePersonalAgentServerConfig } from '../packages/app-personal-agent/dist/server-config.js'
+import { assertSeparateStoragePaths } from '../packages/distribution/dist/composition/storage-paths.js'
 
 test('harness server startup configures persistent Models storage without an initial model import', () => {
   const config = parseHarnessServerConfig({})
@@ -58,4 +60,23 @@ test('harness server port takes precedence while the previous web port remains r
   assert.equal(parseHarnessServerConfig({ ANYBOX_HARNESS_PORT: '0', ANYBOX_WEB_PORT: '3000' }).port, 0)
   assert.equal(parseHarnessServerConfig({ ANYBOX_WEB_PORT: '3000' }).port, 3000)
   assert.throws(() => parseHarnessServerConfig({ ANYBOX_HARNESS_PORT: '', ANYBOX_WEB_PORT: '3000' }), /ANYBOX_HARNESS_PORT/)
+})
+
+test('both applications reserve the whole Models file set before opening any database', () => {
+  const path = join('profiles', 'custom.json')
+  const harness = parseHarnessServerConfig({ ANYBOX_MODELS_CONFIG: path })
+  for (const suffix of ['.sqlite', '.sqlite-journal', '.sqlite-wal', '.sqlite-shm', '.v3.bak', '.lock', '.lock.recovery']) {
+    const other = path + suffix
+    for (const key of ['ANYBOX_HARNESS_DATABASE', 'ANYBOX_MODELS_DATABASE', 'ANYBOX_MODELS_CATALOG_DATABASE', 'ANYBOX_IMAGE_ASSETS_DIRECTORY']) {
+      assert.throws(() => parseHarnessServerConfig({ ANYBOX_MODELS_CONFIG: path, [key]: other }), /must be different/)
+    }
+    const personalEnv = { ANYBOX_PERSONAL_AGENT_MODELS_CONFIG: path }
+    for (const key of ['ANYBOX_PERSONAL_AGENT_EXECUTION_DATABASE', 'ANYBOX_PERSONAL_AGENT_MODELS_DATABASE',
+      'ANYBOX_PERSONAL_AGENT_MODELS_CATALOG_DATABASE', 'ANYBOX_PERSONAL_AGENT_IMAGE_ASSETS_DIRECTORY']) {
+      assert.throws(() => parsePersonalAgentServerConfig({ ...personalEnv, [key]: other }), /must be distinct/)
+    }
+    assert.throws(() => parsePersonalAgentServerConfig(personalEnv, other), /must be distinct/)
+    const personal = parsePersonalAgentServerConfig({ ANYBOX_PERSONAL_AGENT_MODELS_CONFIG: other })
+    assert.throws(() => assertSeparateStoragePaths(harness, personal), /must be distinct/)
+  }
 })

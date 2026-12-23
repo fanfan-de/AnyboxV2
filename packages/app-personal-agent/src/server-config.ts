@@ -1,4 +1,5 @@
 import { dirname, join, resolve } from 'node:path'
+import { modelsConfigStoragePaths } from '@anybox/models/config-paths'
 
 export interface HarnessServerConfig {
   readonly port: number
@@ -28,7 +29,7 @@ export function parsePersonalAgentServerConfig(env: Environment, clientDatabaseP
   const modelsDatabasePath = optionalValue(env, 'ANYBOX_PERSONAL_AGENT_MODELS_DATABASE') ?? join(data, 'personal-agent-models.sqlite')
   const modelsConfigPath = optionalValue(env, 'ANYBOX_PERSONAL_AGENT_MODELS_CONFIG') ?? join(data, 'personal-agent-models.json')
   const modelsCatalogDatabasePath = optionalValue(env, 'ANYBOX_PERSONAL_AGENT_MODELS_CATALOG_DATABASE') ?? join(data, 'personal-agent-models-catalog.sqlite')
-  const paths = [clientDatabasePath, harnessDatabasePath, modelsDatabasePath, modelsConfigPath, modelsCatalogDatabasePath, imageAssetsDirectory]
+  const paths = [clientDatabasePath, harnessDatabasePath, imageAssetsDirectory, modelsDatabasePath, modelsCatalogDatabasePath, ...modelsConfigStoragePaths(modelsConfigPath)]
   if (new Set(paths.map(path => resolve(path))).size !== paths.length) throw new TypeError('Personal Agent data paths must be distinct')
   const credentialNamespace = optionalValue(env, 'ANYBOX_PERSONAL_AGENT_MODELS_NAMESPACE') ?? 'anybox.personal-agent.models'
   return Object.freeze({ port, harnessDatabasePath, imageAssetsDirectory, modelsDatabasePath, modelsConfigPath, modelsCatalogDatabasePath, credentialNamespace })

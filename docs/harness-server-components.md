@@ -16,7 +16,7 @@ Anybox 宿主与 Anybox Harness 应用的当前目录和依赖方向见 [目录�
 
 | 组件 | 服务 / 主要依赖 | 独占资源与关闭行为 |
 | --- | --- | --- |
-| Models 配置存储 | `models.store` | 独占 JSON、配置版本与凭据意图；等已接受保存退出 |
+| Models 配置存储 | `models.store` | 独占配置库和 JSON 编辑文件，等待已接受的保存退出 |
 | Models Vault | `models.vault` | 系统凭据操作；取消并等待，不回退到文件或 SQLite |
 | Models 协调服务 | `models`、`models.settings`、`models.protocols`、`models.source-data`；注入 store/vault | 连接配置队列、驱动注册代、execution、管理操作；停止准入、撤销并等待 |
 | 四种协议驱动 | 注入 `models.protocols` | 原生参数、JSON/SSE、codec 和 HTTP；按注册代注销 |
@@ -64,7 +64,7 @@ Anybox 宿主与 Anybox Harness 应用的当前目录和依赖方向见 [目录�
 
 源码入口分别位于 `packages/models/src/`、`packages/app-harness/src/core/`、应用的 `http/` 与 `client/`，通用监听器和外壳位于 `packages/host/src/`。Session 的 `sqlite-records.ts` 是内部提供方，不额外注册组件。H0 的 `packages/distribution/src/resource-probe.ts` 仅用于资源归属验证，不是正式执行路径。
 
-Models JSON 配置文件、旧配置导入源、目录缓存与业务数据库路径不能相同。配置文件持有定义、连接、版本化原生参数、`historyScopeEpoch` 和 Vault 意图；目录缓存只存公开来源；业务库持有 Session/Run/Prompt/Projects、图片元数据/保留凭证及文件快照正文/准备批次/保留凭证。图片原字节另存图片组件独占目录，文本快照不新增目录。系统凭据始终由 macOS Keychain、Windows Credential Manager 或 Linux Secret Service 保存。各业务领域组件在 `apply` 中调用 `migrate(domain, migrations)`，通用 SQLite 不接收业务迁移列表。
+[Models 配置库及编辑文件](modules/models/json-store.md)、旧配置导入源、目录缓存与业务数据库路径不能相同。配置库持有定义、连接、版本化原生参数、`historyScopeEpoch` 和 Vault 意图。目录缓存只存公开来源。业务库持有 Session/Run/Prompt/Projects、图片元数据/保留凭证及文件快照正文/准备批次/保留凭证。图片原字节另存图片组件独占目录，文本快照不新增目录。系统凭据始终由 macOS Keychain、Windows Credential Manager 或 Linux Secret Service 保存。各业务领域组件在 `apply` 中调用 `migrate(domain, migrations)`，通用 SQLite 不接收业务迁移列表。
 
 ## Models 原生边界
 
@@ -150,7 +150,7 @@ Bash 保留既有前台契约；进程工具持有按 Run 的管道命令会话�
 
 ## 本地升级与验证
 
-Models JSON schema 1 保存当前配置与全部不可变版本，首次不存在时兼容导入旧 SQLite schema v3；配置保存与业务库中的各领域迁移独立提交；业务库当前包含 `run-state` v10、`image-assets` v1、`project-files` v1、`computers` v1、`workspaces` v1 与 `computer-operations` v2；worker 使用另一连接的 `computer-worker` v1，不能用 Session 的迁移版本代表通用存储版本。不建立跨库事务；任一必需组件启动失败均阻止 Run 准入。升级真实数据前先调用应用宿主 `close()` 等全部资源退出，备份 Models JSON、旧配置库、业务库及图片原字节目录，再启动新组合根。代码回退须同时恢复备份，旧代码不能读取新 JSON，也不能直接打开升级业务库。
+Models 配置保存与业务库中的各领域迁移独立提交。业务库当前包含 `run-state` v10、`image-assets` v1、`project-files` v1、`computers` v1、`workspaces` v1 与 `computer-operations` v2；worker 使用另一连接的 `computer-worker` v1，不能用 Session 的迁移版本代表通用存储版本。不建立跨库事务；任一必需组件启动失败均阻止 Run 准入。升级真实数据前先调用应用宿主 `close()` 等全部资源退出。各文件用途及回退条件见[模型配置升级与备份](harness-server-deployment.md#模型配置升级与备份)。
 
 worker 账本升级或完整备份还需在所属 Run 排空后明确停止 worker 服务，另行备份其独占目录；应用 close 不等于 idle worker 退出。Authority 和 worker 的两个 SQLite 连接不能共用同一文件，恢复时使用相配的业务库及 worker 目录。
 

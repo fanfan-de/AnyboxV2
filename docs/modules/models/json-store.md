@@ -1,72 +1,60 @@
-# Models JSON 配置存储
+# Models 配置库与停机编辑
 
-[返回 Models 模块](README.md) · [SQLite 替换提供方](store.md)
+[返回 Models 模块](README.md) · [部署、备份和回退](../../harness-server-deployment.md#模型配置升级与备份)
 
 ## 定位与装配
 
-源码：[json-store.ts](../../../packages/models/src/json-store.ts)，契约：[types.ts](../../../packages/models/src/types.ts)。工厂 `createModelsJsonStoreComponent(options)`，组件名 `models-json-store`，提供 `models.store: ModelsStore`，无注入依赖。它独占非秘密 JSON 配置文件、保存队列、临时文件和所有权锁；当前 Anybox Harness 选择该提供方。Models 协调服务仍只注入 `models.store`，不依赖文件格式。SQLite 提供方保留给其他宿主和旧配置导入，二者不能同时提供同一服务。
+[组件入口](../../../packages/models/src/json-store.ts) `createModelsConfigStoreComponent(options)` 在同一 Nya 根上提供 [`models.store: ModelsStore`](../../../packages/models/src/types.ts)，组件名为 `models-config-store`，无注入依赖。Anybox Harness 和 Personal Agent 各自安装一个独立的存储。原有 `createModelsJsonStoreComponent` 和 `ModelsJsonStoreOptions` 是同一实现的兼容别名。独立宿主也可选择[独立 SQLite 提供方](store.md)，每次只安装其一。
 
-`ModelsJsonStoreOptions` 包含必填 `path`，可选 `legacyPath`、`reservedPaths` 与 `legacyParameterConverters: Record<protocolId, converter>`。`path` 是当前配置文件，`legacyPath` 只在 JSON 不存在时用于首次读取旧 SQLite；没有旧数据时创建空配置。`reservedPaths` 防止与其他资源共用文件或文件别名。目录缓存和 Session/Run 业务数据继续由各自 SQLite 组件保存，不能与 JSON 或导入源共用路径。
+`ModelsConfigStoreOptions` 接受必填 `path`，可选 `legacyPath`、`reservedPaths` 和 `legacyParameterConverters`。配置库以 SQLite schema 6 为唯一持久依据。它与独立提供方共用 [SQLite 表、查询与事务](store.md#接口与保存内容)，增加一行 `models_config` 管理库身份与尚未完成的文件写入。目录缓存、业务数据库和 [Vault](vault.md) 保持各自的所有权。Key 值只进入 Vault。
 
-内部 [json-store-domain.ts](../../../packages/models/src/json-store-domain.ts) 负责文件布局、当前记录与历史比较、候选状态和约束校验，[store-domain.ts](../../../packages/models/src/store-domain.ts) 复用记录规范化与版本约束；文件 I/O、锁与保存队列留在组件适配器。旧 SQLite 的读取帮助函数位于 `store.ts`，只用于兼容导入，不注册额外服务或组件。
+| 路径 | 内容和约束 |
+| --- | --- |
+| `${path}.sqlite` | 全部定义、设置和不可变版本，含已退休身份、来源账本、同步状态、凭据引用和清理意图 |
+| `path` | schema 4 停机编辑文件，只包含当前提供方设置和模型设置的可见字段 |
+| `${path}.v3.bak` | 首次从任一旧 JSON 版本迁入时保存的逐字节备份，正常启动不加载 |
+| `legacyPath` | 更早的独立 SQLite 导入源，升级后保留 |
+| `${path}.lock`、`${path}.lock.recovery` | 进程所有权和旧锁回收互斥门 |
+
+[路径清单](../../../packages/models/src/config-paths.ts) `modelsConfigStoragePaths(path)` 同时预留 SQLite 的 journal、WAL、SHM 路径。该纯函数可从 `@anybox/models/config-paths` 单独导入。装配检查业务库、两款应用、客户端和公共目录缓存的路径冲突。组件规范化父目录、拒绝自有文件的符号链接或多重硬链接，并核对 `reservedPaths` 和旧库的实际路径。
 
 ## 文件与管理契约
 
-读写端口与 [SQLite 配置存储](store.md#接口与保存内容) 相同：统一定义、提供方设置、模型配置、来源账本、同步状态、凭据意图及不可变版本均保存在一个文件。顶层结构为：
+停机后打开 `path`。下例展示尚未保存任何设置的文件结构，实际 `storeId` 由组件生成。
 
 ```json
 {
-  "schemaVersion": 3,
-  "providers": [],
-  "models": [],
+  "schemaVersion": 4,
+  "storeId": "fe1d2754-56f8-4608-9c72-6095939c2dc7",
   "providerSettings": [],
-  "modelSettings": [],
-  "sources": [],
-  "syncStates": [],
-  "credentialIntents": [],
-  "tombstones": { "providerSettings": [], "modelSettings": [] },
-  "history": {
-    "providers": [],
-    "models": [],
-    "providerSettings": [],
-    "retiredConnections": [],
-    "modelSettings": []
-  }
+  "modelSettings": []
 }
 ```
 
-当前配置使用两空格缩进，`history` 各数组内每条修订单独占一行。已有 schema 3 文件在下次正常保存时采用此排版，仅读取不会触发重排。旧目录刷新产生的所有修订和固定版本引用均保留。[来源接纳](models.md#来源接纳)决定哪些定义需要追加历史。保存仍会序列化整个文件，文件大小受 Node.js 单个字符串长度限制。
+[编辑校验](../../../packages/models/src/config-edits.ts)按库身份和每条记录的 `id`、`revision`、`versionId` 核对整份文件。保留所有记录、协议、`runtimeModelId`、提供方、远端模型及固定定义版本。管理界面负责增删设置和管理 Key。可修改名称、启用状态、地址、认证方式、超时、能力和原生参数。能力示例见[模型 JSON 配置](../../harness-server-deployment.md#模型-json-配置)。不要在原生参数内填写凭据或认证头。
 
-每个提供方设置的 ID 等于提供方定义 ID。每个模型设置的 ID 等于模型定义 ID，并保存提供方、固定定义版本、远端模型 ID 和可执行模型的 `runtimeModelId`。`tombstones.modelSettings` 记录已退休的可执行模型 ID。重新添加提供方和模型后，旧会话继续引用原 ID。JSON 保存私有凭据引用、非秘密恢复身份及凭据操作意图，Key 值由 [Vault](vault.md) 保管。
+重新装配时，合法变更一次性生成新修订，地址或认证方式变化时轮换 `historyScopeEpoch`。跨库、旧版本、缺失记录、未知字段或结构错误会保留输入并拒绝启动，任一设置校验失败都不会提交其他编辑。已完成导出的文件丢失时，可由完整配置库重新生成。文件不包含时间、凭据引用、恢复身份、epoch、目录和历史，单独复制它无法恢复整个库。运行中没有文件监听，刷新浏览器不会应用修改。已打开的 execution 和 Session/Run 历史继续使用原快照。
 
-维护清理不再使用的旧迁入 Provider/Model 定义时，先正常停止所属 Agent 并等待实际退出，确认当前提供方设置和模型配置已不再引用这些固定定义，再由受信维护过程独占配置存储，通过公开 `ModelsStore.commit()` 以预期修订提交 `state: "missing"` 的新版本。普通定义查询不再返回这些条目，显式包含缺失条目的查询和历史仍可读取；保留稳定 ID、`runtimeModelId`、关联与不可变版本，不物理删除 JSON 记录或改写历史。该维护方式不新增面向用户的定义删除接口。
-
-Anybox Harness 界面只读展示能力，原生生成参数仍可编辑。需要人工修正能力时，先停止所属执行设备的 Agent，再打开文件，在 `modelSettings` 中按 `id`、`providerId` 和名称找到目标，修改其 `capabilities`。`support` 接受 `supported`、`unsupported`、`unknown`；推理声明可包含 `efforts`、`modes` 和 `budget: {"min": ..., "max": ...}`。修改定义的能力不会代替实际配置的声明，来源拥有的 Provider/Model 仍由目录维护。
-
-人工编辑只修改当前记录的可变输入字段。保留稳定 ID、`runtimeModelId`、关联、来源身份、`revision`、`versionId`、`createdAt`、`updatedAt`、`credentialRef`、`historyScopeEpoch`、`restoreScopeId`、历史、删除账本和来源账本；不手工增加或改写版本。重新装配时，存储将当前记录与最新不可变历史比较，为合法修改自动生成新 revision、版本与时间，提供方地址或认证方式变化时更新 epoch。格式、身份或关联错误拒绝启动并保留文件，既有原生参数与能力不兼容时仍由 Models 协调服务拒绝执行。
-
-保存文件后重新启动该执行设备的 Agent，或重启 harness server；浏览器刷新不重新读取配置文件，没有运行期文件监听器。已打开 execution 和 Session/Run 历史继续使用原快照，后续 execution 才使用新的配置。
-
-## 原子保存、所有权与失败
-
-`commit()` 校验并复制输入，在组件独占串行队列内构造候选完整状态。关联不可变、CAS、每个模型一套设置、来源目标守卫与删除提供方设置保留历史等约束和 SQLite 提供方一致。保存先写入并同步临时文件，再原子替换；替换是提交点，之后才发布内存状态。目录同步在平台支持时尽力完成，其失败不能把已经提交的凭据引用报告为未提交。
-
-每次保存前核对文件内容摘要。组件运行期间外部修改文件会产生冲突，拒绝覆盖外部修改；应停止 Agent、完成修改后重新启动，而不是一边改文件一边在界面保存。初始化及保存故障没有内存后备，配置文件始终是持久权威。
-
-所有权锁位于 `${path}.lock`，记录进程 PID 和本代 token。活进程持有的锁拒绝再次打开；只有确认原进程不存在才回收遗留锁，不能确认的旧锁拒绝自动移除。回收由 `${path}.lock.recovery` 互斥门保护；若在回收期间异常退出留下该门，应停机核实后显式移除，不能猜测并自动删除。锁及临时文件由本组件负责。Effect 关闭先停止新查询和提交，等待初始化、已接纳保存与文件操作退出，再释放本代锁；清理失败向宿主报告，不能提前释放依赖。
+维护旧的固定迁入定义时，先停止所属 Agent 并确认当前设置不再引用目标，再由受信维护过程独占存储，通过 `ModelsStore.commit()` 以预期修订写入 `state: "missing"`。普通查询隐藏这些定义，显式包含缺失项时仍可读取，历史和固定身份保留。
 
 ## SQLite 导入与兼容
 
-已有 schema 1 或 2 JSON 在独占启动时原子升级到 schema 3。升级保留可执行模型 ID、定义版本、凭据引用和原生会话恢复身份。已移除的账户和模型设置版本保留在账本中。同一提供方仍有两条或以上旧连接记录时，升级报告冲突 ID，原文件保持原样。用上一版应用明确移除多余连接，再重新升级；原会话历史与原模型配置的不可变版本由上一版保留。
+首次打开时，已有目标库必须能以正确的 schema 和库身份打开。仅当目标库不存在、没有孤立备份或 SQLite 辅助文件时，组件才尝试导入。已有 JSON 优先，损坏或孤立的 schema 4 文件会阻止导入。没有 JSON 才读取旧 SQLite，旧库中的转换在读取完成后回滚。两者都没有时创建空库。
 
-同一模型只有一套旧设置时直接沿用，包含已停用的模型。若同一模型有多套旧设置，迁移仅在其中恰好一套启用时采用该套参数，其余版本保留在历史中。若有多套启用或都停用，原文件保持原样。用上一版将希望保留的一套设为启用，再重新升级。原会话绑定已退休的 ID 时可继续查看历史，并可重新选模。
+1. [流式读取器](../../../packages/models/src/json-record-reader.ts) 按块解码 UTF-8 并计算原文件 SHA-256。[迁入逻辑](../../../packages/models/src/config-migration.ts) 在同目录私有临时库的事务中逐条写入提供方和模型定义历史，内存保留每个 ID 的最新定义以及当前数据、设置和账本。相同内容的不同修订全部保留。
+2. [旧格式校验](../../../packages/models/src/json-store-domain.ts) 处理 schema 1、2、3，校验不可变身份、当前版本、删除账本和关联。按固定 `versionId` 查询较早的模型定义。合法的旧文件手改形成新修订。版本表与当前记录的差集继续标识已退休提供方和可执行模型 ID。
+3. 按写入顺序复读每个导入表，核对记录数和内容摘要，执行外键检查与 SQLite `quick_check`。关闭临时库后再次核对原文件摘要，再发布目标库。新库记录尚未完成的备份和编辑文件写入。原 JSON 的副本同步并通过摘要校验后才替换原路径。此前失败会保留原始文件。再次启动遇到已发布的库会按记录继续完成写入，避免重复导入。
 
-只有 JSON 不存在时才打开 `legacyPath` 读取旧 SQLite。导入使用相同的提供方唯一性检查，并保留原 SQLite。旧参数由纯转换器处理，未知扩展保留可读待迁移状态。已有 JSON 的 `formatVersion: 0` 参数在后续提供转换器时生成新配置版本，保留先前历史。升级和导入均沿用凭据引用，Key 值继续由 Vault 保存。
+同一提供方有多条当前账户时报告冲突 ID，需用上一版保留唯一账户。模型只有一套旧设置时直接沿用，有多套时必须恰好一套启用。其余历史仍可查回。保留运行 ID、`restoreScopeId`、epoch、凭据引用及原生参数。无法无损转换的参数以 `formatVersion: 0` 保留，后续提供转换器时新增修订。升级不重写任何会话记录。
 
-旧 SQLite 留存，成功创建 JSON 后不再作为当前运行数据源。已有 JSON 优先使用，格式损坏时报告错误，不退回旧库覆盖。升级前先停止旧宿主并备份旧库；回退旧代码需恢复相应备份，不能假定 JSON 后续修改会同步到旧 SQLite。
+## 原子保存、所有权与失败
+
+[共用事务队列](../../../packages/models/src/store.ts) 验证并复制输入，按预期修订、身份及来源守卫提交变更。只有设置变化或删除会触发[轻量文件导出](../../../packages/models/src/config-projection.ts)。只更新定义、同步状态或凭据意图时无需改写 JSON。管理接口读写按库中当前版本执行。
+
+设置写入前核对文件摘要，外部修改会引发冲突。SQLite 提交是生效点，同一事务记录待替换文件的旧摘要。导出使用同目录临时文件，刷盘并复核摘要后原子替换。提交后发生导出故障时保留待写状态，避免把已生效的凭据引用当作失败并错误清理 Key。下次设置写入、关闭或重启时重试。只有文件仍与原输入或已提交的导出内容一致时才完成恢复，第三种内容会保留现场并报告冲突。
+
+[所有权管理](../../../packages/models/src/config-files.ts) 同时使用文件锁和 SQLite 排他连接。只在确认旧进程已退出、锁内容与文件身份未变化后，才回收该代锁和对应 token 的临时文件。无法确认的锁或回收互斥门需停机核实。Effect 关闭停止准入，等待初始化、已接纳事务与导出实际结束，再关闭数据库和释放本代锁。清理失败向宿主报告。
 
 ## 验证与关联文档
 
-[json-storage.test.mjs](../../../packages/models/tests/json-storage.test.mjs) 验证原子提交、手工修改后版本生成、在途文件冲突、所有权与清理等待，以及旧 SQLite 的完整导入；[harness-server-models.test.mjs](../../../tests/harness-server-models.test.mjs) 验证宿主空配置启动、目录添加、已有 JSON 配置与凭据引用保留，以及不会重新补写旧引导的固定迁入连接或默认模型。根 `npm run check` 同时验证替换端口的 Models 和 Anybox Harness 行为。其他存储约束由 [SQLite 存储测试](store.md#验证与扩展)及 Models 协调层测试覆盖。
-
-参见 [Models 协调服务](models.md)、[部署配置](../../harness-server-deployment.md#模型-json-配置)与 [Models 包使用说明](../../../packages/models/README.md)。
+[旧格式与事务测试](../../../packages/models/tests/json-storage.test.mjs)、[流式读取](../../../packages/models/tests/json-record-reader.test.mjs)、[编辑校验](../../../packages/models/tests/config-edits.test.mjs)、[中断和恢复](../../../packages/models/tests/config-recovery.test.mjs) 和[应用装配](../../../tests/harness-server-models.test.mjs) 覆盖旧版本、原文件备份、固定引用、写入中断和重启。完整验证运行 `npm run check`。

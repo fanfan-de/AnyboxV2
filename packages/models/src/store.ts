@@ -241,7 +241,8 @@ function importModelSettings(db: DatabaseSync, snapshot: ModelsJsonSnapshot): vo
   const version = db.prepare('INSERT INTO model_settings_versions VALUES(?,?,?,?,?)');
   for (const record of snapshot.history.modelSettings) version.run(record.id, record.runtimeModelId, record.revision, record.versionId, JSON.stringify(record));
 }
-function upgradeProviderParameters(db: DatabaseSync, converters: Readonly<Record<string, LegacyParameterConverter>>): void {
+export function upgradeProviderParameters(db: DatabaseSync, converters: Readonly<Record<string, LegacyParameterConverter>>): boolean {
+  let changed = false;
   for (const row of db.prepare('SELECT record FROM model_settings').all()) {
     const record = JSON.parse(String(row.record)) as ModelSettings;
     if (record.parameters.formatVersion !== 0) continue;
@@ -251,7 +252,9 @@ function upgradeProviderParameters(db: DatabaseSync, converters: Readonly<Record
     const encoded = JSON.stringify(upgraded);
     db.prepare('INSERT INTO model_settings_versions VALUES(?,?,?,?,?)').run(upgraded.id, upgraded.runtimeModelId, upgraded.revision, upgraded.versionId, encoded);
     db.prepare('UPDATE model_settings SET revision=?,record=? WHERE id=?').run(upgraded.revision, encoded, upgraded.id);
+    changed = true;
   }
+  return changed;
 }
 function currentSnapshot(db: DatabaseSync, schema: 2): ModelsJsonSnapshotV2;
 function currentSnapshot(db: DatabaseSync, schema: 3): ModelsJsonSnapshot;
@@ -280,26 +283,31 @@ function currentSnapshot(db: DatabaseSync, schema: 2 | 3): ModelsJsonSnapshotV2 
   return { ...base, schemaVersion: 3, modelSettings, history: { ...history, modelSettings: versions },
     tombstones: { providerSettings: retiredProviders, modelSettings: removed(modelSettings, versions, record => record.runtimeModelId) } };
 }
+export function createModelsTables(db: DatabaseSync): void {
+  createDefinitionTables(db);
+  createProviderSettingsTables(db);
+  createModelSettingsTables(db);
+  db.exec('CREATE TABLE credential_intents(id TEXT PRIMARY KEY, record TEXT NOT NULL)');
+}
+
 function initialize(db: DatabaseSync, converters: Readonly<Record<string, LegacyParameterConverter>>, readSnapshot = false): ModelsJsonSnapshot | undefined {
   // EXCLUSIVE mode retains the OS lock between commits; process death releases it.
   db.exec('PRAGMA busy_timeout=0; PRAGMA foreign_keys=ON; PRAGMA locking_mode=EXCLUSIVE; BEGIN EXCLUSIVE');
   try {
+    if (db.prepare("SELECT 1 FROM sqlite_master WHERE name='models_config'").get()) throw modelsError('storage-unavailable');
     const version = db.prepare('PRAGMA user_version').get()?.user_version;
     let snapshot: ModelsJsonSnapshot | undefined;
     const decisions = { now: new Date().toISOString(), versionId: () => randomUUID(), historyScopeEpoch: () => randomUUID() };
     if (version === 0) {
       if (db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' LIMIT 1").get()) throw modelsError('storage-unavailable');
-      createDefinitionTables(db);
-      createProviderSettingsTables(db);
-      createModelSettingsTables(db);
-      db.exec('CREATE TABLE credential_intents(id TEXT PRIMARY KEY, record TEXT NOT NULL)');
+      createModelsTables(db);
     } else if (version === 1 || version === 2 || version === 3) {
       if (version === 1) migrateV1(db, converters);
       updateLegacyCurrent(db, version, converters);
-      snapshot = parseModelsJsonSnapshot(legacySnapshot(db, converters), decisions).snapshot;
+      snapshot = parseModelsJsonSnapshot(legacySnapshot(db, converters), decisions);
       if (!readSnapshot) { importProviderSettings(db, snapshot); importModelSettings(db, snapshot); }
     } else if (version === 4) {
-      snapshot = parseModelsJsonSnapshot(currentSnapshot(db, 2), decisions).snapshot;
+      snapshot = parseModelsJsonSnapshot(currentSnapshot(db, 2), decisions);
       if (!readSnapshot) {
         importModelSettings(db, snapshot);
         db.exec('DROP TABLE model_configurations; DROP TABLE model_configuration_versions');
@@ -310,7 +318,7 @@ function initialize(db: DatabaseSync, converters: Readonly<Record<string, Legacy
       db.exec('ROLLBACK');
     } else {
       upgradeProviderParameters(db, converters);
-      db.exec('PRAGMA user_version=5; COMMIT');
+      db.exec('CREATE INDEX IF NOT EXISTS models_by_provider ON model_definitions(provider_id,id); PRAGMA user_version=5; COMMIT');
     }
     return snapshot;
   } catch (error) {
@@ -329,155 +337,184 @@ export function createModelsStoreComponent(options: ModelsStoreOptions): Compone
       try { db.close(); } catch { /* Already failed initialization. */ }
       throw error instanceof LegacyProviderSettingsConflict || error instanceof LegacyModelSettingsConflict ? error : modelsError('storage-unavailable');
     }
-    let accepting = true, tail: Promise<void> = Promise.resolve();
-    // SQL shapes are fixed by this adapter. Reuse bytecode while keeping one
-    // synchronous transaction for the complete source/configuration change.
-    const statements = new Map<string, ReturnType<DatabaseSync['prepare']>>();
-    const prepare = (sql: string) => {
-      let statement = statements.get(sql);
-      if (!statement) { statement = db.prepare(sql); statements.set(sql, statement); }
-      return statement;
-    };
-    const assertOpen = () => { if (!accepting) throw modelsError('closed'); };
-    const one = <T>(sql: string, id: string): T | undefined => {
-      try { const row = prepare(sql).get(id); return row ? JSON.parse(String(row.record)) as T : undefined; }
-      catch { throw modelsError('storage-unavailable'); }
-    };
-    const many = <T>(sql: string, values: readonly string[] = []): readonly T[] => {
-      try { return prepare(sql).all(...values).map(row => JSON.parse(String(row.record)) as T); }
-      catch { throw modelsError('storage-unavailable'); }
-    };
-    const provider = (id: string) => one<Provider>('SELECT record FROM provider_definitions WHERE id=?', id);
-    const model = (id: string) => one<Model>('SELECT record FROM model_definitions WHERE id=?', id);
-    const providerSettings = (id: string) => one<ProviderSettingsRecord>('SELECT record FROM provider_settings WHERE id=?', id);
-    const modelSettings = (id: string) => one<ModelSettings>('SELECT record FROM model_settings WHERE id=?', id);
-    const modelRuntimeIdExists = (id: string) => prepare('SELECT 1 FROM model_settings_versions WHERE runtime_model_id=? LIMIT 1').get(id) !== undefined;
-    const synced = (id: string) => one<ProviderSyncState>('SELECT record FROM provider_sync_states WHERE provider_id=?', id);
-    const version = (table: string, key: string, record: Versioned, encoded: string) => {
-      prepare(`INSERT INTO ${table}(${key},revision,version_id,record) VALUES(?,?,?,?)`).run(record.id, record.revision, record.versionId, encoded);
-    };
-    const commit = (change: StoreChange) => {
-      let begun = false;
-      try {
-        db.exec('BEGIN IMMEDIATE'); begun = true;
-        for (const guard of change.syncGuards ?? []) {
-          if ((synced(guard.providerId)?.targetSourceVersion ?? null) !== guard.targetSourceVersion) throw modelsError('conflict');
-        }
-        for (const { record, expectedRevision } of change.providers ?? []) {
-          const current = provider(record.id); validateVersion(record, current, expectedRevision);
-          if (current && sourceIdentity(current.source) !== sourceIdentity(record.source)) throw modelsError('invalid-config');
-          const external = record.source.kind === 'external' ? record.source : undefined;
-          if (external) {
-            const owner = prepare('SELECT id FROM provider_definitions WHERE source_id=? AND external_provider_id=?').get(external.sourceId, external.providerId);
-            if (owner && owner.id !== record.id) throw modelsError('conflict');
-          }
-          const encoded = JSON.stringify(record); version('provider_definition_versions', 'provider_id', record, encoded);
-          prepare(`INSERT INTO provider_definitions(id,revision,source_id,external_provider_id,record) VALUES(?,?,?,?,?)
-            ON CONFLICT(id) DO UPDATE SET revision=excluded.revision,record=excluded.record`)
-            .run(record.id, record.revision, external?.sourceId ?? null, external?.providerId ?? null, encoded);
-        }
-        for (const { record, expectedRevision } of change.models ?? []) {
-          const current = model(record.id); validateVersion(record, current, expectedRevision);
-          if (current && (record.providerId !== current.providerId || sourceIdentity(record.source) !== sourceIdentity(current.source))) throw modelsError('invalid-config');
-          const parent = provider(record.providerId);
-          if (!parent) throw modelsError('not-found');
-          const external = record.source.kind === 'external' ? record.source : undefined;
-          if (external) {
-            if (parent.source.kind !== 'external' || parent.source.sourceId !== external.sourceId || parent.source.providerId !== external.providerId) throw modelsError('invalid-config');
-            const owner = prepare('SELECT id FROM model_definitions WHERE source_id=? AND external_provider_id=? AND external_model_id=?')
-              .get(external.sourceId, external.providerId, external.modelId!);
-            if (owner && owner.id !== record.id) throw modelsError('conflict');
-          }
-          const encoded = JSON.stringify(record); version('model_definition_versions', 'model_id', record, encoded);
-          prepare(`INSERT INTO model_definitions(id,provider_id,revision,source_id,external_provider_id,external_model_id,record) VALUES(?,?,?,?,?,?,?)
-            ON CONFLICT(id) DO UPDATE SET revision=excluded.revision,record=excluded.record`)
-            .run(record.id, record.providerId, record.revision, external?.sourceId ?? null, external?.providerId ?? null, external?.modelId ?? null, encoded);
-        }
-        if (change.providerSettings) {
-          const { record, expectedRevision } = change.providerSettings, current = providerSettings(record.id);
-          if (change.deleteProviderSettings) throw modelsError('invalid-config');
-          const latest = one<ProviderSettingsRecord>('SELECT record FROM provider_settings_versions WHERE provider_id=? ORDER BY revision DESC LIMIT 1', record.id);
-          validateProviderSettingsWrite(record, current, latest, expectedRevision);
-          if (!provider(record.id)) throw modelsError('not-found');
-          const encoded = JSON.stringify(record); version('provider_settings_versions', 'provider_id', record, encoded);
-          prepare(`INSERT INTO provider_settings(id,revision,record) VALUES(?,?,?)
-            ON CONFLICT(id) DO UPDATE SET revision=excluded.revision,record=excluded.record`).run(record.id, record.revision, encoded);
-        }
-        for (const { record, expectedRevision } of change.modelSettings ?? []) {
-          const current = modelSettings(record.id);
-          const latest = current ?? one<ModelSettings>('SELECT record FROM model_settings_versions WHERE model_id=? ORDER BY revision DESC LIMIT 1', record.id);
-          validateModelSettingsWrite(record, current, latest?.revision, expectedRevision);
-          if (!current && modelRuntimeIdExists(record.runtimeModelId)) throw modelsError('conflict');
-          const owner = providerSettings(record.providerId), definition = model(record.id);
-          if (!owner || !definition) throw modelsError('not-found');
-          if (owner.id !== definition.providerId) throw modelsError('invalid-config');
-          const pinned = one<Model>('SELECT record FROM model_definition_versions WHERE version_id=?', record.modelDefinitionVersionId);
-          if (!pinned || pinned.id !== record.id || pinned.remoteModelId !== record.remoteModelId) throw modelsError('invalid-config');
-          const encoded = JSON.stringify(record);
-          prepare('INSERT INTO model_settings_versions(model_id,runtime_model_id,revision,version_id,record) VALUES(?,?,?,?,?)')
-            .run(record.id, record.runtimeModelId, record.revision, record.versionId, encoded);
-          prepare(`INSERT INTO model_settings(id,runtime_model_id,provider_id,revision,record) VALUES(?,?,?,?,?)
-            ON CONFLICT(id) DO UPDATE SET revision=excluded.revision,record=excluded.record`)
-            .run(record.id, record.runtimeModelId, record.providerId, record.revision, encoded);
-        }
-        for (const record of change.sources ?? []) prepare('INSERT INTO sources(source_id,record) VALUES(?,?) ON CONFLICT(source_id) DO UPDATE SET record=excluded.record')
-          .run(record.sourceId, JSON.stringify(record));
-        for (const record of change.syncStates ?? []) {
-          if (!providerSettings(record.providerId)) throw modelsError('not-found');
-          prepare('INSERT INTO provider_sync_states(provider_id,record) VALUES(?,?) ON CONFLICT(provider_id) DO UPDATE SET record=excluded.record')
-            .run(record.providerId, JSON.stringify(record));
-        }
-        for (const record of change.addIntents ?? []) prepare('INSERT INTO credential_intents(id,record) VALUES(?,?)').run(record.id, JSON.stringify(record));
-        for (const id of change.removeIntentIds ?? []) prepare('DELETE FROM credential_intents WHERE id=?').run(id);
-        if (change.deleteProviderSettings) {
-          const { id, expectedRevision } = change.deleteProviderSettings, current = providerSettings(id);
-          if (!current) throw modelsError('not-found');
-          if (current.revision !== expectedRevision) throw modelsError('conflict');
-          // Immutable versions remain available to historical snapshots; remove only current rows.
-          prepare('DELETE FROM model_settings WHERE provider_id=?').run(id);
-          prepare('DELETE FROM provider_sync_states WHERE provider_id=?').run(id);
-          prepare('DELETE FROM provider_settings WHERE id=?').run(id);
-        }
-        db.exec('COMMIT');
-      } catch (error) {
-        if (begun) { try { db.exec('ROLLBACK'); } catch { throw modelsError('storage-unavailable'); } }
-        throw normalizeError(error, 'storage-unavailable');
-      }
-    };
-    const service: ModelsStore = {
-      providers() { assertOpen(); return many('SELECT record FROM provider_definitions ORDER BY id'); },
-      provider(id) { assertOpen(); return provider(id); },
-      providerHistory(id) { assertOpen(); return many('SELECT record FROM provider_definition_versions WHERE provider_id=? ORDER BY revision', [id]); },
-      models() { assertOpen(); return many('SELECT record FROM model_definitions ORDER BY id'); },
-      model(id) { assertOpen(); return model(id); },
-      modelHistory(id) { assertOpen(); return many('SELECT record FROM model_definition_versions WHERE model_id=? ORDER BY revision', [id]); },
-      configuredProviders() { assertOpen(); return many('SELECT record FROM provider_settings ORDER BY id'); },
-      providerSettings(id) { assertOpen(); return providerSettings(id); },
-      providerSettingsHistory(id) { assertOpen(); return many('SELECT record FROM provider_settings_versions WHERE provider_id=? ORDER BY revision', [id]); },
-      configuredModels() { assertOpen(); return many('SELECT record FROM model_settings ORDER BY id'); },
-      modelSettings(id) { assertOpen(); return modelSettings(id); },
-      runtimeModelSettings(id) { assertOpen(); return one('SELECT record FROM model_settings WHERE runtime_model_id=?', id); },
-      modelSettingsHistory(id) { assertOpen(); return many('SELECT record FROM model_settings_versions WHERE model_id=? ORDER BY revision', [id]); },
-      modelRuntimeIdExists(id) { assertOpen(); return modelRuntimeIdExists(id); },
-      sources() { assertOpen(); return many('SELECT record FROM sources ORDER BY source_id'); },
-      syncState(id) { assertOpen(); return synced(id); },
-      intents() { assertOpen(); return many('SELECT record FROM credential_intents ORDER BY id'); },
-      commit(input) {
-        let change: StoreChange;
-        try {
-          assertOpen();
-          change = normalizeStoreChange(input);
-        } catch (error) { return Promise.reject(normalizeError(error, 'invalid-config')); }
-        const result = tail.then(() => commit(change)); tail = result.then(() => {}, () => {}); return result;
-      },
-    };
-    ctx.effect(() => async () => { accepting = false; await tail; try { db.close(); } catch { throw modelsError('cleanup-failure'); } finally { statements.clear(); } },
-      'join models storage and release SQLite ownership');
+    const { service, close } = bindModelsStore(db);
+    ctx.effect(() => close, 'join models storage and release SQLite ownership');
     ctx.provide(modelsStoreServiceKey, service);
   } };
 }
 
-/** Read a one-time JSON import snapshot without publishing changes to the source database. */
+export interface SettingsProjection {
+  check(): Promise<void>;
+  stage(): void;
+  publish(): Promise<void>;
+}
+
+/** Both storage components share a single queue, transaction and read implementation. */
+export function bindModelsStore(db: DatabaseSync, config?: SettingsProjection) {
+  let accepting = true, tail: Promise<void> = Promise.resolve();
+  // SQL shapes are fixed by this adapter. Reuse bytecode while keeping one
+  // synchronous transaction for the complete source/configuration change.
+  const statements = new Map<string, ReturnType<DatabaseSync['prepare']>>();
+  const prepare = (sql: string) => {
+    let statement = statements.get(sql);
+    if (!statement) { statement = db.prepare(sql); statements.set(sql, statement); }
+    return statement;
+  };
+  const assertOpen = () => { if (!accepting) throw modelsError('closed'); };
+  const one = <T>(sql: string, id: string): T | undefined => {
+    try { const row = prepare(sql).get(id); return row ? JSON.parse(String(row.record)) as T : undefined; }
+    catch { throw modelsError('storage-unavailable'); }
+  };
+  const many = <T>(sql: string, values: readonly string[] = []): readonly T[] => {
+    try { return prepare(sql).all(...values).map(row => JSON.parse(String(row.record)) as T); }
+    catch { throw modelsError('storage-unavailable'); }
+  };
+  const provider = (id: string) => one<Provider>('SELECT record FROM provider_definitions WHERE id=?', id);
+  const model = (id: string) => one<Model>('SELECT record FROM model_definitions WHERE id=?', id);
+  const providerSettings = (id: string) => one<ProviderSettingsRecord>('SELECT record FROM provider_settings WHERE id=?', id);
+  const modelSettings = (id: string) => one<ModelSettings>('SELECT record FROM model_settings WHERE id=?', id);
+  const modelRuntimeIdExists = (id: string) => prepare('SELECT 1 FROM model_settings_versions WHERE runtime_model_id=? LIMIT 1').get(id) !== undefined;
+  const synced = (id: string) => one<ProviderSyncState>('SELECT record FROM provider_sync_states WHERE provider_id=?', id);
+  const version = (table: string, key: string, record: Versioned, encoded: string) => {
+    prepare(`INSERT INTO ${table}(${key},revision,version_id,record) VALUES(?,?,?,?)`).run(record.id, record.revision, record.versionId, encoded);
+  };
+  const commit = async (change: StoreChange) => {
+    const projection = change.providerSettings || change.deleteProviderSettings || change.modelSettings?.length ? config : undefined;
+    if (projection) await projection.check();
+    let begun = false;
+    try {
+      db.exec('BEGIN IMMEDIATE'); begun = true;
+      for (const guard of change.syncGuards ?? []) {
+        if ((synced(guard.providerId)?.targetSourceVersion ?? null) !== guard.targetSourceVersion) throw modelsError('conflict');
+      }
+      for (const { record, expectedRevision } of change.providers ?? []) {
+        const current = provider(record.id); validateVersion(record, current, expectedRevision);
+        if (current && sourceIdentity(current.source) !== sourceIdentity(record.source)) throw modelsError('invalid-config');
+        const external = record.source.kind === 'external' ? record.source : undefined;
+        if (external) {
+          const owner = prepare('SELECT id FROM provider_definitions WHERE source_id=? AND external_provider_id=?').get(external.sourceId, external.providerId);
+          if (owner && owner.id !== record.id) throw modelsError('conflict');
+        }
+        const encoded = JSON.stringify(record); version('provider_definition_versions', 'provider_id', record, encoded);
+        prepare(`INSERT INTO provider_definitions(id,revision,source_id,external_provider_id,record) VALUES(?,?,?,?,?)
+          ON CONFLICT(id) DO UPDATE SET revision=excluded.revision,record=excluded.record`)
+          .run(record.id, record.revision, external?.sourceId ?? null, external?.providerId ?? null, encoded);
+      }
+      for (const { record, expectedRevision } of change.models ?? []) {
+        const current = model(record.id); validateVersion(record, current, expectedRevision);
+        if (current && (record.providerId !== current.providerId || sourceIdentity(record.source) !== sourceIdentity(current.source))) throw modelsError('invalid-config');
+        const parent = provider(record.providerId);
+        if (!parent) throw modelsError('not-found');
+        const external = record.source.kind === 'external' ? record.source : undefined;
+        if (external) {
+          if (parent.source.kind !== 'external' || parent.source.sourceId !== external.sourceId || parent.source.providerId !== external.providerId) throw modelsError('invalid-config');
+          const owner = prepare('SELECT id FROM model_definitions WHERE source_id=? AND external_provider_id=? AND external_model_id=?')
+            .get(external.sourceId, external.providerId, external.modelId!);
+          if (owner && owner.id !== record.id) throw modelsError('conflict');
+        }
+        const encoded = JSON.stringify(record); version('model_definition_versions', 'model_id', record, encoded);
+        prepare(`INSERT INTO model_definitions(id,provider_id,revision,source_id,external_provider_id,external_model_id,record) VALUES(?,?,?,?,?,?,?)
+          ON CONFLICT(id) DO UPDATE SET revision=excluded.revision,record=excluded.record`)
+          .run(record.id, record.providerId, record.revision, external?.sourceId ?? null, external?.providerId ?? null, external?.modelId ?? null, encoded);
+      }
+      if (change.providerSettings) {
+        const { record, expectedRevision } = change.providerSettings, current = providerSettings(record.id);
+        if (change.deleteProviderSettings) throw modelsError('invalid-config');
+        const latest = one<ProviderSettingsRecord>('SELECT record FROM provider_settings_versions WHERE provider_id=? ORDER BY revision DESC LIMIT 1', record.id);
+        validateProviderSettingsWrite(record, current, latest, expectedRevision);
+        if (!provider(record.id)) throw modelsError('not-found');
+        const encoded = JSON.stringify(record); version('provider_settings_versions', 'provider_id', record, encoded);
+        prepare(`INSERT INTO provider_settings(id,revision,record) VALUES(?,?,?)
+          ON CONFLICT(id) DO UPDATE SET revision=excluded.revision,record=excluded.record`).run(record.id, record.revision, encoded);
+      }
+      for (const { record, expectedRevision } of change.modelSettings ?? []) {
+        const current = modelSettings(record.id);
+        const latest = current ?? one<ModelSettings>('SELECT record FROM model_settings_versions WHERE model_id=? ORDER BY revision DESC LIMIT 1', record.id);
+        validateModelSettingsWrite(record, current, latest?.revision, expectedRevision);
+        if (!current && modelRuntimeIdExists(record.runtimeModelId)) throw modelsError('conflict');
+        const owner = providerSettings(record.providerId), definition = model(record.id);
+        if (!owner || !definition) throw modelsError('not-found');
+        if (owner.id !== definition.providerId) throw modelsError('invalid-config');
+        const pinned = one<Model>('SELECT record FROM model_definition_versions WHERE version_id=?', record.modelDefinitionVersionId);
+        if (!pinned || pinned.id !== record.id || pinned.remoteModelId !== record.remoteModelId) throw modelsError('invalid-config');
+        const encoded = JSON.stringify(record);
+        prepare('INSERT INTO model_settings_versions(model_id,runtime_model_id,revision,version_id,record) VALUES(?,?,?,?,?)')
+          .run(record.id, record.runtimeModelId, record.revision, record.versionId, encoded);
+        prepare(`INSERT INTO model_settings(id,runtime_model_id,provider_id,revision,record) VALUES(?,?,?,?,?)
+          ON CONFLICT(id) DO UPDATE SET revision=excluded.revision,record=excluded.record`)
+          .run(record.id, record.runtimeModelId, record.providerId, record.revision, encoded);
+      }
+      for (const record of change.sources ?? []) prepare('INSERT INTO sources(source_id,record) VALUES(?,?) ON CONFLICT(source_id) DO UPDATE SET record=excluded.record')
+        .run(record.sourceId, JSON.stringify(record));
+      for (const record of change.syncStates ?? []) {
+        if (!providerSettings(record.providerId)) throw modelsError('not-found');
+        prepare('INSERT INTO provider_sync_states(provider_id,record) VALUES(?,?) ON CONFLICT(provider_id) DO UPDATE SET record=excluded.record')
+          .run(record.providerId, JSON.stringify(record));
+      }
+      for (const record of change.addIntents ?? []) prepare('INSERT INTO credential_intents(id,record) VALUES(?,?)').run(record.id, JSON.stringify(record));
+      for (const id of change.removeIntentIds ?? []) prepare('DELETE FROM credential_intents WHERE id=?').run(id);
+      if (change.deleteProviderSettings) {
+        const { id, expectedRevision } = change.deleteProviderSettings, current = providerSettings(id);
+        if (!current) throw modelsError('not-found');
+        if (current.revision !== expectedRevision) throw modelsError('conflict');
+        // Immutable versions remain available to historical snapshots; remove only current rows.
+        prepare('DELETE FROM model_settings WHERE provider_id=?').run(id);
+        prepare('DELETE FROM provider_sync_states WHERE provider_id=?').run(id);
+        prepare('DELETE FROM provider_settings WHERE id=?').run(id);
+      }
+      projection?.stage();
+      db.exec('COMMIT');
+    } catch (error) {
+      if (begun) { try { db.exec('ROLLBACK'); } catch { throw modelsError('storage-unavailable'); } }
+      throw normalizeError(error, 'storage-unavailable');
+    }
+    // COMMIT publishes Vault references. A failed file export must never
+    // trigger compensation for a credential the database already owns.
+    if (projection) await projection.publish().catch(() => { /* Retry before the next settings write or shutdown. */ });
+  };
+  const service: ModelsStore = {
+    providers() { assertOpen(); return many('SELECT record FROM provider_definitions ORDER BY id'); },
+    provider(id) { assertOpen(); return provider(id); },
+    providerHistory(id) { assertOpen(); return many('SELECT record FROM provider_definition_versions WHERE provider_id=? ORDER BY revision', [id]); },
+    models() { assertOpen(); return many('SELECT record FROM model_definitions ORDER BY id'); },
+    modelsForProvider(id) { assertOpen(); return many('SELECT record FROM model_definitions WHERE provider_id=? ORDER BY id', [id]); },
+    modelVersion(id) { assertOpen(); return one('SELECT record FROM model_definition_versions WHERE version_id=?', id); },
+    model(id) { assertOpen(); return model(id); },
+    modelHistory(id) { assertOpen(); return many('SELECT record FROM model_definition_versions WHERE model_id=? ORDER BY revision', [id]); },
+    configuredProviders() { assertOpen(); return many('SELECT record FROM provider_settings ORDER BY id'); },
+    providerSettings(id) { assertOpen(); return providerSettings(id); },
+    providerSettingsHistory(id) { assertOpen(); return many('SELECT record FROM provider_settings_versions WHERE provider_id=? ORDER BY revision', [id]); },
+    configuredModels() { assertOpen(); return many('SELECT record FROM model_settings ORDER BY id'); },
+    modelSettings(id) { assertOpen(); return modelSettings(id); },
+    runtimeModelSettings(id) { assertOpen(); return one('SELECT record FROM model_settings WHERE runtime_model_id=?', id); },
+    modelSettingsHistory(id) { assertOpen(); return many('SELECT record FROM model_settings_versions WHERE model_id=? ORDER BY revision', [id]); },
+    modelRuntimeIdExists(id) { assertOpen(); return modelRuntimeIdExists(id); },
+    sources() { assertOpen(); return many('SELECT record FROM sources ORDER BY source_id'); },
+    syncState(id) { assertOpen(); return synced(id); },
+    intents() { assertOpen(); return many('SELECT record FROM credential_intents ORDER BY id'); },
+    commit(input) {
+      let change: StoreChange;
+      try {
+        assertOpen();
+        change = normalizeStoreChange(input);
+      } catch (error) { return Promise.reject(normalizeError(error, 'invalid-config')); }
+      const result = tail.then(() => commit(change)); tail = result.then(() => {}, () => {}); return result;
+    },
+  };
+  const close = async () => {
+    accepting = false;
+    await tail;
+    try { await config?.publish(); }
+    catch { throw modelsError('cleanup-failure'); }
+    finally {
+      statements.clear();
+      try { db.close(); } catch { throw modelsError('cleanup-failure'); }
+    }
+  };
+  return { service, close };
+}
+
+/** Read a one-time legacy import snapshot without publishing changes to the source database. */
 export function readModelsSqliteSnapshot(options: ModelsStoreOptions): ModelsJsonSnapshot {
   let db: DatabaseSync | undefined;
   try {
