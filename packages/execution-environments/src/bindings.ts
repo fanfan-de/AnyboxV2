@@ -122,7 +122,7 @@ export function validateDeclaredNames(access: RunEnvironmentAccess, tools: reado
 /** Static providers pin a trusted resource identity. The app supplies targets for context-bound providers. */
 export function createFunctionBindings(catalog: readonly ToolEnvironmentDescriptor[], generation: string,
   targets: ToolEnvironmentCatalog['targets'] = () => [], contextualEnvironmentIds: readonly string[] = [],
-  discoveredIds: readonly string[] = [], grantKey: typeof functionKey = functionKey) {
+  discoveredIds: readonly string[] = []) {
   const discovered = new Set(discoveredIds)
   const contextual = new Set(contextualEnvironmentIds)
   const staticTarget = (environment: ToolEnvironmentDescriptor) =>
@@ -130,13 +130,12 @@ export function createFunctionBindings(catalog: readonly ToolEnvironmentDescript
   const targetedTool = (environment: ToolEnvironmentDescriptor, tool: ToolEnvironmentSnapshotTool, current: readonly TargetedToolEnvironmentTarget[]) => {
     const { targetId } = tool, descriptor = originalToolDescriptor(tool)
     const target = current.find(target => target.targetId === targetId)
-    if (!target || ![...target.tools, ...target.historyTools ?? []].some(candidate => isDeepStrictEqual(candidate, descriptor))) {
+    if (!target || !target.tools.some(candidate => isDeepStrictEqual(candidate, descriptor))) {
       throw environmentError('environment-target-unavailable', 409)
     }
-    return { tool: grantKey(environment, target.targetId, descriptor), dependencies: target.dependencies?.get(tool.toolId) }
+    return { tool: functionKey(environment, target.targetId, descriptor), dependencies: target.dependencies?.get(tool.toolId) }
   }
   return {
-    grantKey,
     recoverable(environmentId: string): boolean {
       return catalog.find(environment => environment.environmentId === environmentId)?.recovery === 'observe-existing'
     },
@@ -147,16 +146,16 @@ export function createFunctionBindings(catalog: readonly ToolEnvironmentDescript
           return targets(environment.environmentId, reader).flatMap(target => {
             const bound = permitted?.find(item => item.targetId === target.targetId)
             return permitted && !bound ? [] : target.tools.filter(tool => !bound?.allowedToolIds || bound.allowedToolIds.includes(tool.toolId))
-              .map(tool => grantKey(environment, target.targetId, tool))
+              .map(tool => functionKey(environment, target.targetId, tool))
           })
         }
         const inventory: readonly FunctionBindingTarget[] = contextual.has(environment.environmentId)
           ? contextualTargets?.get(environment.environmentId) ?? []
           : [{ targetId: staticTarget(environment) }]
         return [
-          ...targets(environment.environmentId, reader).flatMap(target => target.tools.map(tool => grantKey(environment, target.targetId, tool))),
+          ...targets(environment.environmentId, reader).flatMap(target => target.tools.map(tool => functionKey(environment, target.targetId, tool))),
           ...inventory.flatMap(({ targetId, allowedToolIds }) => environment.tools
-            .filter(tool => !allowedToolIds || allowedToolIds.includes(tool.toolId)).map(tool => grantKey(environment, targetId, tool))),
+            .filter(tool => !allowedToolIds || allowedToolIds.includes(tool.toolId)).map(tool => functionKey(environment, targetId, tool))),
         ]
       })
     },
@@ -176,7 +175,7 @@ export function createFunctionBindings(catalog: readonly ToolEnvironmentDescript
             if (discovered.has(selection.environmentId)) byName.set(tool.definition.name, targetedTool(environment, tool, current))
             else {
               if (!environment.tools.some(candidate => isDeepStrictEqual(candidate, original))) throw environmentError('environment-target-unavailable', 409)
-              byName.set(tool.definition.name, { tool: grantKey(environment, bound, original) })
+              byName.set(tool.definition.name, { tool: functionKey(environment, bound, original) })
             }
           } else if (tool.targetId !== undefined) {
             if (contextual.has(selection.environmentId) && contextualTargets?.get(selection.environmentId) !== tool.targetId) {
@@ -186,7 +185,7 @@ export function createFunctionBindings(catalog: readonly ToolEnvironmentDescript
           } else {
             const targetId = contextual.has(environment.environmentId) ? contextualTargets?.get(environment.environmentId) : staticTarget(environment)
             if (!targetId) throw environmentError('environment-target-unavailable', 409)
-            byName.set(tool.definition.name, { tool: grantKey(environment, targetId, tool) })
+            byName.set(tool.definition.name, { tool: functionKey(environment, targetId, tool) })
           }
         }
       }

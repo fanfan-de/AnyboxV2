@@ -131,7 +131,7 @@ test('duration helpers reject invalid and backwards time without displaying NaN'
 })
 
 test('Run trace keeps the recorded function target and hosted-search scope on the proper operation', () => {
-  const environmentTool = { environmentId: 'computer', targetId: 'worker:fixed-epoch', toolId: 'anybox.bash', version: '1' }
+  const environmentTool = { environmentId: 'computer', targetId: 'worker:fixed-epoch', toolId: 'bash', version: '1' }
   const hostedSearch = { environmentId: 'model-search', targetId: 'provider:1', toolId: 'web_search', version: 'responses' }
   const events = [{ ...modelStart('response', 0), hostedSearch },
     { kind: 'model-tool-calls', calls: [{ id: 'command', name: 'bash', command: 'pwd', environmentTool }], at: at(1) },

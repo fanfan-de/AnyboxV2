@@ -84,7 +84,7 @@ export function validateToolBatch(calls: unknown, allowed?: readonly ToolDefinit
       }
       const args = validateToolArguments(definition, call.arguments)
       const builtin = allowed && getToolByName(definition.name)
-      // Exact legacy Computer contracts retain their source-specific pure preflight checks.
+      // Only exact built-in definitions use the additional Computer argument checks.
       if (builtin && isDeepStrictEqual(builtin.definition, definition)) validateComputerToolArguments(definition.name, args)
       return Object.freeze({ id: call.id, name: definition.name, arguments: freezeToolValue(structuredClone(args)) })
     } catch { throw new RunFailure('invalid-tool-request') }

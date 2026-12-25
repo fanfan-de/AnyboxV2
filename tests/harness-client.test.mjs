@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { createHarnessClient, scopedId, splitScopedId, connectionResourceURL, mapResourceIds } from '../packages/app-harness/dist/web/harness-client.js'
+import { agentForInstance } from '../packages/app-harness/dist/web/agent-client.js'
 import { migrateLegacyState } from '../packages/app-harness/dist/web/legacy-state.js'
 import { emptyWorkspace, splitSession, openSession, panes, restoreWorkspace, waitForProjectSnapshot } from '../packages/app-harness/dist/web/workspace-layout.js'
 import { createPendingStore } from '../packages/app-harness/dist/web/session-client.js'
@@ -324,4 +325,38 @@ test('a failed environment list remains failed and never registers a project on 
     await assert.rejects(api.directoryTarget().environments(new AbortController().signal), { code: 'connection-unavailable' })
     assert.deepEqual(calls.map(call => call.url), ['/api/connections/a/v1/computer-environments'])
   } finally { await api.dispose() }
+})
+
+test('editing A while working in B keeps same-named Agents, settings writes and new sessions pinned to each instance', async t => {
+  const calls = []
+  t.mock.method(globalThis, 'fetch', async (url, options) => {
+    if (url.endsWith('/agents')) return Response.json([{ id: 'first' }, { id: 'second' }])
+    calls.push({ url, instance: options.headers['X-Anybox-Expected-Instance-Id'], payload: JSON.parse(options.body) })
+    return Response.json({ id: 'result' })
+  })
+  for (const [workspace, editing] of [connections, [...connections].reverse()]) {
+    const api = createHarnessClient(connections, workspace.id)
+    t.after(() => api.dispose())
+    const agents = await api('/agents')
+    const choices = new Map([[editing.instanceId, scopedId(editing.instanceId, 'second')]])
+    const defaults = api.forConnection(editing.id)
+    await defaults('/agents/second/session-defaults', { modelId: 'chosen', expectedRevision: 2 })
+    const projectId = scopedId(workspace.instanceId, 'shop')
+    const agentId = agentForInstance(agents, splitScopedId(projectId).instanceId, choices)
+    await api('/sessions', { agentId, projectId })
+    assert.equal(agentForInstance(agents, editing.instanceId, choices), scopedId(editing.instanceId, 'second'))
+    assert.deepEqual(calls.splice(0), [
+      { url: '/api/connections/' + editing.id + '/v1/agents/second/session-defaults', instance: editing.instanceId, payload: { modelId: 'chosen', expectedRevision: 2 } },
+      { url: '/api/connections/' + workspace.id + '/v1/sessions', instance: workspace.instanceId, payload: { agentId: 'first', projectId: 'shop' } },
+    ])
+    assert.equal(api.directoryTarget().connection.id, workspace.id)
+  }
+})
+
+test('an explicitly cleared selection disables new project registration without losing access to known resources', async t => {
+  const api = createHarnessClient(connections, null)
+  t.after(() => api.dispose())
+  assert.equal(api.directoryTarget(), undefined)
+  assert.equal(api.directoryTarget('a').connection.id, 'a')
+  await assert.rejects(api('/projects', { path: '/work' }), { code: 'instance-unavailable' })
 })

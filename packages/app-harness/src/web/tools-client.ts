@@ -21,11 +21,13 @@ const same = (a: readonly string[], b: readonly string[]) => a.length === b.leng
 /** One fixed device owns catalog reads and every Agent selection write. */
 export function createToolsSettingsClient(source: Api, messageFor: (error: unknown) => string) {
   const requests = createPageRequests(source), drafts = new Map<string, Draft>(), listeners = new Set<() => void>()
-  let agentId = '', disposed = false, catalog: Catalog = [], catalogError = '', catalogRead = 0
+  let agentId = '', disposed = false, catalog: Catalog | undefined, catalogError = '', catalogRead = 0
   const emit = () => { if (!disposed) for (const listener of listeners) listener() }
   const dirty = (draft: Draft) => Boolean(draft.saved && !same(draft.saved.toolIds, draft.toolIds))
+  const available = (id: string) => catalog?.some(tool => tool.toolId === id)
   async function readCatalog(): Promise<void> {
     const read = ++catalogRead
+    catalog = undefined
     try {
       const value = await requests.api<Catalog>('/tools')
       if (disposed || read !== catalogRead) return
@@ -49,8 +51,10 @@ export function createToolsSettingsClient(source: Api, messageFor: (error: unkno
   return {
     snapshot() {
       const draft = drafts.get(agentId)
-      return { agentId, catalog, catalogError, toolIds: draft?.toolIds ?? [], saved: draft?.saved,
-        loading: draft?.loading ?? false, saving: draft?.saving ?? false, dirty: draft ? dirty(draft) : false,
+      const toolIds = draft?.toolIds ?? []
+      return { agentId, catalog: catalog ?? [], catalogError, toolIds, saved: draft?.saved,
+        missing: catalog ? toolIds.filter(id => !available(id)) : [],
+        loading: !!draft && (draft.loading || (!catalog && !catalogError)), saving: draft?.saving ?? false, dirty: draft ? dirty(draft) : false,
         notice: draft?.notice ?? '', failed: draft?.failed ?? false, conflict: draft?.conflict ?? false }
     },
     subscribe(listener: () => void) { listeners.add(listener); return () => { listeners.delete(listener) } },
@@ -65,7 +69,8 @@ export function createToolsSettingsClient(source: Api, messageFor: (error: unkno
     },
     toggle(toolId: string, selected: boolean): void {
       const draft = drafts.get(agentId)
-      if (disposed || !draft?.saved || draft.loading || draft.saving || !catalog.some(tool => tool.toolId === toolId)) return
+      if (disposed || !draft?.saved || draft.loading || draft.saving || !catalog) return
+      if (selected ? !available(toolId) : !draft.toolIds.includes(toolId)) return
       draft.toolIds = selected ? [...new Set([...draft.toolIds, toolId])] : draft.toolIds.filter(id => id !== toolId)
       if (!draft.conflict) { draft.notice = ''; draft.failed = false }
       emit()
@@ -73,7 +78,7 @@ export function createToolsSettingsClient(source: Api, messageFor: (error: unkno
     async reload(): Promise<void> { await Promise.all([readCatalog(), load(agentId)]) },
     async save(): Promise<void> {
       const id = agentId, draft = drafts.get(id)
-      if (disposed || !draft?.saved || draft.loading || draft.saving || draft.conflict || !dirty(draft) || catalogError) return
+      if (disposed || !draft?.saved || draft.loading || draft.saving || draft.conflict || !dirty(draft) || !catalog || draft.toolIds.some(id => !available(id))) return
       draft.saving = true; draft.notice = ''; draft.failed = false; emit()
       try {
         const saved = await requests.api<AgentToolsSelection>(`/agents/${encodeURIComponent(id)}/tools`, {
@@ -125,23 +130,24 @@ export function setupToolsSettings(source: Api, messageFor: (error: unknown) => 
     if (state.saved) access.setComputerDefaults(state.agentId, state.saved.toolIds)
     if (state.failed || state.notice && (state.dirty || state.saving)) required<HTMLDetailsElement>('[data-computer-defaults]').open = true
     const query = search.value.trim().toLowerCase(), selected = new Set(state.toolIds)
-    const tools = state.catalog.filter(tool => tool.selectable && (!category.value || tool.category === category.value) &&
-      (!query || `${tool.name} ${tool.toolId} ${tool.definition.description ?? ''}`.toLowerCase().includes(query)))
-    list.replaceChildren(...tools.map(tool => {
+    const tools = state.catalog.filter(tool => (!category.value || tool.category === category.value) &&
+      (!query || `${tool.toolId} ${tool.definition.description ?? ''}`.toLowerCase().includes(query)))
+    const { missing } = state
+    list.replaceChildren(...[...missing, ...tools].map(tool => {
+      const id = typeof tool === 'string' ? tool : tool.toolId
       const row = document.createElement('label'); row.className = 'tool-option'
-      const checkbox = document.createElement('input'); checkbox.type = 'checkbox'; checkbox.checked = selected.has(tool.toolId)
-      checkbox.dataset.toolId = tool.toolId; checkbox.disabled = !state.saved || state.loading || state.saving
+      const checkbox = document.createElement('input'); checkbox.type = 'checkbox'; checkbox.checked = selected.has(id)
+      checkbox.dataset.toolId = id; checkbox.disabled = !state.saved || state.loading || state.saving
       const detail = document.createElement('span'), title = document.createElement('strong'), description = document.createElement('small')
-      title.textContent = tool.name
-      description.textContent = tool.definition.description ?? tool.toolId
+      title.textContent = typeof tool === 'string' ? id : tool.name
+      description.textContent = typeof tool === 'string' ? '不可用，取消勾选可从默认偏好移除。' : tool.definition.description ?? id
       detail.append(title, description)
-      if (tool.dependencies.length) { const hint = document.createElement('small'); hint.textContent = `需要：${tool.dependencies.map(id => state.catalog.find(value => value.toolId === id)?.name ?? id).join('、')}`; detail.append(hint) }
+      if (typeof tool !== 'string' && tool.dependencies.length) { const hint = document.createElement('small'); hint.textContent = `需要：${tool.dependencies.join('、')}`; detail.append(hint) }
       row.append(checkbox, detail); return row
     }))
-    const missing = state.toolIds.filter(id => !state.catalog.some(tool => tool.toolId === id))
     const dependencies = state.catalog.filter(tool => selected.has(tool.toolId)).flatMap(tool => tool.dependencies.filter(id => !selected.has(id)))
     summary.textContent = !state.agentId ? '请先选择当前服务上的 Agent。' : state.loading ? '正在读取工具配置…' : state.catalogError ? `工具目录读取失败：${state.catalogError}` :
-      `已选择 ${state.toolIds.length} 个工具${missing.length ? `，不可用：${missing.join('、')}` : ''}${dependencies.length ? `，请补选：${[...new Set(dependencies)].map(id => state.catalog.find(tool => tool.toolId === id)?.name ?? id).join('、')}` : ''}。已有会话保持创建时的工具。`
+      `已选择 ${state.toolIds.length} 个工具${missing.length ? `，不可用：${missing.join('、')}` : ''}${dependencies.length ? `，请补选：${[...new Set(dependencies)].join('、')}` : ''}。已有会话保持创建时的工具。`
     save.disabled = !state.saved || state.loading || state.saving || !state.dirty || state.conflict || Boolean(state.catalogError) || Boolean(missing.length) || Boolean(dependencies.length)
     save.textContent = state.saving ? '保存中…' : '保存工具'
     reload.disabled = !state.agentId || state.loading || state.saving

@@ -1,4 +1,4 @@
-import type { RunEnvironmentAccess } from '@anybox/execution-environments/bindings'
+import { functionVersion, type RunEnvironmentAccess } from '@anybox/execution-environments/bindings'
 import { grantUpdate, preferenceUpdate } from '@anybox/execution-environments/management'
 import type { EnvironmentManagement, EnvironmentSelection, SelectionUpdate } from '@anybox/execution-environments/management'
 import type { McpEnvironmentPort } from '@anybox/mcp-environment'
@@ -20,8 +20,7 @@ import { imageLimits } from '../core/image/limits.js'
 import type { Run } from '../core/run/domain.js'
 import type { Session, SessionDefaults } from '../core/session/domain.js'
 import { computerToolTarget } from '@anybox/computer-protocol'
-import { computerToolContracts, historicalComputerTools } from '@anybox/computer-tools/contracts'
-import type { listTools } from '../core/tool/catalog.js'
+import { listTools } from '../core/tool/catalog.js'
 import type { ForwardedCommands } from '../core/commands.js'
 import type { RunEvent } from '../core/run/execution.js'
 import type { ValidatedToolRequest } from '../core/run/domain.js'
@@ -271,23 +270,28 @@ function outputSummary(value: string): { readonly text: string; readonly truncat
   return { text: value, truncated: false }
 }
 
-const workspaceContracts = [...computerToolContracts, ...historicalComputerTools]
+const computerVersions = new Map(listTools().map(tool => [tool.toolId, functionVersion(tool)]))
+
+function builtinComputerTool(name: string, grant?: RunEnvironmentAccess['functions'][number]['grant']): boolean {
+  if (!grant) return true
+  const tool = grant.tool
+  return tool.environmentId === 'computer' && tool.toolId === name && computerVersions.get(name) === tool.version
+}
 
 function toolCallView(call: ValidatedToolRequest, access?: RunEnvironmentAccess, units?: Run['units']): object {
   const grant = access?.functions.find(route => route.name === call.name)?.grant
   const member = grant?.tool.environmentId === 'computer' ? units?.workspaces?.find(item => computerToolTarget(item.unit) === grant.tool.targetId) : undefined
-  // The same grant ID can belong to a pre-rename call. Its persisted alias fixes the actual name.
   const alias = member && /^(?:main|workspace\d+)__(.+)$/.exec(call.name)?.[1]
-  const originalName = alias && workspaceContracts.find(tool => tool.toolId === grant?.tool.toolId && tool.name === alias)?.name
+  const originalName = alias && builtinComputerTool(alias, grant) ? alias : undefined
   const binding = grant ? { environmentTool: grant.tool, ...(member && originalName ? {
     workspace: { name: member.name, path: member.path, originalName },
   } : {}) } : {}
-  if (call.name === 'bash' && typeof call.arguments.command === 'string') return { ...binding, id: call.id, name: call.name, command: call.arguments.command }
+  if (call.name === 'bash' && builtinComputerTool(call.name, grant) && typeof call.arguments.command === 'string') return { ...binding, id: call.id, name: call.name, command: call.arguments.command }
   if (originalName === 'apply_patch' && typeof call.arguments.patch === 'string') {
     const patch = outputSummary(call.arguments.patch)
     return { ...binding, id: call.id, name: call.name, arguments: { patch: patch.text }, patchTruncated: patch.truncated }
   }
-  if (call.name !== 'apply_patch' || typeof call.arguments.patch !== 'string') return { ...binding, id: call.id, name: call.name, arguments: call.arguments }
+  if (call.name !== 'apply_patch' || !builtinComputerTool(call.name, grant) || typeof call.arguments.patch !== 'string') return { ...binding, id: call.id, name: call.name, arguments: call.arguments }
   const patch = outputSummary(call.arguments.patch)
   return { ...binding, id: call.id, name: call.name, patch: patch.text, patchTruncated: patch.truncated }
 }
@@ -305,17 +309,16 @@ function runEventView(event: RunEvent, access?: RunEnvironmentAccess, units?: Ru
     case 'tool-started': return { ...base, ...toolCallView(event.call, access, units), requestId: event.call.id,
       ...(event.parentRequestId === undefined ? {} : { parentRequestId: event.parentRequestId }) }
     case 'tool-observed': {
-      if (event.name === 'apply_patch') return { ...base, name: event.name, requestId: event.requestId, result: event.result }
+      const grant = access?.functions.find(route => route.name === event.name)?.grant
       const result = event.result && typeof event.result === 'object' && !Array.isArray(event.result)
         ? event.result as Readonly<Record<string, JsonValue>> : undefined
-      const bashAlias = units?.workspaces && access?.functions.some(route => route.name === event.name &&
-        route.grant.tool.environmentId === 'computer' && route.grant.tool.toolId === 'anybox.bash')
+      const bashAlias = units?.workspaces && grant && builtinComputerTool('bash', grant)
       if (bashAlias && typeof result?.stdout === 'string' && typeof result.stderr === 'string') {
         const stdout = outputSummary(result.stdout), stderr = outputSummary(result.stderr)
         return { ...base, name: event.name, requestId: event.requestId, result: { exitCode: result.exitCode, signal: result.signal,
           stdout: stdout.text, stderr: stderr.text, truncated: result.truncated === true || stdout.truncated || stderr.truncated } }
       }
-      if (event.name !== 'bash' || typeof result?.stdout !== 'string' || typeof result.stderr !== 'string') return { ...base, name: event.name, requestId: event.requestId, result: event.result,
+      if (event.name !== 'bash' || !builtinComputerTool(event.name, grant) || typeof result?.stdout !== 'string' || typeof result.stderr !== 'string') return { ...base, name: event.name, requestId: event.requestId, result: event.result,
         ...('images' in event && event.images?.length ? { images: event.images } : {}) }
       const stdout = outputSummary(result.stdout)
       const stderr = outputSummary(result.stderr)

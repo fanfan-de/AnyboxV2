@@ -118,7 +118,7 @@ test('two dial-out Computers supply unrelated native catalogs and distinct schem
   const system = requests[0].messages.filter(message => message.role === 'system').map(message => message.content).join('\n')
   assert.match(system, /main__inspect defaults to Bash/)
   assert.match(system, /workspace2__inspect defaults to PowerShell 7/)
-  assert.doesNotMatch(system, /Provided by|codex_exec_command/)
+  assert.doesNotMatch(system, /Provided by|exec_command/)
   assert.deepEqual(calls, [[a.path, 'alpha.inspect', { label: 'only alpha' }], [b.path, 'beta.inspect', { index: 7 }],
     [b.path, 'beta.switch', { enabled: true }]])
   assert.deepEqual(events.filter(event => event.kind === 'tool-observed').map(event => event.result.value), ['only alpha', 7, true])

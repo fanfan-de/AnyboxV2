@@ -39,7 +39,7 @@ export function createControlledComputerWorker(root, { inject = [], serviceKey =
         if (value && typeof value === 'object' && 'workerImages' in value) { const { workerImages, ...rest } = value; record.images = workerImages; value = rest }
         record.observation = value
         await call.done
-        if (input.kind === 'tool' && input.declaration.tool.toolId === 'codex.exec_command' && Number.isSafeInteger(value?.result?.session_id)) {
+        if (input.kind === 'tool' && input.declaration.tool.toolId === 'exec_command' && Number.isSafeInteger(value?.result?.session_id)) {
           record.processRef = { processId: `${input.runId}:${value.result.session_id}`, runId: input.runId, sessionId: value.result.session_id,
             computerInstanceId: input.binding.computerInstanceId, instanceGeneration: input.binding.instanceGeneration }
         }

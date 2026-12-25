@@ -12,7 +12,7 @@ export function usesComputer(initialization: NativeInitialization): boolean {
   return initialization.schemaVersion !== 3 || initialization.toolEnvironments.environments.some(environment => environment.environmentId === computerToolEnvironmentId)
 }
 
-/** Old initialization formats keep their exact declarations, including retired plan tools. */
+/** Old initialization formats keep their exact declarations. */
 export function legacyToolEnvironmentSnapshot(initialization: { readonly schemaVersion: number; readonly toolSelection?: ToolSelectionSnapshot }): ToolEnvironmentSnapshot {
   const selection = initialization.schemaVersion >= 2 && initialization.toolSelection ? initialization.toolSelection : legacyToolSelection
   return parseToolEnvironmentSnapshot({ schemaVersion: 1, environments: [{ environmentId: computerToolEnvironmentId, version: computerToolEnvironmentVersion, tools: selection.tools }] })

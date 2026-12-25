@@ -21,8 +21,8 @@ test('Linux selects procfs and systemd queries independently on each worker', ()
   assert.equal(provider.platform, 'linux')
   assert.equal(provider.defaultShell, 'bash')
   const noBash = provider.resolve({ bashExecutable: '/missing/anybox-test/bash' })
-  assert.ok(noBash.accepts('claude-code.Read'))
-  for (const id of ['codex.exec_command', 'codex.write_stdin', 'anybox.bash', 'claude-code.Bash', 'deepseek-harness.bash']) {
+  assert.ok(noBash.accepts('read_file'))
+  for (const id of ['exec_command', 'write_stdin', 'bash']) {
     assert.equal(noBash.accepts(id), false)
   }
   const ids = (paths, manager) => availableLinuxTools((path, mode = constants.X_OK) => {

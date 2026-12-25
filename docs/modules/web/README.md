@@ -25,6 +25,6 @@ Anybox Harness 的模型设置由 `web/models-client.ts` 管理。模型能力�
 | [Client Gateway](client-gateway.md) | Anybox Harness 内部连接与白名单转发、网络生命周期 |
 | [Directory Picker](directory-picker.md) | 独立共享包的本机系统目录窗口，按兼容消费者装配与最后释放；各客户端应用在已确认本机设备上添加或选择项目时使用 |
 
-Anybox Harness 通过[设置侧栏](web-frontend.md#anybox-harness-设置)切换 Agent 服务，查看电脑详情或指定[默认工作电脑](../computers/environments.md#默认工作电脑)。[添加项目](../../project-directory-picker.md)时可改选电脑，再使用目标支持的目录输入、浏览或系统窗口。声明 `projects.create-directory` 的目标支持在当前浏览目录下新建文件夹，创建后进入该目录，再选择登记。
+Anybox Harness 通过项目侧栏切换[工作区服务](client-connections.md#工作区服务)。在[设置侧栏](web-frontend.md#anybox-harness-设置)打开本机或远程 Agent 服务，可查看电脑详情或指定[默认工作电脑](../computers/environments.md#默认工作电脑)。[添加项目](../../project-directory-picker.md)时可改选电脑，再使用目标支持的目录输入、浏览或系统窗口。声明 `projects.create-directory` 的目标支持在当前浏览目录下新建文件夹，创建后进入该目录，再选择登记。
 
 执行入口 `packages/distribution/src/entrypoints/harness-server-main.ts` 和客户端入口 `packages/distribution/src/entrypoints/client-main.ts` 负责默认 Anybox Harness 组合；通用装配在 `packages/host/src/execution.ts` 与 `packages/host/src/client.ts`。独立执行入口不安装浏览器静态服务和目录窗口；纯客户端入口不加载 Harness 的 Models、Session 或 Run。`packages/distribution/src/entrypoints/serve.ts` 通过 `composition/local-web.ts` 在同一进程、同一 Nya 根组合两侧，使用显式服务绑定保留资源身份；Computer worker 独立。关闭策略见部署说明。

@@ -803,7 +803,7 @@ test('Personal Agent keeps native Chat Completions across restarts and renders a
   await writeFile(fixturePath, fileContents)
   let execution = await openExecution()
   const project = await execution('/projects', { path: projectPath })
-  await execution('/agents/assistant/tools', { toolIds: ['claude-code.Read'], expectedRevision: 0 })
+  await execution('/agents/assistant/tools', { toolIds: ['read_file'], expectedRevision: 0 })
   const sessionRoute = '/agents/assistant/session'
   const session = await execution(sessionRoute, { projectId: project.id })
   assert.equal(session.continuous, true)
@@ -1097,7 +1097,7 @@ for (const protocol of nativeContinuationCases) test(`Personal Agent sends nativ
     await writeFile(fixturePath, savedFile)
     let execution = await openExecution()
     const project = await execution('/projects', { path: projectPath })
-    await execution('/agents/assistant/tools', { toolIds: ['claude-code.Read'], expectedRevision: 0 })
+    await execution('/agents/assistant/tools', { toolIds: ['read_file'], expectedRevision: 0 })
     const sessionRoute = '/agents/assistant/session'
     const session = await execution(sessionRoute, { projectId: project.id })
     assert.equal(session.continuous, true)
@@ -1236,7 +1236,7 @@ test('Personal Agent reuses compatible context and rebuilds complete history acr
   await Promise.all(files.map((file, index) => writeFile(join(projectPath, file), original[index])))
   let execution = await openExecution()
   const project = await execution('/projects', { path: projectPath })
-  await execution('/agents/assistant/tools', { toolIds: ['claude-code.Read'], expectedRevision: 0 })
+  await execution('/agents/assistant/tools', { toolIds: ['read_file'], expectedRevision: 0 })
   const sessionRoute = '/agents/assistant/session'
   const session = await execution(sessionRoute, { projectId: project.id })
   assert.equal(session.continuous, true)

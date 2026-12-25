@@ -73,7 +73,7 @@ export interface ProjectDirectoryTarget {
   pickNative(signal: AbortSignal): Promise<string | null>
   register(path: string, signal: AbortSignal): Promise<ProjectView>
 }
-export function createHarnessClient(inputConnections: readonly HarnessConnection[], selectedId?: string, productId = 'agent'): HarnessClient {
+export function createHarnessClient(inputConnections: readonly HarnessConnection[], selectedId?: string | null, productId = 'agent'): HarnessClient {
   const connections = inputConnections.map(connection => Object.freeze({ ...connection }))
   for (const connection of connections) { configured.set(connection.instanceId, connection); resourceProducts.set(connection.instanceId, productId) }
   const errors = new Map<string, string>(), cache = new Map<string, unknown[]>(), requests = new Set<AbortController>(), streams = new Set<() => void>()

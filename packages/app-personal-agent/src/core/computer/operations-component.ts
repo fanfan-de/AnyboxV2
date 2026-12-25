@@ -12,7 +12,7 @@ import { imageAssetsServiceKey, isImageAssetError } from '../image/port.js'
 import type { ImageAssetsPort } from '../image/port.js'
 import { computerServiceKey } from './port.js'
 import type { ComputersPort } from './port.js'
-import { computerDeclarationDigest, needsComputer, operationError, unitComputerId, unitComputerProviderId } from './operations-domain.js'
+import { computerDeclarationDigest, operationError, unitComputerId, unitComputerProviderId } from './operations-domain.js'
 import type { ComputerDeclaration, ComputerOperation, ComputerOperationState } from './operations-domain.js'
 import { computerOperationsServiceKey } from './operations-port.js'
 import type { ComputerOperationsPort, ComputerOperationsOptions, ComputerRunScope } from './operations-port.js'
@@ -169,7 +169,7 @@ export function createComputerOperationsComponent(inputs: RuntimeInputs, options
       }, 'stop local computer observations and join persistence')
       const service: ComputerOperationsPort = {
         acceptIn(tx, input) {
-          assertOpen(); if (!needsComputer(input.request, input.tool)) throw operationError('computer-operation-conflict')
+          assertOpen()
           const epoch = input.runOwnerEpoch ?? 1
           if (!Number.isSafeInteger(epoch) || epoch < 1) throw operationError('computer-operation-owner')
           const prior = read(tx, input.operationId)

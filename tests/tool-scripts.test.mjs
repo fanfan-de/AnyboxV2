@@ -9,6 +9,7 @@ import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { createServer } from 'node:http'
 import sharp from 'sharp'
+import { getToolById } from '@anybox/computer-tools/contracts'
 import { computerToolResultSchema } from '@anybox/computer-tools/adapters'
 import { createNotesEnvironment } from '../examples/tool-environments/notes/environment.mjs'
 import { nativeAnswer, nativeHarness, nativeProtocolIds } from './helpers/native-harness.mjs'
@@ -418,7 +419,7 @@ test('what the default tools return to a program is what their result shapes say
     "await keep('apply_patch', { patch: 'not a patch' })",
     'return results',
   ].join('\n')), nativeAnswer('chat-completions', 'checked')] }
-  const f = await fixture(t, state, { legacyTools: false, imageInput: true })
+  const f = await fixture(t, state, { useLoopTools: false, imageInput: true })
   directory = f.directory
   writeFileSync(join(directory, 'a.txt'), 'alpha\nbeta\ngamma\n')
   await sharp({ create: { width: 2, height: 2, channels: 3, background: 'red' } }).png().toFile(join(directory, 'pic.png'))
@@ -566,7 +567,10 @@ test('a result schema is described as one line that loses detail before it loses
 })
 
 test('the catalog groups tools that share a shape, names workspace aliases once and stays within its budget', () => {
-  const computer = (name, extra = {}) => ({ toolId: `fixture.${name}`, version: '1', definition: declared(extra.originalName ? `${extra.workspaceBindingId}__${name}` : name), ...extra })
+  const computer = (name, extra = {}) => {
+    const { toolId, version, definition } = getToolById(name) ?? { toolId: name, version: '1', definition: declared(name) }
+    return { toolId, version, definition: extra.originalName ? { ...definition, name: `${extra.workspaceBindingId}__${name}` } : definition, ...extra }
+  }
   const single = { schemaVersion: 3, environments: [{ environmentId: 'computer', version: '1', tools: ['exec_command', 'write_stdin', 'glob', 'unknown_tool'].map(name => computer(name)) }] }
   const all = snapshot => new Set(snapshot.environments.flatMap(environment => environment.tools.map(tool => tool.definition.name)))
   const lines = describeToolResults(single, all(single)).split('\n')
@@ -583,6 +587,14 @@ test('the catalog groups tools that share a shape, names workspace aliases once 
   assert.equal(workspaces.length, 3)
   assert.match(workspaces[0], /^\*__glob: /)
   assert.equal(workspaces[2], '*__name is that tool under every workspace prefix, such as main__name.')
+
+  // Same ID and version, but a custom contract: only the original workspace gets the built-in shape.
+  const custom = aliased.environments[0].tools.find(tool => tool.definition.name === 'workspace2__glob')
+  custom.definition = declared('workspace2__glob')
+  const mixed = describeToolResults(aliased, all(aliased))
+  assert.match(mixed, /^main__glob: /)
+  assert.doesNotMatch(mixed, /(?:workspace2|\*)__glob/)
+  assert.equal(describeToolResults(aliased, new Set(['workspace2__glob'])), undefined)
 
   // MCP tools share one general line; a server's own schema adds a line while the budget lasts, and the rest are counted.
   const mcpTools = Array.from({ length: 40 }, (_unused, index) => ({ toolId: `mcp.connection.tool${index}`, version: '1', targetId: 'target', definition: declared(`mcp_fixture_tool${index}`) }))

@@ -42,7 +42,7 @@ async function fixture(t) {
 
 test('scope rules and attachment transitions are pure', () => {
   const all = fullScope('computer')
-  assert.equal(scopeWithin({ kind: 'computer', projects: ['/work'], tools: ['anybox.bash'] }, all), true)
+  assert.equal(scopeWithin({ kind: 'computer', projects: ['/work'], tools: ['bash'] }, all), true)
   assert.equal(scopeWithin(all, { kind: 'computer', projects: ['/work'], tools: 'all' }), false)
   assert.equal(scopeWithin({ kind: 'models', access: 'manage', configurations: 'all' }, { kind: 'models', access: 'execute', configurations: 'all' }), false)
   assert.equal(scopeWithin({ kind: 'models', access: 'execute', configurations: ['default'] }, { kind: 'models', access: 'execute', configurations: ['default', 'other'] }), true)
@@ -103,7 +103,7 @@ test('local attachments and their audit events share the startup transaction tim
 
 test('attach codes are consumed once under the unit ceiling; revocation bumps the epoch and fixed references stop matching', async t => {
   const owner = await fixture(t), f = await owner.open()
-  const requested = { kind: 'computer', projects: ['/work'], tools: ['anybox.bash'] }
+  const requested = { kind: 'computer', projects: ['/work'], tools: ['bash'] }
   const { attachment: pending, code } = await f.units.createAttachCode({ unitKind: 'computer', scope: requested })
   assert.equal(pending.state, 'pending'); assert.equal(pending.origin, 'remote'); assert.equal(pending.unitId, null); assert.equal(pending.credential, 'none')
   assert.equal(pending.codeExpiresAt, '2026-10-14T00:10:00.000Z')
@@ -117,9 +117,9 @@ test('attach codes are consumed once under the unit ceiling; revocation bumps th
   await assert.rejects(attach({ ceiling: { kind: 'computer', projects: ['/other'], tools: 'all' } }), { code: 'unit-scope-exceeded' })
   await assert.rejects(attach({ unitId: localComputerUnitId }), { code: 'unit-already-attached' })
   assert.equal((await f.units.get(pending.attachmentId)).state, 'pending', 'rejected consumption leaves the code pending')
-  const { attachment: approved, credential } = await attach({ capabilities: { tools: ['anybox.bash'] }, ceiling: { kind: 'computer', projects: ['/work', '/other'], tools: 'all' } })
+  const { attachment: approved, credential } = await attach({ capabilities: { tools: ['bash'] }, ceiling: { kind: 'computer', projects: ['/work', '/other'], tools: 'all' } })
   assert.equal(approved.state, 'approved'); assert.equal(approved.unitId, 'laptop'); assert.deepEqual(approved.scope, requested)
-  assert.equal(approved.credential, 'issued'); assert.equal(approved.codeExpiresAt, null); assert.deepEqual(approved.capabilities, { tools: ['anybox.bash'] })
+  assert.equal(approved.credential, 'issued'); assert.equal(approved.codeExpiresAt, null); assert.deepEqual(approved.capabilities, { tools: ['bash'] })
   assert.equal(typeof credential, 'string')
   assert.ok(!JSON.stringify(await f.units.get(approved.attachmentId)).includes(credential), 'credentials are stored only as digests')
   await assert.rejects(attach({ unitId: 'other' }), { code: 'unit-code-invalid' })

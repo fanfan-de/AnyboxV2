@@ -58,7 +58,7 @@ test('the installed production Worker loads with no provider workspaces and unde
     import { createNativeComputerToolManifest, parseNativeComputerToolManifest } from '@anybox/computer-protocol'
     const { toolManifest, native } = createWorkerToolset()
     assert.equal(workerPlatform, process.platform)
-    assert.ok(toolManifest.tools.some(tool => tool.toolId === 'codex.apply_patch'))
+    assert.ok(toolManifest.tools.some(tool => tool.toolId === 'apply_patch'))
     const report = createNativeComputerToolManifest([{ toolId: '${peer}.system_info', version: '1',
       definition: { name: '${peer}_system_info', parameters: { type: 'object' } } }])
     assert.deepEqual(parseNativeComputerToolManifest(JSON.parse(JSON.stringify(report))), report)

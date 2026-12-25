@@ -41,7 +41,7 @@ for (const batchId of [undefined, 'durable-batch']) {
     await root.installComponent(createSessionComponent(inputs, [{ id: 'assistant' }]))
     await root.installComponent(createRunRuntimeComponent(inputs, createComputerToolEnvironmentBinding()))
     const sessions = root.get('harness.sessions'), records = root.get('harness.session-runs'), runtime = root.get('harness.run-runtime')
-    await sessions.setAgentTools('assistant', { toolIds: ['anybox.bash'], expectedRevision: 0 })
+    await sessions.setAgentTools('assistant', { toolIds: ['bash'], expectedRevision: 0 })
     const session = await sessions.createSession(project.id, 'assistant'), snapshot = modelSnapshot()
     const selection = session.toolSelection
     const initialization = { schemaVersion: 2, prompts: [], tools: selection.tools.map(tool => tool.definition), toolContractVersion: 'tool-library-v1', toolSelection: selection }
@@ -133,7 +133,7 @@ test('Run cancellation while computer activation is pending never reopens or dis
     close() { return { result: Promise.resolve({ processes: [] }), done: Promise.resolve(), cancel() {} } } })
   const db = root.get('local-storage'), ops = root.get('harness.computer-operations')
   await db.transaction(tx => ops.acceptIn(tx, { operationId: 'op', runId: 'activation-cancel', sessionId: 'session', projectId: project.id,
-    request: { id: 'call', name: 'bash', arguments: { command: 'must never execute' } }, tool: getToolById('anybox.bash') }))
+    request: { id: 'call', name: 'bash', arguments: { command: 'must never execute' } }, tool: getToolById('bash') }))
   const scope = ops.openRun({ runId: 'activation-cancel' }), call = scope.execute('op')
   await activating.promise
   await scope.cancel()

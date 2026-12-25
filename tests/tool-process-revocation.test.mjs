@@ -61,7 +61,7 @@ test('worker dependency revocation joins the next model call and yielded process
 
     const project = await root.get(projectServiceKey).openProject(directory)
     const sessions = root.get(sessionServiceKey), records = root.get(sessionRunServiceKey)
-    await sessions.setAgentTools('assistant', { toolIds: ['codex.exec_command', 'codex.write_stdin'], expectedRevision: 0 })
+    await sessions.setAgentTools('assistant', { toolIds: ['exec_command', 'write_stdin'], expectedRevision: 0 })
     const session = await sessions.createSession(project.id, 'assistant')
     const runs = root.get(runServiceKey)
     const run = await runs.startRun({ sessionId: session.id, parentNodeId: null, input: 'Keep a process running.', idempotencyKey: 'revoke' })

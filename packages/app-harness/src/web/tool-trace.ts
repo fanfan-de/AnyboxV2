@@ -26,9 +26,9 @@ function libraryState(call: ToolTrace, result: JsonValue): ToolTrace['state'] {
     const code = resultObject(value.error).code
     if (typeof code === 'string' && code.startsWith('skill-')) return 'failed'
   }
+  if (!isBuiltinLibraryTool(originalName ?? call.name, call)) return 'completed'
   if (originalName === 'bash' && typeof value.exitCode === 'number') return value.exitCode === 0 ? 'completed' : 'failed'
   if (originalName === 'apply_patch' && isPatchResult(result)) return result.status
-  if (!isBuiltinLibraryTool(originalName ?? call.name, call)) return 'completed'
   if (value.status === 'applied' || value.status === 'partial' || value.status === 'rejected' || value.status === 'cancelled') return value.status
   if (value.status === 'error' || value.error || value.timed_out === true || typeof value.exit_code === 'number' && value.exit_code !== 0 || value.signal) return 'failed'
   return 'completed'
@@ -130,8 +130,8 @@ export function toolTrace(run: Pick<RunView, 'status'>, events: readonly RunEven
         for (const call of calls) {
           if (!isLibraryToolTrace(call) || closed.targetId && closed.targetId !== call.environmentTool?.targetId) continue
           const name = call.workspace?.originalName ?? call.name
-          const stdin = name === 'write_stdin' || name === 'codex_write_stdin'
-          if (!isBuiltinLibraryTool(name, call) || !stdin && name !== 'exec_command' && name !== 'codex_exec_command') continue
+          const stdin = name === 'write_stdin'
+          if (!isBuiltinLibraryTool(name, call) || !stdin && name !== 'exec_command') continue
           const value = resultObject(call.result)
           const sessionId = stdin ? call.arguments.session_id : value.session_id
           if (sessionId !== closed.sessionId) continue

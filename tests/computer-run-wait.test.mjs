@@ -51,7 +51,7 @@ async function recoveringWorker(t) {
   let operationsFiber = root.installComponent(createComputerOperationsComponent(inputs)); await operationsFiber
   let sessionFiber = root.installComponent(createSessionComponent(inputs, agents)); await sessionFiber
   const project = await root.get('harness.projects').openProject(directory), sessions = root.get('harness.sessions'), records = root.get('harness.session-runs')
-  await sessions.setAgentTools('assistant', { toolIds: ['anybox.bash'], expectedRevision: 0 })
+  await sessions.setAgentTools('assistant', { toolIds: ['bash'], expectedRevision: 0 })
   const session = await sessions.createSession(project.id, 'assistant')
   const initialization = { schemaVersion: 1, prompts: [], tools: [bashToolDefinition], toolContractVersion: 'known-tools-v1' }
   const register = id => registerNativeRun(records, id, { sessionId: session.id, parentNodeId: null, input: id, idempotencyKey: id }, 'now', [], undefined, initialization)

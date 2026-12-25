@@ -1,4 +1,3 @@
-import { matchesComputerContract } from '@anybox/computer-tools/contracts'
 import { createHash } from 'node:crypto'
 import type { JsonValue } from '@anybox/models'
 import type { ValidatedToolRequest } from '../run/domain.js'
@@ -45,12 +44,7 @@ export interface ComputerOperation {
 /** Computers served by a remote Computer unit are logical resources named after their attachment. */
 export function unitComputerId(attachmentId: string): string { return `unit:${attachmentId}` }
 export function unitAttachmentOfComputer(computerId: string): string | undefined { return computerId.startsWith('unit:') && computerId.length > 5 ? computerId.slice(5) : undefined }
-export { matchesComputerContract as matchesLegacyContract }
 
-export function needsComputer(request: Pick<ValidatedToolRequest, 'name'>, tool?: ComputerDeclaration['tool']): boolean {
-  if (tool && !matchesComputerContract(tool)) return true
-  return !['codex_update_plan', 'claude_code_TodoWrite', 'deepseek_harness_todo_write'].includes(request.name)
-}
 function canonical(value: unknown): string {
   if (value === null || typeof value === 'string' || typeof value === 'boolean') return JSON.stringify(value)
   if (typeof value === 'number' && Number.isFinite(value)) return JSON.stringify(value)

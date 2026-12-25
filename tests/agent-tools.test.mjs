@@ -10,7 +10,7 @@ import { createImageAssetsComponent } from '../packages/app-harness/dist/core/im
 import { createProjectComponent } from '../packages/app-harness/dist/core/project/component.js'
 import { createProjectFilesComponent } from '../packages/app-harness/dist/core/project-files/component.js'
 import { createSessionComponent } from '../packages/app-harness/dist/core/session/component.js'
-import { createToolSelection, defaultToolIds, legacyToolSelection } from '../packages/app-harness/dist/core/tool/catalog.js'
+import { createToolSelection, defaultToolIds } from '../packages/app-harness/dist/core/tool/catalog.js'
 import { createToolEnvironmentRegistry } from '../packages/app-harness/dist/core/tool-environments/registry.js'
 import { deferred, ids } from './helpers/controlled-models.mjs'
 import { registerNativeRun } from './helpers/native-records.mjs'
@@ -107,9 +107,11 @@ test('Agent choices copy exact built-in tool definitions into new Sessions and p
   const f = await fixture(t)
   assert.deepEqual(await f.sessions.getAgentTools('assistant'), { agentId: 'assistant', toolIds: defaultToolIds, revision: 0 })
   const original = await f.sessions.createSession(f.project.id, 'assistant')
-  const toolIds = ['claude-code.Read', 'claude-code.Edit', 'codex.view_image']
+  const toolIds = ['read_file', 'edit_file', 'view_image']
   const saved = await f.sessions.setAgentTools('assistant', { toolIds, expectedRevision: 0 })
   assert.equal(saved.revision, 1)
+  const stored = await f.db.read(reader => reader.get('SELECT tool_ids_json FROM harness_agent_tool_settings WHERE agent_id = ?', ['assistant']))
+  assert.deepEqual(JSON.parse(stored.tool_ids_json).sort(), [...toolIds].sort())
   const mixed = await f.sessions.createSession(f.project.id, 'assistant')
   assert.deepEqual(mixed.toolSelection, createToolSelection(toolIds))
   assert.deepEqual((await f.sessions.getSession(original.id)).toolSelection, createToolSelection())
@@ -123,31 +125,17 @@ test('Agent choices copy exact built-in tool definitions into new Sessions and p
 test('Agent tool CAS rejects stale edits, invalid tools and incomplete process pairs without altering saved selection', async t => {
   const f = await fixture(t)
   const results = await Promise.allSettled([
-    f.sessions.setAgentTools('assistant', { toolIds: ['claude-code.Read'], expectedRevision: 0 }),
-    f.sessions.setAgentTools('assistant', { toolIds: ['claude-code.Grep'], expectedRevision: 0 }),
+    f.sessions.setAgentTools('assistant', { toolIds: ['read_file'], expectedRevision: 0 }),
+    f.sessions.setAgentTools('assistant', { toolIds: ['grep'], expectedRevision: 0 }),
   ])
   assert.equal(results.filter(result => result.status === 'fulfilled').length, 1)
   assert.equal(results.find(result => result.status === 'rejected').reason.code, 'agent-tools-conflict')
   const saved = await f.sessions.getAgentTools('assistant')
-  for (const toolIds of [['unknown.tool'], ['codex.exec_command'], ['codex.update_plan'], ['claude-code.TodoWrite'], ['deepseek-harness.todo_write']]) {
+  for (const toolIds of [['unknown.tool'], ['exec_command'], ['write_stdin']]) {
     await assert.rejects(f.sessions.setAgentTools('assistant', { toolIds, expectedRevision: saved.revision }), TypeError)
   }
   await assert.rejects(f.sessions.setAgentTools('unknown-agent', { toolIds: [], expectedRevision: 0 }))
   assert.deepEqual(await f.sessions.getAgentTools('assistant'), saved)
-})
-
-test('stored retired Agent choices are omitted from new Sessions without resetting their CAS revision', async t => {
-  const f = await fixture(t)
-  const stored = JSON.stringify(['codex.update_plan', 'claude-code.Read', 'claude-code.TodoWrite', 'deepseek-harness.todo_write',
-    'deepseek-harness.write', 'anybox.apply_patch', 'claude-code.Bash'])
-  await f.db.transaction(tx => tx.execute('INSERT INTO harness_agent_tool_settings (agent_id, tool_ids_json, revision) VALUES (?, ?, ?)',
-    ['assistant', stored, 4]))
-  assert.deepEqual(await f.sessions.getAgentTools('assistant'), { agentId: 'assistant', toolIds: ['claude-code.Read'], revision: 4 })
-  const session = await f.sessions.createSession(f.project.id, 'assistant')
-  assert.deepEqual(session.toolSelection, createToolSelection(['claude-code.Read']))
-  assert.equal(await f.db.read(reader => reader.get('SELECT tool_ids_json FROM harness_agent_tool_settings WHERE agent_id = ?', ['assistant']).tool_ids_json), stored)
-  await assert.rejects(f.sessions.setAgentTools('assistant', { toolIds: [], expectedRevision: 0 }), { code: 'agent-tools-conflict' })
-  assert.equal((await f.sessions.setAgentTools('assistant', { toolIds: ['claude-code.Read'], expectedRevision: 4 })).revision, 5)
 })
 
 test('Session creation reads the latest Agent selection inside its creation transaction and restart preserves it', async t => {
@@ -156,7 +144,7 @@ test('Session creation reads the latest Agent selection inside its creation tran
   projects.requireAvailable = async id => { entered.resolve(); await release.promise; return requireAvailable(id) }
   const creating = f.sessions.createSession(f.project.id, 'assistant')
   await entered.promise
-  const saved = await f.sessions.setAgentTools('assistant', { toolIds: ['claude-code.Read'], expectedRevision: 0 })
+  const saved = await f.sessions.setAgentTools('assistant', { toolIds: ['read_file'], expectedRevision: 0 })
   release.resolve()
   const session = await creating
   projects.requireAvailable = requireAvailable

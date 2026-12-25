@@ -19,8 +19,6 @@ interface AcceptedComputerEnvironmentOperation {
   /** The operation ledger owns the descriptor for independently discovered worker tools. */
   readonly tool?: ToolDescriptor
   readonly request: Pick<ToolRequest, 'name' | 'arguments'>
-  /** Recorded retired tools can return a historical result without acquiring Computer resources. */
-  readonly historicalResult?: () => JsonValue
 }
 
 export interface ComputerEnvironmentExecution {
@@ -47,8 +45,7 @@ function deferred<T>(start: (cancelled: () => boolean) => Promise<ToolCall<T>>, 
 }
 
 /** Dispatch only operations already accepted by the owning ledger. No worker catalog is imported here. */
-export function bindComputerOperations(descriptor: ToolEnvironmentDescriptor, execution: ComputerEnvironmentExecution,
-  historicalTool: (toolId: string) => ToolDescriptor | undefined): ToolEnvironment {
+export function bindComputerOperations(descriptor: ToolEnvironmentDescriptor, execution: ComputerEnvironmentExecution): ToolEnvironment {
   const openScope = (context: ToolEnvironmentScopeContext): ToolEnvironmentScope => {
     let preparing: Promise<ComputerEnvironmentOperationScope> | undefined
     let cancellation: Promise<void> | undefined, closing: ToolCall<JsonValue> | undefined, stopped = false
@@ -62,13 +59,9 @@ export function bindComputerOperations(descriptor: ToolEnvironmentDescriptor, ex
         if (stopped) throw cancelled()
         return deferred<ToolEnvironmentResult>(async isCancelled => {
           const original = await execution.getAcceptedOperation(context.scopeId, request.operationId)
-          const tool = original?.tool ?? historicalTool(request.toolId)
+          const tool = original?.tool ?? descriptor.tools.find(candidate => candidate.toolId === request.toolId)
           if (!tool || tool.toolId !== request.toolId || tool.version !== request.version || !original || original.request.name !== tool.definition.name ||
             !equalToolJson(original.request.arguments, request.arguments)) throw unavailable()
-          if (original.historicalResult) {
-            if (isCancelled() && !request.resuming) throw cancelled()
-            return { result: Promise.resolve({ result: original.historicalResult() }), done: Promise.resolve(), cancel() {} }
-          }
           const current = await getScope()
           if (isCancelled() && !request.resuming) throw cancelled()
           const owned = current.execute(request.operationId)

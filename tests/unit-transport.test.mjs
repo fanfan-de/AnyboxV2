@@ -59,7 +59,7 @@ test('transport rules are pure: authorization headers, registrations, replies an
 })
 
 test('poll capability reports are bounded immutable JSON observations and remain optional for older units', () => {
-  const capabilities = { computerTools: { revision: 'one', tools: ['anybox.bash'] } }
+  const capabilities = { computerTools: { revision: 'one', tools: ['bash'] } }
   const parsed = validateUnitRegistration({ ...registration, capabilities })
   assert.deepEqual(parsed.capabilities, capabilities)
   assert.notEqual(parsed.capabilities, capabilities)
@@ -67,7 +67,7 @@ test('poll capability reports are bounded immutable JSON observations and remain
   assert.ok(Object.isFrozen(parsed.capabilities.computerTools))
   assert.ok(Object.isFrozen(parsed.capabilities.computerTools.tools))
   capabilities.computerTools.tools.push('changed-after-validation')
-  assert.deepEqual(parsed.capabilities.computerTools.tools, ['anybox.bash'])
+  assert.deepEqual(parsed.capabilities.computerTools.tools, ['bash'])
   assert.equal(Object.hasOwn(validateUnitRegistration(registration), 'capabilities'), false)
   assert.throws(() => validateUnitRegistration({ ...registration, capabilities: { tooLarge: 'x'.repeat(8192) } }), { code: 'unit-transport-invalid' })
   const cyclic = {}; cyclic.self = cyclic

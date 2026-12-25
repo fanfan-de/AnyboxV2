@@ -119,6 +119,7 @@ test('switching execution device filters same-named projects and selects a proje
   const localSecond = Object.freeze(project(localInstance, 'another-id'))
   const allProjects = Object.freeze([remote, local, localSecond])
 
+  assert.deepEqual(projectSidebar(allProjects, null, remote.id, true), { projects: [], selectedProjectId: null })
   const initial = projectSidebar(allProjects, remoteInstance, remote.id, true)
   assert.deepEqual(initial, { projects: [remote], selectedProjectId: remote.id })
 

@@ -1,5 +1,7 @@
 import type { JsonValue } from '@anybox/tool-api'
 import { computerToolResultSchema } from '@anybox/computer-tools/adapters'
+import { matchesComputerContract } from '@anybox/computer-tools/contracts'
+import { originalToolDescriptor } from '@anybox/execution-environments/catalog'
 import { mcpEnvironmentId } from '@anybox/mcp-environment'
 import { computerToolEnvironmentId } from './computer.js'
 import type { ToolEnvironmentSnapshot } from './domain.js'
@@ -64,14 +66,19 @@ export function describeToolResults(snapshot: ToolEnvironmentSnapshot, declared:
   const shapes = new Map<string, Set<string>>(), structured: string[] = []
   let mcpTools = 0
   for (const environment of snapshot.environments) {
-    for (const tool of environment.tools) {
-      const name = tool.definition.name
-      if (!declared.has(name)) continue
-      if (environment.environmentId === computerToolEnvironmentId) {
-        const shape = describeResultSchema(computerToolResultSchema(tool.originalName ?? name))
-        // One line covers the same tool under every workspace alias.
-        if (shape) shapes.set(shape, (shapes.get(shape) ?? new Set()).add(tool.originalName ? `*__${tool.originalName}` : name))
-      } else if (environment.environmentId === mcpEnvironmentId) {
+    const tools = environment.tools.filter(tool => declared.has(tool.definition.name))
+    if (environment.environmentId === computerToolEnvironmentId) {
+      const builtins = new Set(tools.filter(tool => matchesComputerContract(originalToolDescriptor(tool))))
+      // Another workspace can use the same name for a different contract.
+      const customNames = new Set(tools.filter(tool => !builtins.has(tool)).map(tool => tool.originalName ?? tool.definition.name))
+      for (const tool of builtins) {
+        const shape = describeResultSchema(computerToolResultSchema(tool.toolId))
+        const label = tool.originalName && !customNames.has(tool.originalName) ? `*__${tool.originalName}` : tool.definition.name
+        if (shape) shapes.set(shape, (shapes.get(shape) ?? new Set()).add(label))
+      }
+    } else if (environment.environmentId === mcpEnvironmentId) {
+      for (const tool of tools) {
+        const name = tool.definition.name
         mcpTools++
         const shape = describeResultSchema(mcpResultSchema?.(tool.toolId, tool.version), toolResultLimits.structuredLength)
         if (shape) structured.push(`${name}: structuredContent is ${shape}`)

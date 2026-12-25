@@ -10,7 +10,6 @@
 
 - `execute({command,workdir?,shell?,login?,yieldTimeMs?,maxOutputTokens?}): ToolCall<JsonValue>`，启动保留 stdin 的管道进程。
 - `write({sessionId,chars?,yieldTimeMs?,maxOutputTokens?}): ToolCall<JsonValue>`，发送输入或查询增量输出。
-- `foreground({command, timeoutMs?, maxOutputTokens?, workdir?}): OwnedCall<JsonValue>`，兼容旧会话的前台命令调用。
 - 幂等 `close(): OwnedCall<JsonValue>`，关闭准入，取消调用、终止进程组并等待实际退出。
 
 支持 Windows 与 Unix 原生管道模式。`exec_command` 在 Windows 默认 PowerShell 7，在 Unix 默认 Bash，可显式保存 `shell` 和 `login`。`packages/computer-tools/src/platform/` 的私有适配不注册 Nya 服务，Node 与可选 shell 运行时配置见[原生平台支持](../../native-platform-support.md)。PTY 和独立后台作业不受支持。项目路径为相对工作目录基准，并非文件系统沙箱；绝对 `workdir` 可以位于项目外。
@@ -25,7 +24,7 @@
 | `maxProcessesPerScope` | 32 | 同一调用方 scope 同时存活的进程上限 |
 | `shell` | 未设置 | 调用方固定的 runtime 目录或显式 Bash / PowerShell 路径 |
 
-子进程仅继承平台 shell 白名单中的路径、用户目录、临时目录、语言及必要 Windows 系统变量，不带模型 Key 或应用配置。stdout/stderr 经独立 UTF-8 解码器按观察到达顺序合并，缓冲及返回输出均在完整字符边界截断。stdin 始终有错误监听，写入串行；前台模式关闭 stdin，`exec_command` 保留它供后续输入。
+子进程仅继承平台 shell 白名单中的路径、用户目录、临时目录、语言及必要 Windows 系统变量，不带模型 Key 或应用配置。stdout/stderr 经独立 UTF-8 解码器按观察到达顺序合并，缓冲及返回输出均在完整字符边界截断。stdin 始终有错误监听，写入串行。`exec_command` 保留 stdin 供后续输入。
 
 进程 ID 在组件代内单调分配，查找还必须属于当前调用方 scope。实际 ManagedProcess、流、缓冲和运行句柄仅存在内存中；持久观察中的 `session_id` 不是恢复凭证，不能跨 scope 读取、重启恢复或自动重放；这里的进程 session 与应用的 Session 无关。
 
@@ -43,4 +42,4 @@ macOS 退出中的进程组可暂时对信号或存活探测返回 `EPERM`。后
 
 ## 验证入口
 
-`tests/managed-process-runtime.test.mjs` 验证原生 Job/进程组隔离、owner/helper 强杀和实际退出，`tests/native-tool-platform.test.mjs` 验证平台 shell。`tests/process-tools.test.mjs` 验证增量输出、stdin、跨 Run 句柄拒绝、正常关闭和卸载等待、超时、UTF-8 截断及同步接纳后、进程实际启动前的取消。`tests/tool-catalog.test.mjs` 验证调用名称、推荐默认、退役工具的新选择拒绝、固定旧快照兼容、依赖及参数范围。集成行为由 RunRuntime 与原生协议测试覆盖。独立包测试使用 `npm test --workspace @anybox/computer-tools`，其中 `independent-tools.test.mjs` 验证不需要 Agent、Projects 或 Session 的真实执行，`package-consumer.test.mjs` 验证生产文件闭包。完整验证使用根 `npm run check`。
+`tests/managed-process-runtime.test.mjs` 验证原生 Job/进程组隔离、owner/helper 强杀和实际退出，`tests/native-tool-platform.test.mjs` 验证平台 shell。`tests/process-tools.test.mjs` 验证增量输出、stdin、跨 Run 句柄拒绝、正常关闭和卸载等待、超时、UTF-8 截断及同步接纳后、进程实际启动前的取消。`tests/tool-catalog.test.mjs` 验证功能 ID 与调用名一致、推荐默认、快照校验、依赖及参数范围。集成行为由 RunRuntime 与原生协议测试覆盖。独立包测试使用 `npm test --workspace @anybox/computer-tools`，其中 `independent-tools.test.mjs` 验证不需要 Agent、Projects 或 Session 的真实执行，`package-consumer.test.mjs` 验证生产文件闭包。完整验证使用根 `npm run check`。

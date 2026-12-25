@@ -34,14 +34,14 @@ const projectEnvironmentLabel = (project: ProjectView): string => {
 }
 
 /** Sidebar selection follows the device while the full project snapshot remains available to panes. */
-export function projectSidebar(projects: readonly ProjectView[], instanceId: string | undefined, preferredId: string | null | undefined, settled: boolean) {
+export function projectSidebar(projects: readonly ProjectView[], instanceId: string | null | undefined, preferredId: string | null | undefined, settled: boolean) {
   const visible = projects.filter(project => instanceId === undefined || (project.instanceId ?? splitScopedId(project.id)?.instanceId) === instanceId)
   const preferred = visible.find(project => project.id === preferredId)
   const pending = preferredId && (instanceId === undefined || splitScopedId(preferredId)?.instanceId === instanceId) && waitForProjectSnapshot(preferredId, projects, settled)
   return { projects: visible, selectedProjectId: preferred?.id ?? (pending && preferredId ? preferredId : visible[0]?.id ?? null) }
 }
 
-export function setupWorkspace(api: Api, messageFor: (error: unknown) => string, selectedAgent: (projectId?: string) => string, models: ModelsCatalog | undefined, environment: { root: HTMLElement; storageKey?: string; selectedInstanceId?: string; isActive(): boolean; route: { read(): string; write(hash: string, push: boolean): void; subscribe(listener: () => void): () => void } }) {
+export function setupWorkspace(api: Api, messageFor: (error: unknown) => string, selectedAgent: (projectId?: string) => string, models: ModelsCatalog | undefined, environment: { root: HTMLElement; storageKey?: string; selectedInstanceId?: string | null; isActive(): boolean; route: { read(): string; write(hash: string, push: boolean): void; subscribe(listener: () => void): () => void } }) {
   const root = environment.root
   let applicationActive = environment.isActive?.() ?? true
   const layoutKey = environment.storageKey ?? workspaceKey

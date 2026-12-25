@@ -13,7 +13,6 @@ import type { ComputerOperationsPort } from '../computer/operations-port.js'
 import type { UnitAttachmentsPort } from '../unit/port.js'
 import { validateRunUnitBindings } from '../unit/domain.js'
 import type { RunUnitBindings } from '../unit/domain.js'
-import { needsComputer } from '../computer/operations-domain.js'
 import { validateToolBatch, toolOutputBytes } from '../run/domain.js'
 /** SQLite implementation owned by the Session component; no runtime model plans or Nya services. */
 import type { RuntimeInputs } from '../contracts.js'
@@ -27,7 +26,7 @@ import type { PromptSnapshot } from '../prompt/domain.js'
 import type { LocalStoragePort, StorageMigration, StorageReader, StorageRow, StorageTransaction } from '@anybox/storage-sqlite/port'
 import { assemblePath, treeError, createSession, deriveSessionTitle, agentToolsConflict } from './domain.js'
 import type { Session, AgentToolsSelection, ConversationNode, HistorySubchain } from './domain.js'
-import { createToolSelection, defaultToolIds, getToolById, legacyToolSelection } from '../tool/catalog.js'
+import { createToolSelection, defaultToolIds, legacyToolSelection } from '../tool/catalog.js'
 import type { ToolSelectionSnapshot } from '../tool/catalog.js'
 import { requestCancellation, settleRun, validateRunInput } from '../run/domain.js'
 import type { Run, RunInput } from '../run/domain.js'
@@ -509,9 +508,7 @@ function readAgentTools(reader: StorageReader, agentId: string): AgentToolsSelec
   const toolIds: unknown = JSON.parse(required(row, 'tool_ids_json'))
   if (!Array.isArray(toolIds) || toolIds.some(id => typeof id !== 'string' || !id) || new Set(toolIds).size !== toolIds.length ||
     typeof row.revision !== 'number' || !Number.isSafeInteger(row.revision) || row.revision < 1) throw new Error('invalid stored Agent tool settings')
-  // Settings describe future Sessions; immutable existing Session snapshots are never rewritten.
-  const selectableIds = (toolIds as string[]).filter(id => getToolById(id)?.selectable !== false)
-  return Object.freeze({ agentId, toolIds: Object.freeze(selectableIds), revision: row.revision })
+  return Object.freeze({ agentId, toolIds: Object.freeze(toolIds as string[]), revision: row.revision })
 }
 
 function required(row: StorageRow, key: string): string {
@@ -1367,7 +1364,7 @@ export async function openSqliteSessionRecords(
           const tool = selection.tools.find(tool => tool.definition.name === operation.tool!.name)
           if (!tool) throw treeError('invalid-history')
           const session = tx.get('SELECT project_id FROM harness_sessions WHERE id = ?', [run.sessionId])!
-          if (needsComputer(operation.tool, tool) && (initialization.schemaVersion !== 3 || environmentForTool(initialization.toolEnvironments, operation.tool.name)?.environmentId === 'computer')) computers.acceptIn(tx, { operationId: operation.id, runId, sessionId: run.sessionId,
+          if (initialization.schemaVersion !== 3 || environmentForTool(initialization.toolEnvironments, operation.tool.name)?.environmentId === 'computer') computers.acceptIn(tx, { operationId: operation.id, runId, sessionId: run.sessionId,
             projectId: run.projectId ?? required(session, 'project_id'), request: operation.tool, tool: originalToolDescriptor(tool), runOwnerEpoch: resume?.runOwnerEpoch ?? 1,
             ...(run.units ? { unit: run.units.computer } : {}) })
         }

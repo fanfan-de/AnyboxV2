@@ -68,7 +68,7 @@ async function fixture(t, appId = 'agent') {
   const submit = async (runId, op, attachmentId = 'remote-attachment') => {
     const owner = { runId, runOwnerEpoch: 1, attachmentId }
     await port.claimRun(owner)
-    const entry = getToolById('anybox.bash'), binding = { bindingId: `binding-${runId}`, reservationId: `reservation-${runId}`, workspaceId: `workspace-${runId}`, projectId: 'project', scopeId: runId,
+    const entry = getToolById('bash'), binding = { bindingId: `binding-${runId}`, reservationId: `reservation-${runId}`, workspaceId: `workspace-${runId}`, projectId: 'project', scopeId: runId,
       computerId: 'local', computerInstanceId: 'test-worker:test-boot', instanceGeneration: 1, workspaceEpoch: 1, revision: 0, path: directory, preparedAt: 'now' }
     const declaration = { schemaVersion: 1, operationId: op, runId, sessionId: 'session', projectId: 'project', tool: { toolId: entry.toolId, version: entry.version, definition: entry.definition },
       request: { id: op, name: 'bash', arguments: { command: 'controlled' } }, workspaceId: binding.workspaceId, workspaceRevision: 0, computerId: 'local', spec: { providerId: 'local', platform: process.platform, architecture: process.arch } }
@@ -162,7 +162,7 @@ test('closing the management observer cancels its HTTP wait while the worker fin
 test('saved worker permissions survive restarting the attachment ledger and keep credentials private', { timeout: 15000 }, async t => {
   const f = await fixture(t)
   await f.port.control.consumeAttachCode({ harnessUrl: 'https://remote.example', code: 'one-time-code', ceiling })
-  const narrowed = { kind: 'computer', projects: [f.directory], tools: ['anybox.bash'] }
+  const narrowed = { kind: 'computer', projects: [f.directory], tools: ['bash'] }
   await f.port.control.updatePermissions('remote-attachment', narrowed)
   await f.root.fiber.dispose()
   const restored = new Context()

@@ -110,8 +110,8 @@ async function harnessWithUnit(t, { dialoutFetch, expectCleanupFailure = false, 
   f.attached = await f.control.control.consumeAttachCode({ harnessUrl: web.url, code, ceiling: fullScope('computer') })
   await until(() => f.connected(), 'unit polls')
   const selection = await core.api.getAgentTools('assistant')
-  await core.api.setAgentTools('assistant', { toolIds: ['anybox.bash'], expectedRevision: selection.revision })
-  await grantComputerTools(root, core.api, [f.attached.attachmentId], ['anybox.bash'])
+  await core.api.setAgentTools('assistant', { toolIds: ['bash'], expectedRevision: selection.revision })
+  await grantComputerTools(root, core.api, [f.attached.attachmentId], ['bash'])
   f.project = await core.api.openProject(projectDirectory, { computerAttachmentId: f.attached.attachmentId })
   f.session = await core.api.createSession(f.project.id, 'assistant')
   return f
@@ -223,7 +223,7 @@ test('SIGKILL of the unit retains the original unconfirmed exit and a newly auth
   const replacement = await f.control.control.consumeAttachCode({ harnessUrl: f.web.url, code, ceiling: fullScope('computer') })
   assert.notEqual(replacement.attachmentId, f.attached.attachmentId)
   await until(() => f.root.get(unitTransportServiceKey).connection(replacement.attachmentId)?.connected, 'freshly paired attachment polls')
-  await grantComputerTools(f.root, f.api, [replacement.attachmentId], ['anybox.bash'])
+  await grantComputerTools(f.root, f.api, [replacement.attachmentId], ['bash'])
   const project = await f.api.openProject(f.projectDirectory, { computerAttachmentId: replacement.attachmentId })
   const session = await f.api.createSession(project.id, 'assistant')
   f.script.push({ id: 'rebound', name: 'bash', arguments: { command: 'printf back > back.txt' } })
@@ -423,7 +423,7 @@ test('new tools resolve approved project aliases on the worker and reject a broa
   const f = await harnessWithUnit(t, { requestedScope: project => {
     const alias = join(dirname(project), 'authorized-alias')
     symlinkSync(project, alias, process.platform === 'win32' ? 'junction' : 'dir')
-    return { kind: 'computer', projects: [alias], tools: ['anybox.bash'] }
+    return { kind: 'computer', projects: [alias], tools: ['bash'] }
   } })
   f.script.push({ id: 'allowed', name: 'bash', arguments: { command: 'printf allowed' } })
   const run = await f.api.waitRun((await f.api.startRun({ sessionId: f.session.id, parentNodeId: null, input: 'go', idempotencyKey: 'canonical-scope' })).id)

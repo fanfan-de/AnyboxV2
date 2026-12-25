@@ -6,6 +6,7 @@
       <aside id="agent--workspace-sidebar" class="sidebar" aria-label="项目与会话" tabindex="-1">
         <div class="sidebar-actions" data-window-drag-region>
           <button id="agent--close-sidebar" class="icon-button sidebar-close" type="button" aria-label="关闭项目与会话" title="关闭项目与会话"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#agent--icon-close"/></svg></button>
+          <select id="agent--workspace-service" aria-label="工作区服务" title="切换工作区服务" hidden></select>
           <button id="agent--add-project" class="icon-button" type="button" aria-label="添加项目" title="选择工作电脑和项目目录" disabled><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#agent--icon-folder"/></svg></button>
         </div>
         <p id="agent--project-picker-status" class="picker-status" role="status">正在检查目录选择器…</p>
@@ -42,42 +43,33 @@
       <nav id="agent--environment-settings" class="settings-sidebar" aria-label="设置导航">
         <h2 tabindex="-1" autofocus>设置</h2>
         <div class="settings-modules">
-          <div class="settings-owner">
-            <button type="button" data-settings-module="client" aria-expanded="false" aria-controls="agent--client-pages">
-              <svg viewBox="0 0 32 32" aria-hidden="true"><rect x="5" y="5" width="22" height="17" rx="2.5"/><path d="M2 26h28M10 11h12m-12 4h7"/></svg>
-              客户端
-            </button>
-            <span>这台电脑</span>
-          </div>
-          <div id="agent--client-pages" class="settings-pages" data-settings-group="client" hidden>
-            <button type="button" data-settings-section="connections" aria-controls="agent--connections-settings">Agent 服务连接</button>
-            <button type="button" data-settings-section="computer" aria-controls="agent--computer-settings">本机工具服务</button>
-          </div>
-          <div class="settings-owner">
-            <button type="button" data-settings-module="service" aria-expanded="false" aria-controls="agent--service-pages">
+          <h3 class="settings-group-title">这台电脑</h3>
+          <button type="button" class="settings-owner" data-settings-section="connections" aria-controls="agent--connections-settings">
+            <svg viewBox="0 0 32 32" aria-hidden="true"><rect x="5" y="5" width="22" height="17" rx="2.5"/><path d="M2 26h28M10 11h12m-12 4h7"/></svg>
+            <span>客户端<small>Agent 服务连接</small></span>
+          </button>
+          <div id="agent--local-service">
+            <button type="button" class="settings-owner" data-settings-module="service" aria-expanded="false" aria-controls="agent--service-pages">
               <svg viewBox="0 0 32 32" aria-hidden="true"><rect x="4" y="4" width="24" height="10" rx="2.5"/><rect x="4" y="18" width="24" height="10" rx="2.5"/><path d="M9 9h1m5 0h8M9 23h1m5 0h8"/></svg>
-              Agent 服务
+              <span><b>Agent 服务</b><small hidden>工作区使用中</small></span>
             </button>
-            <select id="agent--settings-device" aria-label="切换 Agent 服务" title="切换服务会更新项目列表和服务设置，已打开的会话保留原服务" disabled></select>
+            <div id="agent--service-pages" class="settings-pages" hidden>
+              <button type="button" data-settings-section="unavailable" aria-controls="agent--unavailable-settings">服务状态</button>
+              <button type="button" data-settings-section="general" aria-controls="agent--general-settings">会话设置</button>
+              <button type="button" data-settings-section="models" aria-controls="agent--models-settings">模型管理</button>
+              <button type="button" data-settings-section="tools" aria-controls="agent--tools-settings">Agent 工具</button>
+              <button type="button" data-settings-section="prompts" aria-controls="agent--prompt-settings">Prompt 管理</button>
+              <button type="button" data-settings-section="skills" aria-controls="agent--skills-settings">Skill 管理</button>
+              <button type="button" data-settings-section="workstation" aria-controls="agent--workstation-settings">工作电脑</button>
+              <button type="button" data-settings-section="units" aria-controls="agent--units-settings">工具来源</button>
+            </div>
           </div>
-          <div id="agent--service-pages" class="settings-pages" data-settings-group="service" hidden>
-            <button type="button" data-settings-section="unavailable" aria-controls="agent--unavailable-settings">服务状态</button>
-            <button type="button" data-settings-section="general" aria-controls="agent--general-settings">会话设置</button>
-            <button type="button" data-settings-section="models" aria-controls="agent--models-settings">模型管理</button>
-            <button type="button" data-settings-section="tools" aria-controls="agent--tools-settings">Agent 工具</button>
-            <button type="button" data-settings-section="prompts" aria-controls="agent--prompt-settings">Prompt 管理</button>
-            <button type="button" data-settings-section="skills" aria-controls="agent--skills-settings">Skill 管理</button>
-            <button type="button" data-settings-section="units" aria-controls="agent--units-settings">电脑接入与工具来源</button>
-          </div>
-          <div class="settings-owner">
-            <button type="button" data-settings-module="workstation" aria-expanded="false" aria-controls="agent--workstation-pages" disabled>
-              <svg viewBox="0 0 32 32" aria-hidden="true"><rect x="2" y="4" width="28" height="20" rx="3"/><path d="m8 10 4 4-4 4m8 0h6m-6 6v5m-5 0h10"/></svg>
-              工作电脑
-            </button>
-            <select id="agent--settings-computer" aria-label="查看工作电脑" aria-describedby="agent--computer-hint" disabled></select>
-          </div>
-          <div id="agent--workstation-pages" class="settings-pages" data-settings-group="workstation" hidden>
-            <button type="button" data-settings-section="workstation" aria-controls="agent--workstation-settings">电脑详情</button>
+          <button type="button" class="settings-owner" data-settings-section="computer" aria-controls="agent--computer-settings">
+            <svg viewBox="0 0 32 32" aria-hidden="true"><rect x="2" y="4" width="28" height="20" rx="3"/><path d="m8 10 4 4-4 4m8 0h6m-6 6v5m-5 0h10"/></svg>
+            <span>本机工具服务</span>
+          </button>
+          <div id="agent--remote-services" hidden>
+            <h3 class="settings-group-title">远程服务</h3>
           </div>
         </div>
         <div class="settings-footer">
@@ -88,6 +80,9 @@
       </nav>
       <button id="agent--close-settings" class="close-settings" type="button" aria-label="关闭设置" title="关闭设置"><svg class="icon" aria-hidden="true"><use href="#agent--icon-close"/></svg></button>
       <div id="agent--settings-content" class="settings-content">
+        <div id="agent--settings-target" class="settings-target" hidden>
+          <span id="agent--target-name"></span><span>· Agent 服务</span><span id="agent--target-status"></span>
+        </div>
         <p id="agent--settings-blocked" class="notice settings-device-status" role="status" hidden></p>
         <section id="agent--unavailable-settings" class="settings-panel service-unavailable" data-settings-panel="unavailable" aria-labelledby="agent--service-hint" hidden>
           <header class="settings-panel-heading"><h3>服务状态</h3><p id="agent--service-hint"></p></header>
@@ -102,22 +97,24 @@
                 <button type="button" id="agent--set-default-computer" hidden>设为默认</button>
               </div>
             </div>
+            <select id="agent--settings-computer" aria-label="选择工作电脑查看详情" aria-describedby="agent--computer-hint" disabled></select>
             <p id="agent--computer-hint"></p>
             <p id="agent--computer-status" role="status" hidden></p>
           </header>
           <div id="agent--workstation-details"></div>
+          <div id="agent--computer-access" class="unit-management"></div>
         </section>
         <section id="agent--connections-settings" class="settings-panel connections-settings" data-settings-panel="connections" aria-labelledby="agent--connections-title" hidden></section>
         <section id="agent--computer-settings" class="settings-panel" data-settings-panel="computer" aria-labelledby="agent--computer-title" hidden>
           <header class="settings-panel-heading"><h3 id="agent--computer-title">本机工具服务</h3>
-            <p>管理客户端所在电脑的工具服务。要将这台电脑接入其他 Agent 服务，请先在对方的「电脑接入与工具来源」中生成附着码。</p>
+            <p>管理这台电脑向各个 Agent 服务开放的目录和工具。要更改新项目的默认电脑，请进入对应 Agent 服务的「工作电脑」。</p>
           </header>
-          <div id="agent--local-computer" class="execution-environment-section"></div>
+          <div id="agent--local-computer" class="execution-environment-section computer-management"></div>
         </section>
         <section id="agent--general-settings" class="settings-panel" data-settings-panel="general" aria-labelledby="agent--agent-settings-title" hidden>
           <header class="settings-panel-heading"><h3 id="agent--agent-settings-title">会话设置</h3><p>设置新会话使用的 Agent 和默认模型。</p></header>
           <div class="settings-card settings-field-row">
-            <div><label for="agent--agent-select">新会话使用的 Agent</label><p id="agent--agent-settings-hint" class="settings-hint">选择后用于接下来创建的会话。</p></div>
+            <div><label for="agent--agent-select">新会话使用的 Agent</label><p id="agent--agent-settings-hint" class="settings-hint">只影响在此服务上新建的会话。</p></div>
             <select id="agent--agent-select" aria-label="新会话使用的 Agent" aria-describedby="agent--agent-settings-hint" disabled></select>
           </div>
           <div id="agent--session-defaults" class="settings-card session-defaults-settings">
@@ -138,7 +135,10 @@
         <section id="agent--models-settings" class="settings-panel" data-settings-panel="models" aria-labelledby="agent--models-settings-title" hidden></section>
         <section id="agent--tools-settings" class="settings-panel" data-settings-panel="tools" aria-labelledby="agent--tools-title" hidden></section>
         <section id="agent--skills-settings" class="settings-panel" data-settings-panel="skills" aria-labelledby="agent--skills-title" hidden></section>
-        <section id="agent--units-settings" class="settings-panel" data-settings-panel="units" aria-labelledby="agent--units-title" hidden></section>
+        <section id="agent--units-settings" class="settings-panel" data-settings-panel="units" aria-labelledby="agent--units-title" hidden>
+          <header class="settings-panel-heading"><h3 id="agent--units-title">工具来源</h3></header>
+          <div id="agent--tool-catalog" class="unit-management"></div>
+        </section>
         <section id="agent--prompt-settings" class="settings-panel prompt-dialog" data-settings-panel="prompts" aria-labelledby="agent--prompt-title" hidden>
           <header class="settings-panel-heading"><h3 id="agent--prompt-title">Prompt 管理</h3><p>保存草稿 → 发布版本 → 应用到 Agent</p></header>
           <p id="agent--prompt-notice" class="prompt-notice" role="status" aria-live="polite" hidden></p>

@@ -40,7 +40,7 @@ const echo = defineTool({
 const registerTools = tools => tools.register(echo)
 ```
 
-持有复用连接或其他跨调用资源的组件注册完整提供方。带多个可配置目标的组件提供 `kind: 'targeted'` 注册，目录回调 `targets(deps, reader)` 只读当前目标及工具。在授权事务中仍使用该回调，以确切工具身份复核新授权。`runtime.bind(deps)` 将实际作用域绑定到当前执行依赖。Computer 的项目目标解析、成对工具约束和旧工具兼容由其适配器负责。
+持有复用连接或其他跨调用资源的组件注册完整提供方。带多个可配置目标的组件提供 `kind: 'targeted'` 注册，目录回调 `targets(deps, reader)` 只读当前目标及工具。在授权事务中仍使用该回调，以确切工具身份复核新授权。`runtime.bind(deps)` 将实际作用域绑定到当前执行依赖。Computer 的项目目标解析和成对工具约束由其适配器负责。
 
 可运行的[资料库环境示例](../examples/tool-environments/notes/README.md)提供 `notes_search`、`notes_read`，实际读取 Markdown，并用既有原生协议与 Agent 验证工具往返。只需新增提供方与装配配置：
 
@@ -61,7 +61,7 @@ await installHarnessServerCore(root, {
 
 同一模型请求的调用名必须唯一。多工作区允许各电脑提供同名工具，执行端加工作区前缀，按原定义和精确目标授权。通用参数校验支持的 JSON Schema 子集与拒绝边界见 tool-api README。所有工具先完成整批参数预检，再允许任何工具副作用。
 
-内部 `createToolEnvironmentCatalog()` 提供纯描述与显式选择策略，用于创建和校验 Session 快照。目录项可枚举同一环境的多个目标。`snapshot(environmentIds, toolIdsByEnvironment?, toolIdsByTarget?, reader?, placements?)` 通过环境和目标偏好筛选。Computer 注册为 `contextual`，应用通过 `placements` 指定项目的附着。目录按目标提供各自的工具和依赖，退役描述只供历史使用。`catalog.bind(providers, targetedProviders?)` 校验提供方的身份、版本和定义并生成本代执行注册表。绑定不打开 scope，缺失、重复或不匹配的绑定明确拒绝。`createToolEnvironmentRegistry(providers)` 为普通受信提供方保留描述与执行合用的便利入口。
+内部 `createToolEnvironmentCatalog()` 提供纯描述与显式选择策略，用于创建和校验 Session 快照。目录项可枚举同一环境的多个目标。`snapshot(environmentIds, toolIdsByEnvironment?, toolIdsByTarget?, reader?, placements?)` 通过环境和目标偏好筛选。Computer 注册为 `contextual`，应用通过 `placements` 指定项目的附着。目录按目标提供各自的工具和依赖。`catalog.bind(providers, targetedProviders?)` 校验提供方的身份、版本和定义并生成本代执行注册表。绑定不打开 scope，缺失、重复或不匹配的绑定明确拒绝。`createToolEnvironmentRegistry(providers)` 为普通受信提供方保留描述与执行合用的便利入口。
 
 ## 会话快照与兼容
 
@@ -69,9 +69,9 @@ await installHarnessServerCore(root, {
 
 同一应用代的受信提供方固定，Computer 目录随 worker 报告更新，MCP 的目标与工具目录可以显式刷新。普通 Session 的 `toolEnvironments` 和 `toolSelection` 在创建后保持原样。带多目标环境的 v2 快照为选中的工具保存确切 `targetId`，多工作区 v3 同时保存工作区、原始名称和别名。先前的 v1 快照继续读取。目标不可用或工具版本失配时拒绝后续执行，历史仍可阅读。Personal Agent 连续会话可显式采用新的环境或目标集合。
 
-`run-state` v12 新增不可变 `tool_environments_json`；没有该字段的旧 Session 保留旧 Computer 路径。新初始化使用 `NativeInitialization` v3 / `tool-environments-v1`，v1/v2 和已退役计划工具的旧冻结快照继续兼容。升级前停止应用并备份业务库；回退代码需要恢复升级前备份。
+`run-state` v12 新增不可变 `tool_environments_json`；没有该字段的旧 Session 保留旧 Computer 路径。新初始化使用 `NativeInitialization` v3 / `tool-environments-v1`，v1/v2 的记录保持原样。升级前停止应用并备份业务库；回退代码需要恢复升级前备份。
 
-旧契约由目录项或具体目标的 `historyTools` 验证已有快照，不能进入新选择。Computer 目标还需核对[本机报告和历史支持范围](modules/computers/environments.md#工具支持清单)。旧初始化到 Computer 描述的转换、旧清理操作身份和原始回执表示集中在历史读取适配中，不加入通用注册表的新写入路径。
+目录项的 `historyTools` 仅验证未固定目标 ID 的已有快照。固定到 Computer 目标的工具必须与[目标报告](modules/computers/environments.md#工具支持清单)一致。旧初始化到 Computer 描述的转换、旧清理操作身份和原始回执表示集中在历史读取适配中，不加入通用注册表的新写入路径。
 
 ## 执行、取消与恢复
 

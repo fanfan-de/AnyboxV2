@@ -17,7 +17,8 @@ import { createFixtureApplicationApiComponent } from './helpers/application-api.
 import { installManagedModels } from './helpers/managed-models.mjs'
 import { controlledModels } from './helpers/controlled-models.mjs'
 import { localComputerWorkerServiceKey } from '../packages/app-harness/dist/core/computer/worker-port.js'
-import { createComputerToolManifest } from '../packages/app-harness/dist/core/computer/tool-support.js'
+import { createNativeComputerToolManifest } from '@anybox/computer-protocol'
+import { createToolSelection } from '../packages/app-harness/dist/core/tool/catalog.js'
 
 const memoryKeys = () => {
   const values = new Map(); let fail = false
@@ -190,7 +191,7 @@ test('owner unit controls retain their application route through the authenticat
     assert.deepEqual(environments.data.environments.map(environment => [environment.environmentId, environment.connectionState]), [['local:computer', 'on-demand']])
     assert.deepEqual(environments.data.environments[0].toolSupport, { state: 'unknown' }, 'HTTP does not invent a tool report before observing a worker')
     const observer = host.root.get(localComputerWorkerServiceKey), previousObservation = observer.observedInfo
-    const manifest = createComputerToolManifest(['claude-code.Read'])
+    const manifest = createNativeComputerToolManifest(createToolSelection(['read_file']).tools)
     observer.observedInfo = () => ({ workerId: 'observed-worker', bootId: 'observed-boot', platform: process.platform, architecture: process.arch, toolManifest: manifest })
     try {
       const reported = await call(gateway.url, environmentsPath)

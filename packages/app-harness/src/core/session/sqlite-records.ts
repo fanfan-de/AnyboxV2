@@ -2,7 +2,7 @@ import { originalToolDescriptor, selectTargetTools, pruneDependencies } from '@a
 import { nativeSearchTool } from '@anybox/models'
 import { checkedAgentToolPreferences, planToolAccess } from '../tool-environments/access.js'
 import type { FunctionBindings } from '@anybox/execution-environments/bindings'
-import { assertRunGrants, checkedTargetToolPreferences, checkedEnvironmentIds, parseRunAccess } from '@anybox/execution-environments/bindings'
+import { functionKey, assertRunGrants, checkedTargetToolPreferences, checkedEnvironmentIds, parseRunAccess } from '@anybox/execution-environments/bindings'
 import type { EnvironmentSelection } from '@anybox/execution-environments/bindings'
 import type { ExecutionEnvironmentManager } from '@anybox/execution-environments'
 import { environmentError } from '@anybox/execution-environments/contracts'
@@ -14,7 +14,6 @@ import { validateFileBatch } from '../project-files/domain.js'
 import type { ComputerOperationsPort } from '../computer/operations-port.js'
 import type { UnitAttachmentsPort } from '../unit/port.js'
 import { validateRunUnitBindings } from '../unit/domain.js'
-import { needsComputer } from '../computer/operations-domain.js'
 import { validateToolBatch, originalComputerNames, toolOutputBytes } from '../run/domain.js'
 /** SQLite implementation owned by the Session component; no runtime model plans or Nya services. */
 import type { RuntimeInputs } from '../contracts.js'
@@ -33,7 +32,7 @@ import { assemblePath, treeError, createSession, deriveSessionTitle, resolveSess
 import type { Session, SessionDefaults, AgentToolsSelection, ConversationNode, ContextCompaction } from './domain.js'
 import { applicationSpan, nativeSpan, summaryEvent, knownSummaryVersion, validSummary } from './history-boundary.js'
 import type { HistorySpan } from './history-boundary.js'
-import { createToolSelection, defaultToolIds, getToolById, legacyToolSelection } from '../tool/catalog.js'
+import { createToolSelection, defaultToolIds, legacyToolSelection } from '../tool/catalog.js'
 import type { ToolSelectionSnapshot } from '../tool/catalog.js'
 import { requestCancellation, settleRun, validateRunInput } from '../run/domain.js'
 import type { Run, RunInput, RunQuery, RunSummary } from '../run/domain.js'
@@ -401,9 +400,7 @@ function readAgentTools(reader: StorageReader, agentId: string): AgentToolsSelec
   const toolIds: unknown = JSON.parse(required(row, 'tool_ids_json'))
   if (!Array.isArray(toolIds) || toolIds.some(id => typeof id !== 'string' || !id) || new Set(toolIds).size !== toolIds.length ||
     typeof row.revision !== 'number' || !Number.isSafeInteger(row.revision) || row.revision < 1) throw new Error('invalid stored Agent tool settings')
-  // Settings describe future Sessions; immutable existing Session snapshots are never rewritten.
-  const selectableIds = (toolIds as string[]).filter(id => getToolById(id)?.selectable !== false)
-  return Object.freeze({ agentId, toolIds: Object.freeze(selectableIds), revision: row.revision })
+  return Object.freeze({ agentId, toolIds: Object.freeze(toolIds as string[]), revision: row.revision })
 }
 
 function readSessionDefaults(reader: StorageReader, agentId: string): SavedSessionDefaults {
@@ -971,7 +968,7 @@ export async function openSqliteSessionRecords(
             const target = targets.find(entry => entry.selectionId === workspace.computerAttachmentId)!
             const allowed = new Set(declared.filter(tool => {
               if (tool.workspaceBindingId !== workspace.id || tool.targetId !== target.targetId) return false
-              const key = environments!.grantKey(computerToolEnvironmentDescriptor, target.targetId, originalToolDescriptor(tool))
+              const key = functionKey(computerToolEnvironmentDescriptor, target.targetId, originalToolDescriptor(tool))
               return grants.some(({ tool }) => tool.environmentId === key.environmentId && tool.targetId === key.targetId &&
                 tool.toolId === key.toolId && tool.version === key.version)
             }).map(tool => tool.toolId))
@@ -1363,7 +1360,7 @@ export async function openSqliteSessionRecords(
           }
           validateToolBatch([operation.tool], operation.parent ? initialization.tools : withRunTools(initialization.tools, run.nativeInput), originalComputerNames(initialization))
           const bound = computerOperationBinding(initialization, operation.tool.name, run.units)
-          if (bound && needsComputer({ name: bound.tool.definition.name }, bound.tool)) {
+          if (bound) {
             const session = tx.get('SELECT project_id FROM harness_sessions WHERE id = ?', [run.sessionId])!
             const request = { ...operation.tool, name: bound.tool.definition.name }
             computers.acceptIn(tx, { ...bound, operationId: operation.id, runId, sessionId: run.sessionId,

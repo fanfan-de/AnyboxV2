@@ -1,7 +1,10 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { projectComputerEnvironments } from '../packages/app-harness/dist/core/computer/environments.js'
-import { createComputerToolManifest } from '../packages/app-harness/dist/core/computer/tool-support.js'
+import { createNativeComputerToolManifest } from '@anybox/computer-protocol'
+import { createToolSelection } from '../packages/app-harness/dist/core/tool/catalog.js'
+
+const readManifest = createNativeComputerToolManifest(createToolSelection(['read_file']).tools)
 
 test('environment views preserve attachment identities and lifecycle states without exposing credential or grant records', () => {
   const attachment = (attachmentId, state = 'approved') => ({ attachmentId, unitKind: 'computer', origin: 'remote', state,
@@ -32,15 +35,14 @@ test('environment tools describe an observed worker boot independently of connec
   const attachment = (id, origin = 'remote') => ({ attachmentId: id, unitKind: 'computer', origin, state: 'approved',
     unitId: origin === 'local' ? 'computer-local' : id, capabilities: { platform: 'linux', architecture: 'x64', tools: 'all' },
     scope: { kind: 'computer', projects: [], tools: [] } })
-  const localInfo = { workerId: 'local-worker', bootId: 'local-boot', ...local, toolManifest: createComputerToolManifest() }
-  const manifest = createComputerToolManifest(['claude-code.Read'])
+  const localInfo = { workerId: 'local-worker', bootId: 'local-boot', ...local, toolManifest: createNativeComputerToolManifest([]) }
   const connection = { attachmentId: 'remote', unitId: 'remote', bootId: 'remote-boot', platform: 'linux', architecture: 'x64',
-    lastSeenAt: 'now', polling: false, connected: false, capabilities: { computerTools: manifest, privateExtension: 'hidden' } }
+    lastSeenAt: 'now', polling: false, connected: false, capabilities: { computerTools: readManifest, privateExtension: 'hidden' } }
   const views = projectComputerEnvironments([attachment('local:computer', 'local'), attachment('remote')], local, new Map([['remote', connection]]), localInfo)
   const [localView, remote] = views.environments
   assert.deepEqual(localView.toolSupport, { state: 'reported', workerId: localInfo.workerId, bootId: localInfo.bootId, manifest: localInfo.toolManifest })
   assert.equal(localView.connectionState, 'on-demand')
-  assert.deepEqual(remote.toolSupport, { state: 'reported', workerId: 'remote', bootId: 'remote-boot', manifest })
+  assert.deepEqual(remote.toolSupport, { state: 'reported', workerId: 'remote', bootId: 'remote-boot', manifest: readManifest })
   assert.equal(remote.connectionState, 'offline', 'a cached support report is not a current execution guarantee')
   assert.equal(JSON.stringify(views).includes('privateExtension'), false)
   assert.ok(Object.isFrozen(remote.toolSupport.manifest.tools))
@@ -49,13 +51,13 @@ test('environment tools describe an observed worker boot independently of connec
 
 test('old, mismatched and incompatible worker reports stay unknown instead of inheriting a previous contract', () => {
   const attachment = { attachmentId: 'remote', unitKind: 'computer', origin: 'remote', state: 'approved', unitId: 'worker',
-    capabilities: { platform: 'linux', architecture: 'x64', computerTools: createComputerToolManifest() } }
+    capabilities: { platform: 'linux', architecture: 'x64', computerTools: readManifest } }
   const connection = { attachmentId: 'remote', unitId: 'worker', bootId: 'new-boot', platform: 'linux', architecture: 'x64',
     lastSeenAt: 'now', polling: true, connected: true }
   const view = (record, current = attachment) => projectComputerEnvironments([current], { platform: 'darwin', architecture: 'arm64' }, new Map([['remote', record]])).environments[0]
   assert.deepEqual(view(connection).toolSupport, { state: 'unknown' }, 'an old worker cannot reuse the attach-time manifest')
-  assert.deepEqual(view({ ...connection, unitId: 'another-worker', capabilities: { computerTools: createComputerToolManifest() } }).toolSupport, { state: 'unknown' })
-  const bad = structuredClone(createComputerToolManifest()); bad.tools[0].definitionHash = '0'.repeat(64)
+  assert.deepEqual(view({ ...connection, unitId: 'another-worker', capabilities: { computerTools: readManifest } }).toolSupport, { state: 'unknown' })
+  const bad = structuredClone(readManifest); bad.tools[0].definitionHash = '0'.repeat(64)
   assert.deepEqual(view({ ...connection, capabilities: { computerTools: bad } }).toolSupport, { state: 'unknown' })
-  assert.deepEqual(view({ ...connection, capabilities: { computerTools: createComputerToolManifest() } }, { ...attachment, state: 'revoked' }).toolSupport, { state: 'unknown' })
+  assert.deepEqual(view({ ...connection, capabilities: { computerTools: readManifest } }, { ...attachment, state: 'revoked' }).toolSupport, { state: 'unknown' })
 })

@@ -70,6 +70,7 @@ Anybox 是 NyaCore 应用的宿主产品，Anybox Harness 是其中的 Agent 产
 | [业务 SQLite 设计](./local-sqlite-storage.md) | 存储契约、领域迁移及已有表归属 |
 | [Web 客户端设计](./web-client-design.md) | 本机协议、分屏、变更通知与交互验收 |
 | [Anybox Harness 三栏工作区](./harness-three-column-workspace.md) | 项目导航、Thread View、目录树与文件预览、边栏恢复和清理 |
+| [Anybox Harness 设置与工作区](./harness-settings-plan.md) | 本机入口、远程服务、工作电脑与跨实例隔离的实施结果和验收范围 |
 | [Models 包 README](../packages/models/README.md) | 独立使用通用包的安装示例与公共契约 |
 
 ## 阶段与验证

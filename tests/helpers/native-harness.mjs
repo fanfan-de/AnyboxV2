@@ -45,7 +45,7 @@ export function requestTexts(protocolId, body) {
  * `state.route(body, protocolId)` may answer a request itself; returning undefined falls back to the queue.
  */
 export async function nativeHarness(directory, state, { protocolId = 'chat-completions', models = [{ id: 'default' }], streaming = false,
-  timeoutMs = 5000, http = false, authenticated = false, agentModelId = models[0].id, agent = {}, core = {}, legacyTools = true, imageInput = false, workerDirectory, scripts = false, retryDelaysMs = [] } = {}) {
+  timeoutMs = 5000, http = false, authenticated = false, agentModelId = models[0].id, agent = {}, core = {}, useLoopTools = true, imageInput = false, workerDirectory, scripts = false, retryDelaysMs = [] } = {}) {
   state.requests ??= []; state.responses ??= []; state.secrets ??= new Map()
   const root = new Context()
   await root.installComponent(createModelsStoreComponent({ path: join(directory, 'models.sqlite') }))
@@ -99,7 +99,7 @@ export async function nativeHarness(directory, state, { protocolId = 'chat-compl
   await root.installComponent(createImageAssetsComponent({ directory: join(directory, 'sessions.sqlite') + '.images' }))
   // A worker the caller opened in `workerDirectory` outlives this harness; without one, tools run inside the fixture.
   if (workerDirectory) await root.installComponent(createLocalComputerWorkerComponent({ directory: workerDirectory, autoStart: false }))
-  const harness = await createTestHarnessServerCore(root, { ...(scripts ? { scriptRuntime: nodeScriptRuntime } : {}), ...core, agents: [{ id: 'assistant', instructions: 'Root instructions', modelId: agentModelId, ...agent }] }, { legacyTools })
+  const harness = await createTestHarnessServerCore(root, { ...(scripts ? { scriptRuntime: nodeScriptRuntime } : {}), ...core, agents: [{ id: 'assistant', instructions: 'Root instructions', modelId: agentModelId, ...agent }] }, { useLoopTools })
   const project = await harness.openProject(directory)
   if (http || authenticated) await root.installComponent(createFixtureApplicationApiComponent(root, harness.listAgents(), 0, authenticated ? { authenticated: true } : {}))
   return { root, harness, project, settings, state, ...(http || authenticated ? { web: root.get('host.http') } : {}), ...(authenticated ? { access, token } : {}), close: () => harness.close(),

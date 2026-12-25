@@ -1,4 +1,4 @@
-import type { RunEnvironmentAccess } from '@anybox/execution-environments/bindings'
+import { functionVersion, type RunEnvironmentAccess } from '@anybox/execution-environments/bindings'
 import { grantUpdate, preferenceUpdate, selectionUpdate } from '@anybox/execution-environments/management'
 import type { EnvironmentManagement, EnvironmentSelection, SelectionUpdate } from '@anybox/execution-environments/management'
 import type { McpEnvironmentPort } from '@anybox/mcp-environment'
@@ -16,7 +16,7 @@ import type { ImageRef } from '../core/image/port.js'
 import { imageLimits } from '../core/image/limits.js'
 import type { Run } from '../core/run/domain.js'
 import type { Session, SessionDefaults, AgentToolsSelection, AgentToolsInput } from '../core/session/domain.js'
-import type { listTools } from '../core/tool/catalog.js'
+import { listTools } from '../core/tool/catalog.js'
 import type { RunInput, RunQuery } from '../core/run/domain.js'
 import type { ConversationNode, NodePage, NodeQuery } from '../core/session/domain.js'
 import type { RunEvent } from '../core/run/execution.js'
@@ -235,11 +235,19 @@ function outputSummary(value: string): { readonly text: string; readonly truncat
   return { text: value, truncated: false }
 }
 
+const computerVersions = new Map(listTools().map(tool => [tool.toolId, functionVersion(tool)]))
+
+function builtinComputerTool(name: string, grant?: RunEnvironmentAccess['functions'][number]['grant']): boolean {
+  if (!grant) return true
+  const tool = grant.tool
+  return tool.environmentId === 'computer' && tool.toolId === name && computerVersions.get(name) === tool.version
+}
+
 function toolCallView(call: ValidatedToolRequest, access?: RunEnvironmentAccess): object {
   const grant = access?.functions.find(route => route.name === call.name)?.grant
   const binding = grant ? { environmentTool: grant.tool } : {}
-  if (call.name === 'bash' && typeof call.arguments.command === 'string') return { ...binding, id: call.id, name: call.name, command: call.arguments.command }
-  if (call.name !== 'apply_patch' || typeof call.arguments.patch !== 'string') return { ...binding, id: call.id, name: call.name, arguments: call.arguments }
+  if (call.name === 'bash' && builtinComputerTool(call.name, grant) && typeof call.arguments.command === 'string') return { ...binding, id: call.id, name: call.name, command: call.arguments.command }
+  if (call.name !== 'apply_patch' || !builtinComputerTool(call.name, grant) || typeof call.arguments.patch !== 'string') return { ...binding, id: call.id, name: call.name, arguments: call.arguments }
   const patch = outputSummary(call.arguments.patch)
   return { ...binding, id: call.id, name: call.name, patch: patch.text, patchTruncated: patch.truncated }
 }
@@ -255,10 +263,10 @@ function runEventView(event: RunEvent, access?: RunEnvironmentAccess): object {
     case 'model-tool-calls': return { ...base, calls: event.calls.map(call => toolCallView(call, access)) }
     case 'tool-started': return { ...base, ...toolCallView(event.call, access), requestId: event.call.id }
     case 'tool-observed': {
-      if (event.name === 'apply_patch') return { ...base, name: event.name, requestId: event.requestId, result: event.result }
+      const grant = access?.functions.find(route => route.name === event.name)?.grant
       const result = event.result && typeof event.result === 'object' && !Array.isArray(event.result)
         ? event.result as Readonly<Record<string, JsonValue>> : undefined
-      if (event.name !== 'bash' || typeof result?.stdout !== 'string' || typeof result.stderr !== 'string') return { ...base, name: event.name, requestId: event.requestId, result: event.result,
+      if (event.name !== 'bash' || !builtinComputerTool(event.name, grant) || typeof result?.stdout !== 'string' || typeof result.stderr !== 'string') return { ...base, name: event.name, requestId: event.requestId, result: event.result,
         ...('images' in event && event.images?.length ? { images: event.images } : {}) }
       const stdout = outputSummary(result.stdout)
       const stderr = outputSummary(result.stderr)

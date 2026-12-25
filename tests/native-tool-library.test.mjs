@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { mkdtempSync, rmSync, writeFileSync, readFileSync, existsSync, realpathSync } from 'node:fs'
-import { gunzipSync } from 'node:zlib'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import sharp from 'sharp'
@@ -12,7 +11,6 @@ import { createLocalSqliteComponent } from '../packages/storage-sqlite/dist/sqli
 import { openComputerWorker } from '../packages/app-harness/dist/core/computer/worker-server.js'
 import { createLocalComputerWorkerComponent } from '../packages/app-harness/dist/core/computer/worker-client.js'
 import { createImageAssetsComponent } from '../packages/app-harness/dist/core/image/component.js'
-import { getToolById } from '../packages/app-harness/dist/core/tool/catalog.js'
 import { createTestHarnessServerCore } from './helpers/harness-server-core.mjs'
 import { grantComputerTools } from './helpers/computer-grants.mjs'
 import { nodeCommand } from './helpers/native-shell.mjs'
@@ -58,7 +56,7 @@ async function open(directory, protocolId, state, imageInput = true) {
   await root.installComponent(createLocalSqliteComponent(join(directory, 'state.sqlite')))
   await root.installComponent(createImageAssetsComponent({ directory: join(directory, 'images') }))
   if (state.workerDirectory) await root.installComponent(createLocalComputerWorkerComponent({ directory: state.workerDirectory, autoStart: false }))
-  const harness = await createTestHarnessServerCore(root, { agents: [{ id: 'assistant', modelId: 'default', instructions: 'Use tools.' }] }, { legacyTools: false })
+  const harness = await createTestHarnessServerCore(root, { agents: [{ id: 'assistant', modelId: 'default', instructions: 'Use tools.' }] }, { useLoopTools: false })
   const project = await harness.openProject(directory)
   return { root, harness, project, close: () => harness.close() }
 }
@@ -76,7 +74,7 @@ function nativeToolResults(protocol, request) {
 }
 
 const defaultToolNames = ['exec_command', 'write_stdin', 'apply_patch', 'view_image', 'read_file', 'write_file', 'edit_file', 'glob', 'grep']
-const sourcePrefix = /codex_|claude_code_|deepseek_harness_/
+const sourcePrefix = /codex[._]|claude[-_]code[._]|deepseek[-_]harness[._]/
 
 function assertRejectedResults(protocol, request, ids) {
   const results = nativeToolResults(protocol, request).slice(-ids.length)
@@ -94,7 +92,7 @@ for (const protocol of Object.keys(factories)) for (const invalid of ['unknown n
   test(`${protocol}: ${invalid} receives native feedback and a corrected declared tool executes without aliases`, { timeout: 15_000 }, async () => {
     const directory = realpathSync(mkdtempSync(join(tmpdir(), 'anybox-tool-correction-')))
     writeFileSync(join(directory, 'inspect.txt'), 'Inspect the project\n')
-    const bad = invalid === 'unknown name' ? call('rejected-call', 'claude_code_Read', { file_path: 'inspect.txt' })
+    const bad = invalid === 'unknown name' ? call('rejected-call', 'read_unknown', { file_path: 'inspect.txt' })
       : call('rejected-call', 'write_file', { path: 'corrected.txt', content: 'corrected content' })
     const good = invalid === 'unknown name' ? call('corrected-call', 'read_file', bad.arguments)
       : call('corrected-call', 'write_file', { file_path: 'corrected.txt', content: 'corrected content' })
@@ -145,7 +143,7 @@ for (const protocol of Object.keys(factories)) test(`${protocol}: the fourth rej
   const directory = realpathSync(mkdtempSync(join(tmpdir(), 'anybox-tool-correction-bound-')))
   const state = { secrets: new Map(), requests: [], responses: Array.from({ length: 4 }, (_, index) => request => {
     if (index) assertRejectedResults(protocol, request, [`rejected-${index - 1}`])
-    return response(protocol, [call(`rejected-${index}`, 'claude_code_Read', { file_path: 'inspect.txt' })])
+    return response(protocol, [call(`rejected-${index}`, 'read_unknown', { file_path: 'inspect.txt' })])
   }) }
   const f = await open(directory, protocol, state)
   try {
@@ -160,92 +158,12 @@ for (const protocol of Object.keys(factories)) test(`${protocol}: the fourth rej
   } finally { await f.close(); rmSync(directory, { recursive: true, force: true }) }
 })
 
-for (const protocol of Object.keys(factories)) test(`${protocol}: retired planning observations survive migration while old selections cannot authorize a new call`, { timeout: 15_000 }, async () => {
-  const directory = realpathSync(mkdtempSync(join(tmpdir(), 'anybox-retired-tools-')))
-  const calls = [
-    call('old-plan', 'codex_update_plan', { plan: [{ step: 'Inspect', status: 'in_progress' }], explanation: 'Continue the original Session' }),
-    call('old-claude-todo', 'claude_code_TodoWrite', { todos: [{ content: 'Verify', status: 'pending', activeForm: 'Verifying' }] }),
-    call('old-deepseek-todo', 'deepseek_harness_todo_write', { todos: [{ content: 'Finish', status: 'completed' }] }),
-  ]
-  const state = { secrets: new Map(), requests: [], responses: [response(protocol, calls), request => {
-    const rejected = assertRejectedResults(protocol, request, calls.map(call => call.id))
-    assert.ok(rejected.every(result => result.value.error.reason === 'unknown-tool'))
-    return response(protocol, [], 'Retired tools were not executed')
-  }] }
-  let f = await open(directory, protocol, state)
-  try {
-    const current = await f.harness.createSession(f.project.id, 'assistant')
-    const rejected = await start(f, current)
-    assert.equal(rejected.status, 'completed', JSON.stringify(rejected))
-    assert.equal((await f.harness.getRunEvents(rejected.id)).some(event => event.kind === 'tool-started'), false)
-    const toolSelection = { schemaVersion: 1, tools: ['codex.update_plan', 'claude-code.TodoWrite', 'deepseek-harness.todo_write'].map(toolId => {
-      const tool = getToolById(toolId)
-      return { toolId, version: tool.version, definition: tool.definition }
-    }) }
-    await f.root.get('local-storage').transaction(tx => tx.execute(`INSERT INTO harness_sessions
-      (id, project_id, agent_id, created_at, model_id, history_mode, tool_selection_json) VALUES (?, ?, ?, ?, ?, ?, ?)`,
-      ['historical-session', f.project.id, 'assistant', 'now', 'default', 'native-local-v1', JSON.stringify(toolSelection)]))
-    const historical = await f.harness.getSession('historical-session')
-    const offered = await f.harness.environmentTools('assistant')
-    assert.ok(toolSelection.tools.every(tool => !offered.some(candidate => candidate.toolId === tool.toolId)))
-    state.responses.push(request => {
-      for (const tool of calls) assert.doesNotMatch(JSON.stringify(request.tools ?? []), new RegExp(tool.name))
-      return response(protocol, calls)
-    }, request => {
-      const results = nativeToolResults(protocol, request).slice(-calls.length)
-      assert.deepEqual(results.map(item => item.id), calls.map(call => call.id))
-      for (const item of results) {
-        assert.equal(item.value.error.executed, false)
-        assert.equal(item.value.error.reason, 'unknown-tool')
-      }
-      return response(protocol, [], 'Continue with current permissions')
-    })
-    const withoutPermission = await start(f, historical)
-    assert.equal(withoutPermission.status, 'completed', JSON.stringify(withoutPermission))
-    assert.deepEqual((await f.harness.getRunEvents(withoutPermission.id)).filter(event => event.kind === 'tool-started'), [])
-    assert.deepEqual((await f.harness.getSession(historical.id)).toolSelection, toolSelection)
-
-    // Real databases captured after checkpoint b3f68c3 executed all three retired contracts in its native loop.
-    const restored = realpathSync(mkdtempSync(join(tmpdir(), 'anybox-retired-history-')))
-    let legacy
-    try {
-      writeFileSync(join(restored, 'state.sqlite'), gunzipSync(readFileSync(new URL('./fixtures/retired-native-plans/' + protocol + '.sqlite.gz', import.meta.url))))
-      legacy = await open(restored, protocol, state)
-      const session = await legacy.harness.getSession('historical-session')
-      assert.deepEqual(session.toolSelection, toolSelection)
-      const [run] = await legacy.harness.listRuns(session.id)
-      assert.equal(run.output, 'Original tools completed')
-      const expected = [
-        { status: 'updated', plan: calls[0].arguments.plan, explanation: calls[0].arguments.explanation },
-        { status: 'updated', todos: calls[1].arguments.todos },
-        { status: 'updated', todos: calls[2].arguments.todos },
-      ]
-      const events = await legacy.harness.getRunEvents(run.id)
-      const observed = events.filter(event => event.kind === 'tool-observed')
-      assert.deepEqual(observed.map(event => event.name), calls.map(call => call.name))
-      assert.deepEqual(observed.map(event => event.result), expected)
-      const records = await legacy.harness.getRunRecords(run.id)
-      assert.ok(records.length)
-      const history = await legacy.root.get('harness.session-runs').loadNativeHistory(session.id, run.resultNodeId)
-      assert.ok(history.initialization.tools.some(tool => tool.name === 'codex_update_plan'))
-      assert.equal((await legacy.root.get('harness.execution-environments').get('assistant')).grants
-        .some(grant => toolSelection.tools.some(tool => tool.toolId === grant.tool.toolId)), false)
-      const sends = state.requests.length
-      await legacy.close()
-      legacy = await open(restored, protocol, state)
-      assert.deepEqual(await legacy.harness.getRunRecords(run.id), records)
-      assert.deepEqual(await legacy.harness.getRunEvents(run.id), events)
-      assert.equal(state.requests.length, sends, 'loading legacy evidence never dispatches work')
-    } finally { await legacy?.close(); rmSync(restored, { recursive: true, force: true }) }
-  } finally { await f.close(); rmSync(directory, { recursive: true, force: true }) }
-})
-
 for (const protocol of Object.keys(factories)) test(`${protocol}: successful tools do not reset the per-Run tool correction budget`, { timeout: 15_000 }, async () => {
   const directory = realpathSync(mkdtempSync(join(tmpdir(), 'anybox-tool-correction-total-')))
   writeFileSync(join(directory, 'inspect.txt'), 'Inspect the project\n')
   const responses = []
   for (let index = 0; index < 4; index++) {
-    responses.push(response(protocol, [call(`rejected-${index}`, 'claude_code_Read', { file_path: 'inspect.txt' })]))
+    responses.push(response(protocol, [call(`rejected-${index}`, 'read_unknown', { file_path: 'inspect.txt' })]))
     if (index < 3) responses.push(request => {
       assertRejectedResults(protocol, request, [`rejected-${index}`])
       return response(protocol, [call(`corrected-${index}`, 'read_file', { file_path: 'inspect.txt' })])
@@ -337,7 +255,7 @@ for (const protocol of Object.keys(factories)) for (const imageInput of [true, f
   try {
     const png = await sharp({ create: { width: 2, height: 2, channels: 3, background: '#336699' } }).png().toBuffer()
     writeFileSync(join(directory, 'image.png'), png)
-    const toolIds = ['codex.exec_command', 'codex.write_stdin', 'claude-code.Write', 'claude-code.Read', 'codex.view_image']
+    const toolIds = ['exec_command', 'write_stdin', 'write_file', 'read_file', 'view_image']
     await grantComputerTools(f.root, f.harness, ['local:computer'], toolIds)
     await f.harness.setAgentTools('assistant', { toolIds, expectedRevision: 0 })
     const session = await f.harness.createSession(f.project.id, 'assistant')
@@ -398,7 +316,7 @@ for (const protocol of Object.keys(factories)) test(`${protocol}: unselected too
   const directory = realpathSync(mkdtempSync(join(tmpdir(), 'anybox-tool-admission-')))
   const state = { secrets: new Map(), requests: [], responses: [response(protocol, [
     call('first', 'write_file', { file_path: 'forbidden.txt', content: 'must not exist' }),
-    call('second', 'deepseek_harness_write', { file_path: 'also-forbidden.txt', content: 'must not exist' }),
+    call('second', 'write_unknown', { file_path: 'also-forbidden.txt', content: 'must not exist' }),
   ]), request => {
     const rejected = assertRejectedResults(protocol, request, ['first', 'second'])
     assert.equal(rejected[0].value.error.reason, 'batch-rejected')

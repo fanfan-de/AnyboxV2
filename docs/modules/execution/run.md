@@ -29,7 +29,7 @@ Run 把外部请求验证为一个已接受的执行计划，并把所有权交�
 
 首次请求按以下顺序处理：读取 Session，拒绝归档状态和旧历史模式；检查项目目录可用；解析 Agent；以 `input.modelId ?? session.modelId ?? agent.modelId` 选模；从[单元附着](../units/unit-attachments.md)解析本机 Models 的绑定及会话选中的项目工作区。默认仅使用[项目](../sessions/projects.md)的主 Computer，本机 worker 为 `local:computer`。显式选择多个工作区后，首次运行需要支持工具调用的模型，且每个工作区至少有一项可用的已授权工具。条件未满足时启动接口返回 HTTP 409，会话仍可更换模型或恢复授权后重试。多工作区会话按已保存的绑定 ID、修订和附着代次复核每台机器，生成逐目标的授权和环境提示；加载 Session 固定初始化并在准备时选择兼容的父上下文。固定工具声明必须与[所绑定目标的目录](../computers/environments.md#工具支持清单)中的版本和定义精确匹配，Session 工具选择快照也须验证；否则拒绝续接。Agent 工具配置更改只影响新 Session，不替换已有会话或分支的工具。
 
-没有固定初始化时，[Agent Prompt](../prompts/agent-prompts.md) 提供 instruction/context；单工作区在授权后仍有声明默认 Shell 的工具时，将该工具实际调用名、Shell、平台及工作目录固定到上下文。多工作区分别给出工作区前缀和平台。无 v2 报告的历史协议沿用 `codex.exec_command` 的平台默认值。该内置提示使用 `system` 角色及 `builtin:computer-environment:v2` 版本，用户 Prompt 的显式角色保持原样。本机取当前平台，远端取附着声明的平台，缺失为 unknown；已固定的历史初始化不增补或替换该提示，旧内置角色仍按原快照读取，要采用新内置提示需新建 Session。新 NativeInitialization v3 保存环境快照与获准的工具声明。模型不支持工具时声明为空，选择快照仍保留。旧 v1 和 v2 初始化保持原样。task-template 每次重新解析，但只把 `{{input}}` 替换为本次原始输入一次，并保存 v3 raw/text/template/images/files 快照，图片和文件内容不参与模板替换。历史不重新套用模板。
+没有固定初始化时，[Agent Prompt](../prompts/agent-prompts.md) 提供 instruction/context；单工作区在授权后仍有声明默认 Shell 的工具时，将该工具实际调用名、Shell、平台及工作目录固定到上下文。多工作区分别给出工作区前缀和平台。该内置提示使用 `system` 角色及 `builtin:computer-environment:v2` 版本，用户 Prompt 的显式角色保持原样。本机取当前平台，远端取附着声明的平台，缺失为 unknown；已固定的历史初始化不增补或替换该提示，旧内置角色仍按原快照读取，要采用新内置提示需新建 Session。新 NativeInitialization v3 保存环境快照与获准的工具声明。模型不支持工具时声明为空，选择快照仍保留。旧 v1 和 v2 初始化保持原样。task-template 每次重新解析，但只把 `{{input}}` 替换为本次原始输入一次，并保存 v3 raw/text/template/images/files 快照，图片和文件内容不参与模板替换。历史不重新套用模板。
 
 [协议注册表](protocol-agent-registry.md) 为这些输入创建 `PreparedRunProgram`。Session 的 `registerRun` 事务复核父上下文引用、协议、初始化和单元附着引用（仍为 approved 且 epoch 相同），并通过图片与项目文件组件的同步 retainIn 固定资源引用，再保存接受结果；引用与 Run 一起提交或回滚。只有 `created: true` 的 Run 会交给 Runtime。事务返回已有幂等结果时，当前多余 program 仍需关闭和释放。
 
@@ -67,7 +67,7 @@ Run 把外部请求验证为一个已接受的执行计划，并把所有权交�
 
 模型直接调用工具时可以先看结果再决定下一步，写程序时必须事先知道结果长什么样。准入用[纯函数](../../../packages/app-harness/src/core/tool-environments/results.ts)按本次声明的工具生成一份说明，每行是一个工具返回值的类 TypeScript 写法：
 
-- **Computer 工具**：取自 [`@anybox/computer-tools`](../tools/README.md#独立包与环境接入)随工具维护的结果 schema，包括历史调用名。形状相同的工具合成一行；多工作区会话里同一工具的各个别名写成一次 `*__名称`。
+- **Computer 工具**：取自 [`@anybox/computer-tools`](../tools/README.md#独立包与环境接入)随内置通用工具维护的结果 schema。仅在原始 ID、版本和定义都匹配时标注。形状相同的工具合成一行，多工作区会话里同一工具的别名合写为 `*__名称`。如果其他工作区声明了同名自定义工具，就只列出匹配的完整别名。
 - **MCP 工具**：一行说明全部 MCP 工具共同的外层结构。服务端在工具目录里给出 `outputSchema` 的工具，再各加一行 `structuredContent` 的形状，见 [MCP 执行环境](../tools/mcp-environment.md#工厂与资源所有权)。
 - **其他环境的工具**：不描述。工具说明提示模型先直接调用一次。
 

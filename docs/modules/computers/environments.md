@@ -40,13 +40,11 @@ Computer 表示工具、进程与文件资源所在的执行环境。一个 harn
 
 每台 Computer 由本机 worker 决定工具数量、名称、参数和执行逻辑。启动时可[装载自己的完整工具模块](../../computer-worker-management.md#装载本机工具模块)，也可使用[发行版按系统选择的工具](worker-executor.md#发行版按系统选择工具)。工具报告在命令名称旁标明 worker 声明的 Bash 或 PowerShell 7。两款应用按项目绑定的附着查询目录。同一 Agent 在不同电脑上可以看到完全不同的工具，同名工具也可以有不同参数。
 
-[清单 v2](../../../packages/computer-protocol/src/manifest.ts) 含 `schemaVersion`、`revision` 和 `tools`。每项提供 `toolId`、`version`、`definition` 及其 SHA-256 摘要 `definitionHash`，还可声明本机依赖的工具 ID 和默认 `shell`（`bash` 或 `pwsh`）。工具按 ID 排序，可选的 `bundledHistory: true` 标记与工具列表一起计入修订摘要，最多 256 项、256 KiB。应用只接收数据，校验结构、名称、依赖和摘要，执行代码留在 worker。空目录明确表示零个工具。无效目录整份拒绝。
+[清单 v2](../../../packages/computer-protocol/src/manifest.ts) 含 `schemaVersion`、`revision` 和 `tools`。每项提供 `toolId`、`version`、`definition` 及其 SHA-256 摘要 `definitionHash`，还可声明本机依赖的工具 ID 和默认 `shell`（`bash` 或 `pwsh`）。工具按 ID 排序后计算修订摘要，最多 256 项、256 KiB。应用只接收数据，校验结构、名称、依赖和摘要，执行代码留在 worker。空目录明确表示零个工具。无效目录整份拒绝。
 
 环境列表的 `toolSupport` 为 `{ state: 'unknown' }` 或 `{ state: 'reported', workerId, bootId, manifest }`。报告与连接状态、运行依赖、附着上限、[Agent 授权和偏好](../tools/execution-environments.md)各自独立。新会话按目标筛选并固定定义。Run 再核对目标和定义，模型只接收获准且满足依赖的声明。Shell 提示使用相应声明的实际调用名和结构化字段，远端描述仅作为工具定义发送。多工作区的前缀和目录分别固定。
 
-发行版 worker 用 `bundledHistory` 声明支持[旧会话契约](../tools/README.md#工具选择和历史)。执行端与 worker 仅在对应的现行内置定义、版本和依赖与本机报告一致时，才接纳相应历史定义。旧工具仍按原 ID 核验附着范围和授权，历史定义不进入 `tools` 或新选择。自定义工具模块不启用此标记。
-
-升级时先更新执行端，再更新 worker。旧 v1 清单只给出摘要和执行器，由旧内置契约核对并补全定义。无清单的旧协议沿用改名前的内置目录。尚未启动的本机发行版使用当前平台的内置目录。已报告的 v2 空目录不会被补成默认工具。
+执行端和 worker 使用同一版清单协议。尚未观察到本机发行版 worker 时，选择工具可使用当前平台的内置目录。远端缺少清单、清单无效或显式为空时均不补入默认工具。设置中的工具报告只显示 worker 实际上报的 ID。[通用工具 ID](../tools/README.md#工具选择和历史)与调用名相同，自定义工具可分别声明两者。
 
 创建项目继续使用 `POST /projects {path, computerAttachmentId?}`。省略附着始终指向本机；显式附着的路径只在目标环境上解析，离线、越界或目录无效都拒绝登记，不向本机或其他远端重试。项目按规范路径与附着共同去重，名称、项目 ID 和历史绑定保持稳定。既有项目、已接受 Run 和恢复记录不会因默认环境改变而迁移或改绑。
 
@@ -54,7 +52,7 @@ Computer 表示工具、进程与文件资源所在的执行环境。一个 harn
 
 ### 默认工作电脑
 
-在[设置侧栏](../web/web-frontend.md#anybox-harness-设置)选定并连接 Agent 服务后，可在“工作电脑”下选择该服务已批准的电脑查看详情。离开此模块后，选择器重新显示该服务的默认电脑。点击“设为默认”后，浏览器才将 `environmentId` 保存在 `localStorage` 的 `anybox.default-computer.v1.${instanceId}` 中，按服务实例隔离。写入失败时只在当前页面内保留选择。服务端的 `defaultEnvironmentId` 仍为 `local:computer`。
+在[设置侧栏](../web/web-frontend.md#anybox-harness-设置)打开本机或远程 Agent 服务的“工作电脑”，可选择该服务已批准的电脑查看详情。查看详情不改变工作区服务或默认电脑。点击“设为默认”后，浏览器才将 `environmentId` 保存在 `localStorage` 的 `anybox.default-computer.v1.${instanceId}` 中，按服务实例隔离。写入失败时只在当前页面内保留选择。服务端的 `defaultEnvironmentId` 仍为 `local:computer`。
 
 [添加项目](../../project-directory-picker.md)时，默认工作电脑只用于预选主工作区所在电脑。未设置时预选服务所在电脑。已批准的电脑离线时保留预选并提示离线。若原电脑已移除、待批准或已撤销，必须手动选择可用电脑，不会自动换到另一台。为本次创建改选电脑不会改写偏好。
 
@@ -62,7 +60,7 @@ Computer 表示工具、进程与文件资源所在的执行环境。一个 harn
 
 ### 接入电脑
 
-在“Agent 服务 → 电脑接入与工具来源”查看所选服务的电脑、连接状态和权限，生成一次性附着码或撤销远端附着。提供工具的一方通过[本机工具服务或 CLI](../../computer-worker-management.md)填写附着码并指定目录和工具上限。完成后刷新服务的电脑列表即可选用。本机由服务自动批准。
+在目标服务的“工作电脑”查看电脑、连接状态和权限，展开“接入另一台电脑”可生成一次性附着码。已有附着可在这里撤销。提供工具的一方通过[本机工具服务或 CLI](../../computer-worker-management.md)填写附着码并指定目录和工具上限。完成后刷新服务的电脑列表即可选用。服务自动批准其所在电脑。
 
 ## 生命周期与兼容
 

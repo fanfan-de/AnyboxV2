@@ -3,7 +3,7 @@ import { test } from 'node:test'
 import { createNativeComputerTools } from '@anybox/tool-api/computer'
 import { createWindowsTools, provider, resolveWindowsTools } from '../dist/index.js'
 
-test('Windows checks PowerShell once per catalog and keeps both Codex command dependencies together', () => {
+test('Windows checks PowerShell once per catalog and keeps both command dependencies together', () => {
   assert.equal(provider.platform, 'win32')
   assert.equal(provider.defaultShell, 'pwsh')
   const options = { runtimeDirectory: 'C:/Anybox' }
@@ -16,13 +16,13 @@ test('Windows checks PowerShell once per catalog and keeps both Codex command de
   const missing = provider.resolve({ powershellExecutable: 'C:/missing/anybox-test/pwsh.exe' })
   assert.equal(ready.tools.length, 4)
   assert.deepEqual(missing.tools, [])
-  for (const id of ['codex.exec_command', 'codex.write_stdin']) {
+  for (const id of ['exec_command', 'write_stdin']) {
     assert.ok(ready.accepts(id))
     assert.equal(missing.accepts(id), false)
   }
   for (const { accepts } of [ready, missing]) {
-    assert.ok(accepts('codex.apply_patch'))
-    for (const id of ['anybox.bash', 'claude-code.Bash', 'deepseek-harness.bash']) assert.equal(accepts(id), false)
+    assert.ok(accepts('apply_patch'))
+    assert.equal(accepts('bash'), false)
   }
   assert.equal(probes, 1)
 })

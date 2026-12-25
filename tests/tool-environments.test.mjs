@@ -2,9 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { createToolEnvironmentCatalog, createToolEnvironmentRegistry } from '../packages/app-harness/dist/core/tool-environments/registry.js'
 import { computerToolEnvironmentCatalogEntry, computerToolEnvironmentDescriptor, createComputerToolEnvironment } from '../packages/app-harness/dist/core/tool-environments/computer.js'
-import { legacyToolEnvironmentSnapshot } from '../packages/app-harness/dist/core/tool-environments/history.js'
 import { parseToolEnvironmentSnapshot } from '../packages/app-harness/dist/core/tool-environments/domain.js'
-import { getToolById } from '../packages/app-harness/dist/core/tool/catalog.js'
 
 const descriptor = Object.freeze({ toolId: 'fixture.echo', version: '1.0.0', definition: {
   name: 'fixture_echo', parameters: { type: 'object', properties: { text: { type: 'string' } }, required: ['text'], additionalProperties: false },
@@ -65,9 +63,8 @@ test('an ordinary environment named computer has generic selection, history and 
   const registry = createToolEnvironmentRegistry([provider({ environmentId: 'computer' })])
   const snapshot = registry.snapshot(['computer'], { computer: [descriptor.toolId] })
   assert.deepEqual(snapshot.environments[0].tools, [descriptor])
-  assert.throws(() => registry.snapshot(['computer'], { computer: ['anybox.bash'] }), TypeError)
-  const retired = getToolById('codex.update_plan')
-  const historicTool = { toolId: retired.toolId, version: retired.version, definition: retired.definition }
+  assert.throws(() => registry.snapshot(['computer'], { computer: ['bash'] }), TypeError)
+  const historicTool = { ...descriptor, toolId: 'fixture.previous', definition: { ...descriptor.definition, name: 'fixture_previous' } }
   const history = { schemaVersion: 1, environments: [{ environmentId: 'computer', version: '1.0.0', tools: [historicTool] }] }
   assert.deepEqual(parseToolEnvironmentSnapshot(history), history)
   assert.throws(() => registry.validate(history), TypeError, 'a familiar environment ID must not grant retired-tool compatibility')
@@ -82,19 +79,14 @@ test('an ordinary environment named computer has generic selection, history and 
   await close.done
 })
 
-test('Computer selection dependencies and retired tools come only from its explicit catalog entry', () => {
+test('Computer selections require both sides of the process tool pair', () => {
   const catalog = createToolEnvironmentCatalog([computerToolEnvironmentCatalogEntry])
   assert.equal('openScope' in computerToolEnvironmentDescriptor, false)
   assert.throws(() => createComputerToolEnvironment(), /execution dependencies are required/)
-  assert.throws(() => catalog.snapshot(['computer'], { computer: ['codex.exec_command'] }), /dependency/)
-  assert.throws(() => catalog.snapshot(['computer'], { computer: ['codex.update_plan'] }), TypeError)
-  const pair = catalog.snapshot(['computer'], { computer: ['codex.exec_command', 'codex.write_stdin'] })
+  assert.throws(() => catalog.snapshot(['computer'], { computer: ['exec_command'] }), /dependency/)
+  assert.throws(() => catalog.snapshot(['computer'], { computer: ['write_stdin'] }), /dependency/)
+  const pair = catalog.snapshot(['computer'], { computer: ['exec_command', 'write_stdin'] })
   assert.deepEqual(catalog.validate(pair), pair)
-  const retired = getToolById('codex.update_plan')
-  const history = legacyToolEnvironmentSnapshot({ schemaVersion: 2, toolSelection: { schemaVersion: 1,
-    tools: [{ toolId: retired.toolId, version: retired.version, definition: retired.definition }] } })
-  assert.deepEqual(catalog.validate(history), history)
-  assert.throws(() => createToolEnvironmentCatalog([{ descriptor: computerToolEnvironmentDescriptor }]).validate(history), TypeError)
 })
 
 test('registration strictly validates executable descriptors while old schema history stays readable', () => {
@@ -192,7 +184,7 @@ test('recovery refuses providers without original-operation lookup and never inv
 })
 
 test('close preserves partial Computer cleanup facts while actual exit remains a separate failure', async () => {
-  const descriptor = computerToolEnvironmentDescriptor.tools.find(tool => tool.toolId === 'anybox.bash')
+  const descriptor = computerToolEnvironmentDescriptor.tools.find(tool => tool.toolId === 'bash')
   const exit = gate(), catalog = createToolEnvironmentCatalog([computerToolEnvironmentCatalogEntry])
   const registry = catalog.bind([{ ...computerToolEnvironmentDescriptor, recovery: 'observe-existing', openScope: () => ({
     execute: () => completed({ result: null }), hasResources: () => true, cancel: async () => {},
@@ -240,12 +232,12 @@ test('an immediately failed close exit retains available facts and cannot hang o
 test('Computer cleanup setup failure cannot certify the old scope exited', async () => {
   const catalog = createToolEnvironmentCatalog([computerToolEnvironmentCatalogEntry])
   const adapter = createComputerToolEnvironment({ records: { getRun: async () => undefined }, operations: { hasRunResources: async () => true } })
-  const close = catalog.bind([adapter]).openRun(catalog.snapshot(['computer'], { computer: ['anybox.bash'] }), context()).close()
+  const close = catalog.bind([adapter]).openRun(catalog.snapshot(['computer'], { computer: ['bash'] }), context()).close()
   await assert.rejects(close.result)
   await assert.rejects(close.done, error => error.category === 'cleanup-failure')
 })
 
-test('Computer adapter fixes original unit placement and retains exact legacy plan compatibility', async () => {
+test('Computer adapter fixes the original unit placement during recovery', async () => {
   const fixed = { attachmentId: 'remote-computer', unitId: 'original-unit' }, opened = [], executed = []
   const original = { id: 'bash-call', name: 'bash', arguments: { command: 'printf hello' } }
   let computerResources = false
@@ -256,18 +248,11 @@ test('Computer adapter fixes original unit placement and retains exact legacy pl
     return { execute(id) { executed.push(id); return completed({ name: 'bash', result: { stdout: 'hello' } }) }, hasProcesses: () => true, cancel: async () => {}, close: () => completed({ processes: [] }) }
   } }
   const catalog = createToolEnvironmentCatalog([computerToolEnvironmentCatalogEntry]), adapter = createComputerToolEnvironment({ records, operations })
-  const run = catalog.bind([adapter]).openRun(catalog.snapshot(['computer'], { computer: ['anybox.bash'] }), context())
+  const run = catalog.bind([adapter]).openRun(catalog.snapshot(['computer'], { computer: ['bash'] }), context())
   const call = run.execute(original, 'original-operation', true)
   assert.deepEqual(await call.result, { name: 'bash', result: { stdout: 'hello' } }); await call.done
   assert.equal(opened[0].unit, fixed); assert.equal(opened[0].imageInput, true); assert.equal(opened[0].runOwnerEpoch, 2)
   assert.deepEqual(executed, ['original-operation'])
   assert.equal('hasProcesses' in run, false)
   const close = run.close(); assert.deepEqual(await close.result, { environments: [{ environmentId: 'computer', result: { processes: [] } }] }); await close.done
-
-  const retired = getToolById('codex.update_plan'), plan = { id: 'plan', name: retired.definition.name, arguments: { plan: [{ step: 'read', status: 'completed' }] } }
-  const history = legacyToolEnvironmentSnapshot({ schemaVersion: 2, toolSelection: { schemaVersion: 1, tools: [{ toolId: retired.toolId, version: retired.version, definition: retired.definition }] } })
-  const planAdapter = createComputerToolEnvironment({ records: { getRunOperation: async () => ({ start: { tool: plan } }) }, operations: { hasRunResources: async () => false, openRun() { assert.fail('legacy plan must not activate Computer') } } })
-  const historical = catalog.bind([planAdapter]).openRun(history, context()), planned = historical.execute(plan, 'old-plan', true)
-  assert.deepEqual((await planned.result).result, { status: 'updated', plan: [{ step: 'read', status: 'completed' }] }); await planned.done
-  const closed = historical.close(); await closed.result; await closed.done
 })

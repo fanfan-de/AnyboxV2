@@ -82,7 +82,7 @@ try {
   const sessions = root.get('harness.sessions'), records = root.get('harness.session-runs')
   if (settings.toolName === 'exec_command') {
     const selection = await sessions.getAgentTools('assistant')
-    await sessions.setAgentTools('assistant', { toolIds: ['codex.exec_command', 'codex.write_stdin'], expectedRevision: selection.revision })
+    await sessions.setAgentTools('assistant', { toolIds: ['exec_command', 'write_stdin'], expectedRevision: selection.revision })
   }
   if (missingObservation) {
     const observe = records.observeOperation

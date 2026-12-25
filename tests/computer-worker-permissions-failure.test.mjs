@@ -78,7 +78,7 @@ async function fixture(t) {
   let current = await install()
   const owner = runId => ({ runId, runOwnerEpoch: 1, attachmentId: 'remote' })
   const submission = (runId, operationId = `${runId}-tool`) => {
-    const entry = getToolById('codex.exec_command'), generation = boot === 'boot-one' ? 1 : 2
+    const entry = getToolById('exec_command'), generation = boot === 'boot-one' ? 1 : 2
     const binding = { bindingId: `${runId}-binding`, reservationId: `${runId}-reservation`, workspaceId: 'shared-workspace', projectId: 'project', scopeId: runId,
       computerId: 'computer', computerInstanceId: `worker:${boot}`, instanceGeneration: generation, workspaceEpoch: generation, revision: 0, path: directory, preparedAt: 'now' }
     const declaration = { schemaVersion: 1, operationId, runId, sessionId: 'session', projectId: 'project', tool: { toolId: entry.toolId, version: entry.version, definition: entry.definition },
@@ -105,7 +105,7 @@ for (const kind of ['cancel', 'close-scope']) test(`failed permission cleanup ke
   await worker.submit(original)
   const first = await f.observe(original.operationId)
   assert.equal(first.state, 'succeeded'); assert.equal(alive(f.child), true)
-  const narrowed = { kind: 'computer', projects: [f.directory], tools: ['codex.exec_command'] }
+  const narrowed = { kind: 'computer', projects: [f.directory], tools: ['exec_command'] }
   await assert.rejects(attachments.updatePermissions('remote', narrowed), { code: 'worker-cleanup-failed' })
   assert.equal(f.closeAttempts, 1); assert.equal(alive(f.child), true)
   await assert.rejects(worker.claimRun(f.owner('late')), { code: 'worker-cleanup-failed' })

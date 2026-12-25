@@ -202,12 +202,12 @@ test('a running packaged worker reports its own missing helper while original fa
       workspaceRevision: 0, computerId: 'local', spec: { providerId: 'local', platform: process.platform, architecture: process.arch } }
     return { ...owner, operationId, kind: 'tool', declaration, declarationDigest: computerDeclarationDigest(declaration), binding, workerBootId: info.bootId }
   }
-  const glob = tool('original-glob', 'claude-code.Glob', { pattern: '*.txt' })
+  const glob = tool('original-glob', 'glob', { pattern: '*.txt' })
   await port.submit(glob)
   const original = await finish(port, glob)
   assert.equal(original.state, 'succeeded')
   assert.ok(original.observation.result.paths.some(path => path.endsWith('example.txt')))
-  const command = tool('original-command', 'codex.exec_command', { cmd: 'echo worker-ready', yield_time_ms: 1_000 })
+  const command = tool('original-command', 'exec_command', { cmd: 'echo worker-ready', yield_time_ms: 1_000 })
   await port.submit(command)
   const commandFact = await finish(port, command)
   assert.equal(commandFact.observation.result.exit_code, 0)
@@ -239,10 +239,10 @@ test('a running packaged worker reports its own missing helper while original fa
   await assert.rejects(port.submit({ ...glob, declarationDigest: 'changed-original' }), { code: 'worker-operation-conflict' })
   await assert.rejects(port.submit({ ...glob, binding: { ...glob.binding, workspaceEpoch: 2 } }), { code: 'worker-operation-conflict' })
   await assert.rejects(port.submit({ ...glob, kind: 'cancel' }), { code: 'worker-operation-conflict' })
-  const denied = tool('denied-write', 'claude-code.Write', { file_path: 'must-not-exist.txt', content: 'unexpected effect' })
+  const denied = tool('denied-write', 'write_file', { file_path: 'must-not-exist.txt', content: 'unexpected effect' })
   await assert.rejects(port.submit(denied), { code: 'worker-restart-required' })
   const endpoint = JSON.parse(await readFile(join(workerDirectory, 'endpoint.json'), 'utf8'))
-  const oldBoot = { ...tool('stale-boot-write', 'claude-code.Write', { file_path: 'must-not-exist.txt', content: 'unexpected effect' }), workerBootId: 'retired-boot' }
+  const oldBoot = { ...tool('stale-boot-write', 'write_file', { file_path: 'must-not-exist.txt', content: 'unexpected effect' }), workerBootId: 'retired-boot' }
   const oldBootResponse = await fetch(`${endpoint.url}/submit`, { method: 'POST', headers: { Authorization: `Bearer ${endpoint.token}`, 'content-type': 'application/json' }, body: JSON.stringify(oldBoot) })
   assert.equal(oldBootResponse.ok, false)
   assert.equal((await oldBootResponse.json()).error, 'worker-instance-replaced', 'raw worker admission preserves the old-boot failure before checking runtime health')

@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { computerGrantDescriptor, getToolByName } from '@anybox/computer-tools/contracts'
+import { getToolByName } from '@anybox/computer-tools/contracts'
 import { functionVersion } from '@anybox/execution-environments/bindings'
-import { summarizeToolRequest, latestRunPlan } from '../packages/app-harness/dist/web/tool-call-view.js'
+import { summarizeToolRequest } from '../packages/app-harness/dist/web/tool-call-view.js'
 import { toolTrace } from '../packages/app-harness/dist/web/tool-trace.js'
 import { summarizeToolRequest as personalSummary } from '../packages/app-personal-agent/dist/web/tool-call-view.js'
 import { toolTrace as personalTrace } from '../packages/app-personal-agent/dist/web/tool-trace.js'
@@ -21,7 +21,7 @@ for (const [app, trace, summarize] of [['Harness', toolTrace, summarizeToolReque
       ['changed', 'exec_command', { cmd: 'opaque' }, 'computer', { version: 'changed' }],
     ]
     const events = calls.flatMap(([requestId, name, args, environmentId, override]) => {
-      const tool = computerGrantDescriptor(getToolByName(name))
+      const tool = getToolByName(name)
       const environmentTool = { environmentId, targetId: 'local', toolId: tool.toolId, version: functionVersion(tool), ...override }
       return [
         { kind: 'tool-started', requestId, name, arguments: args, environmentTool },
@@ -45,6 +45,20 @@ for (const [app, trace, summarize] of [['Harness', toolTrace, summarizeToolReque
     }
   })
 
+  test(`${app} uses the exact Computer contract before interpreting file changes or command arguments`, () => {
+    for (const name of ['bash', 'apply_patch', 'edit_file']) {
+      const args = { command: 'opaque', patch: 'data', file_path: '/custom' }
+      const environmentTool = { environmentId: 'computer', targetId: 'local', toolId: name, version: 'custom' }
+      const [call] = trace({ status: 'completed' }, [
+        { kind: 'tool-started', requestId: 'custom', name, arguments: args, environmentTool },
+        { kind: 'tool-observed', requestId: 'custom', name, result: { status: 'partial', changes: [{ kind: 'added', path: '/business' }] } },
+      ])
+      const summary = summarize(request(name, JSON.stringify(args)), call)
+      assert.equal(summary.preview, '工具请求')
+      assert.equal(summary.statusLabel, '已完成')
+    }
+  })
+
   test(`${app} previews file and search inputs, and recognizes observed errors for current names`, () => {
     for (const [name, field] of [['read_file', 'file_path'], ['write_file', 'file_path'], ['edit_file', 'file_path'],
       ['view_image', 'path'], ['glob', 'pattern'], ['grep', 'pattern']]) {
@@ -62,18 +76,27 @@ for (const [app, trace, summarize] of [['Harness', toolTrace, summarizeToolReque
   })
 }
 
-test('library tool summaries distinguish provenance while using observed facts and useful input previews', () => {
-  const requested = request('claude_code_Read', '{"file_path":"/project/file.txt"}')
-  const fact = { id: 'call', name: 'claude_code_Read', state: 'completed', arguments: { file_path: '/project/file.txt' }, result: 'hello' }
-  const summary = summarizeToolRequest(requested, fact, 'ready', 'completed')
-  assert.equal(summary.title, 'Claude Code · Read')
-  assert.equal(summary.preview, '/project/file.txt')
-  assert.equal(summary.success, true)
-  assert.equal(summarizeToolRequest(request('codex_exec_command', '{"cmd":"pwd"}')).preview, 'pwd')
-  assert.equal(summarizeToolRequest(request('deepseek_harness_read')).title, 'DeepSeek Harness · read')
+test('Harness previews built-in questions and answers without interpreting same-name environment tools', () => {
+  const ask = request('ask_user', '{"question":"Which file?"}')
+  const fact = { id: 'call', name: 'ask_user', arguments: { question: 'Which file?' }, state: 'running' }
+  assert.equal(summarizeToolRequest(ask, fact).preview, 'Which file?')
+  const answered = { ...fact, state: 'completed', result: { answer: 'README.md' } }
+  assert.equal(summarizeToolRequest(ask, answered).preview, '回答：README.md')
+  const environmentTool = { environmentId: 'computer', targetId: 'local', toolId: 'ask_user', version: 'custom' }
+  assert.equal(summarizeToolRequest(ask, { ...answered, environmentTool }).preview, '工具请求')
 })
 
-test('environment tool summaries accept arbitrary names and generic records that reuse a legacy display name', () => {
+test('library tool summaries show functional names, observed facts and input previews', () => {
+  const requested = request('read_file', '{"file_path":"/project/file.txt"}')
+  const fact = { id: 'call', name: 'read_file', state: 'completed', arguments: { file_path: '/project/file.txt' }, result: 'hello' }
+  const summary = summarizeToolRequest(requested, fact, 'ready', 'completed')
+  assert.equal(summary.title, 'read_file')
+  assert.equal(summary.preview, '/project/file.txt')
+  assert.equal(summary.success, true)
+  assert.equal(summarizeToolRequest(request('exec_command', '{"cmd":"pwd"}')).preview, 'pwd')
+})
+
+test('environment tool summaries accept arbitrary names and generic records that reuse a built-in display name', () => {
   for (const name of ['notes_lookup', 'bash', 'apply_patch']) for (const result of [null, false, 0, '', 'a note']) {
     const fact = { id: 'lookup', name, arguments: { key: 'a' }, state: 'completed', result }
     const summary = summarizeToolRequest(request(name, '{"key":"a"}'), fact, 'ready', 'completed')
@@ -84,26 +107,16 @@ test('environment tool summaries accept arbitrary names and generic records that
 })
 
 test('library cards summarize observed process exits and actual partial file changes', () => {
-  const command = { id: 'exec', name: 'codex_exec_command', arguments: { cmd: 'printf output' }, state: 'failed',
+  const command = { id: 'exec', name: 'exec_command', arguments: { cmd: 'printf output' }, state: 'failed',
     result: { session_id: 4, output: 'output', exit_code: 7, signal: null, closed: true } }
   const failed = summarizeToolRequest(request(command.name, JSON.stringify(command.arguments)), command, 'ready', 'failed')
   assert.equal(failed.statusLabel, '非零退出'); assert.equal(failed.shortReason, '退出码：7')
   assert.equal(summarizeToolRequest(request(command.name), { ...command, state: 'completed', result: { session_id: 4, exit_code: null } }).statusLabel, '进程运行中')
   assert.equal(summarizeToolRequest(request(command.name), { ...command, result: { terminated: true, exit_code: null, signal: 'SIGTERM' } }).statusLabel, '进程已终止')
-  const partial = { id: 'edit', name: 'claude_code_Edit', arguments: { file_path: '/p/a' }, state: 'partial',
+  const partial = { id: 'edit', name: 'edit_file', arguments: { file_path: '/p/a' }, state: 'partial',
     result: { status: 'partial', changes: [{ kind: 'updated', path: '/p/a' }], pending: [{ kind: 'update', path: '/p/b' }], diagnostic: { code: 'commit-failed', message: 'Write failed' } } }
   const summary = summarizeToolRequest(request(partial.name), partial)
   assert.equal(summary.preview, '已变更 1 个文件，1 项未完成'); assert.equal(summary.shortReason, 'commit-failed：Write failed')
-})
-
-test('latest Run plans use only committed full-list observations and a later empty list clears them', () => {
-  const first = { kind: 'tool-observed', name: 'codex_update_plan', result: { status: 'updated', explanation: 'next', plan: [{ step: 'Implement', status: 'in_progress' }] } }
-  const second = { kind: 'tool-observed', name: 'claude_code_TodoWrite', result: { status: 'updated', todos: [{ content: 'Verify', status: 'pending', activeForm: 'Verifying' }] } }
-  assert.equal(latestRunPlan([{ kind: 'tool-started', name: first.name, arguments: first.result }]), undefined)
-  assert.deepEqual(latestRunPlan([first]), { name: first.name, explanation: 'next', items: [{ text: 'Implement', status: 'in_progress' }] })
-  assert.deepEqual(latestRunPlan([first, second, { ...second, kind: 'tool-failed' }]), { name: second.name, items: [{ text: 'Verify', status: 'pending' }] })
-  assert.deepEqual(latestRunPlan([first, { ...second, result: { status: 'updated', todos: [] } }]).items, [])
-  assert.equal(latestRunPlan([{ ...first, name: 'unknown' }]), undefined)
 })
 
 test('tool summaries use durable execution facts and valid real timing', () => {
@@ -178,9 +191,9 @@ test('patch summaries count actual changes and pending operations and prioritize
 })
 
 test('workspace calls show the device label and preserve the original command preview and exit status', () => {
-  const name = 'workspace2__codex_exec_command'
+  const name = 'workspace2__exec_command'
   const fact = { id: 'deploy', name, state: 'failed', arguments: { cmd: 'release' }, result: { exit_code: 2 },
-    workspace: { name: '预发布', path: '/srv/shop', originalName: 'codex_exec_command' } }
+    workspace: { name: '预发布', path: '/srv/shop', originalName: 'exec_command' } }
   const view = summarizeToolRequest(request(name, '{"cmd":"release"}'), fact, 'ready', 'failed')
   assert.match(view.title, /^预发布 · /)
   assert.equal(view.preview, 'release')

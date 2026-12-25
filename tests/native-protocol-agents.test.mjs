@@ -752,7 +752,7 @@ test('four native protocols retain the selected workspace alias through calls, r
   const f = await host(directory, protocols[0], state, { additionalProtocols: protocols.slice(1) })
   t.after(async () => { try { await f.close() } finally { rmSync(directory, { recursive: true, force: true }) } })
   const catalog = createToolEnvironmentCatalog([{ ...computerToolEnvironmentCatalogEntry, contextualTarget: true }])
-  const base = catalog.snapshot(['computer'], { computer: ['claude-code.Read'] })
+  const base = catalog.snapshot(['computer'], { computer: ['read_file'] })
   const workspaces = [{ id: 'a', primary: true, computerAttachmentId: 'attachment-a' }, { id: 'b', primary: false, computerAttachmentId: 'attachment-b' }]
   const toolEnvironments = bindComputerWorkspaces(base, workspaces, id => ({ attachmentId: id, unitId: id + '-worker', epoch: 1,
     state: 'approved', unitKind: 'computer', scope: { kind: 'computer', tools: 'all' } }))

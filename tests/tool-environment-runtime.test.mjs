@@ -113,7 +113,7 @@ async function fixture(provider, environmentIds = ['sample']) {
     agents: ['assistant', 'reviewer'].map(id => ({ id, instructions: 'Use only the tools supplied by your environments.',
       modelId: 'default', environmentIds })),
     registerTools: tools => tools.register(provider),
-  }, { legacyTools: false })
+  }, { useLoopTools: false })
   const project = await harness.openProject(directory), session = await harness.createSession(project.id, 'assistant')
   return { directory, root, llm, harness, session,
     async close(expectedFailure = false) {

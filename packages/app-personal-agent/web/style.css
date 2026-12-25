@@ -277,14 +277,6 @@
 .tool-images { display: flex; flex-wrap: wrap; gap: 8px; margin: 10px 0; }
 .tool-images img { display: block; max-width: 200px; max-height: 160px; object-fit: contain; border: 1px solid var(--line); border-radius: 4px; }
 .tool-detail-field>summary { color: var(--muted); cursor: pointer; font-size: 11px; }
-.tool-plan, .trajectory-plan { margin: 10px 0; font-size: 11px; }
-.trajectory-plan { padding: 6px 12px; }
-.tool-plan>strong, .trajectory-plan>strong { font-weight: 500; }
-.tool-plan ol, .trajectory-plan ol { margin: 6px 0 0; padding-left: 20px; }
-.tool-plan li, .trajectory-plan li { margin: 4px 0; }
-.tool-plan-status { color: var(--muted); margin-right: 8px; }
-.tool-plan li[data-status=completed], .trajectory-plan li[data-status=completed] { color: var(--muted); }
-.tool-plan li[data-status=in_progress] .tool-plan-status, .trajectory-plan li[data-status=in_progress] .tool-plan-status { color: var(--secondary); font-weight: 500; }
 .tool-command { display: block; white-space: pre-wrap; overflow-wrap: anywhere; margin-top: 10px; font-size: 12px; line-height: 1.5; }
 .tool-result { font-size: 11px; color: var(--secondary); margin: 10px 0 0; }
 .tool-output-label { display: block; margin-top: 10px; font-size: 10px; color: var(--muted); }

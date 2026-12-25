@@ -289,6 +289,51 @@ test('local gateway exposes only status and accepts empty retries; ordinary Web 
   } finally { await gateway?.close(); await f.close() }
 })
 
+test('a stopped launcher exposes the previous connection for grouping only, never as a live local instance', async () => {
+  const f = await fixture(), entered = deferred(), release = deferred()
+  let gateway
+  try {
+    let client = await f.client()
+    const ready = await client.connections.retryLocal()
+    await client.root.fiber.dispose()
+    client = await f.client({ localPairing: { ...f.pairing, async getLocal() { entered.resolve(); await release.promise; return undefined } } })
+    await entered.promise
+    gateway = await startClientGateway(client.connections, { picker: { supported: true } })
+    const read = async () => (await fetch(gateway.url + '/api/client/v1/local')).json()
+    const pending = { enabled: true, canStart: false, state: 'pending', instanceId: null, connectionId: null, ownedConnectionId: ready.connectionId }
+    assert.deepEqual(await read(), { instanceId: null, picker: false, status: pending })
+    const attempt = client.connections.retryLocal()
+    release.resolve()
+    const disabled = { ...pending, state: 'disabled' }
+    assert.deepEqual(await attempt, disabled)
+    assert.deepEqual(await read(), { instanceId: null, picker: false, status: disabled })
+    await assert.rejects(client.connections.acquire(ready.connectionId), { code: 'connection-unavailable' })
+    assert.equal(f.issued, 1)
+    await client.connections.remove(ready.connectionId, ready.connectionRevision)
+    assert.equal((await read()).status.ownedConnectionId, undefined)
+    await gateway.close(); gateway = undefined
+    await client.root.fiber.dispose()
+    client = await f.client({ localPairing: { ...f.pairing, async getLocal() { return undefined } } })
+    assert.equal((await client.connections.retryLocal()).ownedConnectionId, undefined)
+  } finally { release.resolve(); await gateway?.close(); await f.close() }
+})
+
+test('a saved connection with a different pinned instance cannot become the local entry while the launcher is offline', async () => {
+  const f = await fixture()
+  try {
+    let client = await f.client({ localPairing: undefined })
+    const manual = await f.access.issue('Manual')
+    const saved = await client.connections.save({ name: '本机', endpoint: 'http://127.0.0.1:12345', token: manual.token })
+    await client.root.get('local-storage').transaction(tx => {
+      tx.execute('INSERT INTO harness_client_local_connection VALUES(1,?,?)', [saved.id, '00000000-0000-0000-0000-000000000000'])
+    })
+    await client.root.fiber.dispose()
+    client = await f.client({ localPairing: { ...f.pairing, async getLocal() { return undefined } } })
+    assert.equal((await client.connections.retryLocal()).ownedConnectionId, undefined)
+    assert.equal((await client.connections.acquire(saved.id)).token, manual.token)
+  } finally { await f.close() }
+})
+
 test('desktop bootstrap and status remain client-only; explicit concurrent starts launch once and preserve pairing', async () => {
   const f = await fixture(), entered = deferred(), release = deferred()
   let running = false, starts = 0, reads = 0
@@ -298,7 +343,7 @@ test('desktop bootstrap and status remain client-only; explicit concurrent start
       async start(signal) { starts++; entered.resolve(); await release.promise; signal.throwIfAborted(); running = true },
     } })
     await new Promise(resolve => setImmediate(resolve))
-    for (let i = 0; i < 3; i++) assert.deepEqual(client.connections.localStatus(), { enabled: true, state: 'disabled', instanceId: null, connectionId: null })
+    for (let i = 0; i < 3; i++) assert.deepEqual(client.connections.localStatus(), { enabled: true, canStart: true, state: 'disabled', instanceId: null, connectionId: null })
     assert.equal(starts, 0); assert.equal(reads, 1); assert.equal(f.issued, 0); assert.equal(f.keys.size, 0)
     const a = client.connections.retryLocal(), b = client.connections.retryLocal()
     assert.equal(a, b); await entered.promise; assert.equal(starts, 1)

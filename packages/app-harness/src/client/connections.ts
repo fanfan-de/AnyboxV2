@@ -25,6 +25,9 @@ export interface DesktopLocalPairingOptions {
 }
 export interface LocalPairingStatus {
   readonly enabled: boolean
+  readonly canStart?: boolean
+  /** Navigation hint only. A previous generation cannot establish current local trust or reachability. */
+  readonly ownedConnectionId?: string
   readonly state: 'disabled' | 'pending' | 'ready' | 'failed'
   readonly instanceId: string | null
   readonly connectionId: string | null
@@ -91,6 +94,16 @@ export function createConnectionsComponent(options: ClientConnectionsOptions = {
     const db = deps[localStorageServiceKey]; await db.migrate('agent-client-connections', migrations)
     let vault: SystemKeyringStore | undefined, legacyVault: SystemKeyringStore | undefined, accepting = true, tail: Promise<unknown> = Promise.resolve()
     let local: LocalPairingStatus = Object.freeze({ enabled: !!options.localPairing, state: options.localPairing ? 'pending' : 'disabled', instanceId: null, connectionId: null })
+    // Only a launcher-enabled client may group a saved connection with the fixed local entry.
+    // The owner row survives removal, so require a matching connection and pinned instance.
+    let ownedConnectionId = options.localPairing ? await db.read(reader => reader.get<{ id: string }>(`
+      SELECT c.id FROM harness_client_local_connection o JOIN harness_client_connections c ON c.id=o.connection_id
+      WHERE o.slot=1 AND json_extract(c.record,'$.id')=c.id AND json_extract(c.record,'$.instanceId')=o.instance_id
+    `)?.id) : undefined
+    const localStatus = (): LocalPairingStatus => options.localPairing ? Object.freeze({
+      ...local, canStart: !!options.localPairing.start,
+      ...(!local.instanceId && ownedConnectionId ? { ownedConnectionId } : {}),
+    }) : local
     let pairing: Promise<LocalPairingStatus> | undefined
     let pairingStartsService = false
     let requestedStart: Promise<LocalPairingStatus> | undefined
@@ -200,7 +213,8 @@ export function createConnectionsComponent(options: ClientConnectionsOptions = {
           })
         } catch (error) { await cleanup(); throw error }
         // An explicitly entered token replaces the launcher's until the next pairing adopts the connection again.
-        if (owned) localTokens.set(record.id, token); else if (input.token !== undefined) localTokens.delete(record.id)
+        if (owned) { localTokens.set(record.id, token); ownedConnectionId = record.id }
+        else if (input.token !== undefined) localTokens.delete(record.id)
         await cleanup()
         if (local.state === 'ready' && local.connectionId === record.id) local = Object.freeze({ ...local, connectionRevision: record.revision })
         return view(record)
@@ -224,7 +238,7 @@ export function createConnectionsComponent(options: ClientConnectionsOptions = {
         const target = await pair.getLocal(signal); signal.throwIfAborted()
         if (!target) {
           local = Object.freeze({ enabled: true, state: 'disabled', instanceId: null, connectionId: null })
-          return local
+          return localStatus()
         }
         const endpoint = connectionEndpoint(target.endpoint)
         if (!/^[0-9a-f-]{36}$/.test(target.instanceId)) throw hostFailure('invalid-instance', 502)
@@ -269,7 +283,7 @@ export function createConnectionsComponent(options: ClientConnectionsOptions = {
         const code = signal.aborted ? 'cancelled' : error && typeof error === 'object' && 'code' in error && typeof error.code === 'string' && /^[a-z0-9-]{1,64}$/.test(error.code) ? error.code : 'connection-unavailable'
         local = Object.freeze({ ...local, state: 'failed', error: Object.freeze({ code }) })
       }
-      return local
+      return localStatus()
     }
     const pairLocal = (signal: AbortSignal | undefined, start: boolean): Promise<LocalPairingStatus> => {
       if (!options.localPairing) return Promise.reject(hostFailure('local-pairing-unavailable', 403))
@@ -301,12 +315,13 @@ export function createConnectionsComponent(options: ClientConnectionsOptions = {
         return info
       }),
       save,
-      localStatus: () => local,
+      localStatus,
       retryLocal: signal => pairLocal(signal, true),
       remove: (id, revision) => queue(async () => {
         const record = await get(id); if (record.revision !== revision) throw hostFailure('conflict', 409)
         await db.transaction(tx => { tx.execute('DELETE FROM harness_client_connections WHERE id=?', [id]); if (record.credentialRef) tx.execute('INSERT OR IGNORE INTO harness_client_credential_intents VALUES(?)', [record.credentialRef]) })
         localTokens.delete(id)
+        if (ownedConnectionId === id) ownedConnectionId = undefined
         if (local.enabled && local.connectionId === id) local = Object.freeze({ ...local, state: 'failed', error: Object.freeze({ code: 'local-connection-removed' }) })
         await cleanup()
       }),

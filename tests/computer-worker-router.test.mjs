@@ -149,7 +149,7 @@ test('the router routes by attachment and its Effect abandons only local observa
   await assert.rejects(worker.query({ attachmentId: f.attached.attachmentId, query: { kind: 'read', root: directory, path: '../escape' } }), { code: 'file-invalid', name: 'ProjectFileError' })
   const owner = { runId: 'remote-run', runOwnerEpoch: 1, attachmentId: f.attached.attachmentId }
   await worker.claimRun(owner); await worker.claimRun(owner)
-  const entry = getToolById('anybox.bash')
+  const entry = getToolById('bash')
   const binding = { bindingId: 'binding', reservationId: 'reservation', workspaceId: 'workspace', projectId: 'project', scopeId: owner.runId,
     computerId: unitComputerId(f.attached.attachmentId), computerInstanceId: `${f.worker.endpoint.workerId}:${f.worker.endpoint.bootId}`, instanceGeneration: 1, workspaceEpoch: 1, revision: 0, path: directory, preparedAt: 'now' }
   const declaration = { schemaVersion: 1, operationId: 'slow', runId: owner.runId, sessionId: 'session', projectId: 'project', tool: { toolId: entry.toolId, version: entry.version, definition: entry.definition },
@@ -178,7 +178,7 @@ test('the router routes by attachment and its Effect abandons only local observa
   await writeFile(join(directory, 'image.png'), png)
   const imageOwner = { runId: 'image-run', runOwnerEpoch: 1, attachmentId: f.attached.attachmentId }
   await replacement.claimRun(imageOwner)
-  const view = getToolById('codex.view_image')
+  const view = getToolById('view_image')
   const imageDeclaration = { ...declaration, operationId: 'image', runId: imageOwner.runId, tool: { toolId: view.toolId, version: view.version, definition: view.definition },
     request: { id: 'call-image', name: view.definition.name, arguments: { path: 'image.png' } } }
   const imageSubmission = { ...imageOwner, operationId: 'image', kind: 'tool', declaration: imageDeclaration, declarationDigest: computerDeclarationDigest(imageDeclaration),
@@ -253,8 +253,8 @@ test('remote project bindings survive reassembly while the local environment rem
   await until(() => root.get(unitTransportServiceKey).connection(attached.attachmentId)?.connected, 'unit reconnects to the reassembled transport')
   const api = core.api
   const selection = await api.getAgentTools('assistant')
-  await api.setAgentTools('assistant', { toolIds: ['anybox.bash', 'codex.apply_patch'], expectedRevision: selection.revision })
-  await grantComputerTools(root, api, [attached.attachmentId], ['anybox.bash', 'codex.apply_patch'])
+  await api.setAgentTools('assistant', { toolIds: ['bash', 'apply_patch'], expectedRevision: selection.revision })
+  await grantComputerTools(root, api, [attached.attachmentId], ['bash', 'apply_patch'])
   assert.deepEqual(await root.get(computerWorkerServiceKey).query({ attachmentId: attached.attachmentId, query: { kind: 'stat', path: projectDirectory } }), { kind: 'stat', directory: true, canonical: projectDirectory })
   const localProject = await api.openProject(projectDirectory)
   assert.equal(localProject.computerAttachmentId, 'local:computer', 'new projects default to this harness server environment')
@@ -379,8 +379,8 @@ test('the default local environment coexists with multiple remote environments a
   assert.equal(existsSync(localWorkerDirectory), false, 'listing all environments does not probe or start the local worker')
   const api = core.api
   const selection = await api.getAgentTools('assistant')
-  await api.setAgentTools('assistant', { toolIds: ['anybox.bash'], expectedRevision: selection.revision })
-  await grantComputerTools(root, api, ['local:computer', attached.attachmentId], ['anybox.bash'])
+  await api.setAgentTools('assistant', { toolIds: ['bash'], expectedRevision: selection.revision })
+  await grantComputerTools(root, api, ['local:computer', attached.attachmentId], ['bash'])
   // Projects bind to a Computer attachment; the same path on different units is two projects, and the unit's ceiling applies to remote ones.
   const local = await api.openProject(localProject)
   assert.equal(local.computerAttachmentId, 'local:computer')
@@ -416,7 +416,7 @@ test('the default local environment coexists with multiple remote environments a
   assert.equal((await api.getRunEvents(denied.id)).some(event => event.kind === 'tool-observed'), false)
   assert.deepEqual((await api.getRunEnvironmentAccess(denied.id)).functions, [])
   assert.equal(existsSync(join(remoteProject2, 'never.txt')), false)
-  await grantComputerTools(root, api, [attached2.attachmentId], ['anybox.bash'])
+  await grantComputerTools(root, api, [attached2.attachmentId], ['bash'])
   const remoteSession2 = await api.createSession(remote2.id, 'assistant')
   script = [{ id: 'call-remote-2', name: 'bash', arguments: { command: 'printf second > where.txt' } }]
   const remoteRun2 = await api.waitRun((await api.startRun({ sessionId: remoteSession2.id, parentNodeId: null, input: 'go', idempotencyKey: 'remote-2' })).id)
@@ -448,11 +448,11 @@ test('the default local environment coexists with multiple remote environments a
     await assert.rejects(api.startRun({ sessionId: beforeRevocation.id, parentNodeId: null, input: 'check both workspaces',
       idempotencyKey: 'revoked-before-start' }), { code: 'workspace-tools-unavailable' })
     assert.equal(models.opens.length, opens, 'a first Run cannot silently omit a workspace or open the model to send the narrowed declaration')
-    await grantComputerTools(root, api, [attached.attachmentId], ['anybox.bash'])
+    await grantComputerTools(root, api, [attached.attachmentId], ['bash'])
     const session = await api.createSession(local.id, 'assistant', undefined, selection)
     assert.deepEqual((await api.getSession(session.id)).workspaceBindings, session.workspaceBindings)
     const tools = session.toolEnvironments.environments.find(env => env.environmentId === 'computer').tools
-    const bash = id => tools.find(tool => tool.workspaceBindingId === id && tool.toolId === 'anybox.bash').definition.name
+    const bash = id => tools.find(tool => tool.workspaceBindingId === id && tool.toolId === 'bash').definition.name
     assert.notEqual(bash(local.id), bash(staging.id))
     const routedWorker = root.get(computerWorkerServiceKey), originalInfo = routedWorker.info, originalSubmit = routedWorker.submit
     const viewer = await root.get(hostAccessServiceKey).issue('workspace trace reader')
@@ -642,7 +642,7 @@ test('the default local environment coexists with multiple remote environments a
     const current = await api.listProjectWorkspaces(main.id)
     const configured = await api.addProjectWorkspace(main.id, { name: 'Integration', path: remoteProject2,
       computerAttachmentId: attached2.attachmentId, requestId: 'add-integration', expectedRevision: current.revision })
-    const toolIds = ['codex.exec_command', 'codex.write_stdin']
+    const toolIds = ['exec_command', 'write_stdin']
     await api.setAgentTools('assistant', { toolIds, expectedRevision: (await api.getAgentTools('assistant')).revision })
     await grantComputerTools(root, api, ['local:computer', attached2.attachmentId], toolIds)
     const session = await api.createSession(main.id, 'assistant', undefined, {
@@ -676,14 +676,14 @@ test('the default local environment coexists with multiple remote environments a
       requestId: 'blue-workspace', expectedRevision: before.revision })
     const both = await api.addProjectWorkspace(local.id, { name: 'green', path: remoteProject2, computerAttachmentId: attached2.attachmentId,
       requestId: 'green-workspace', expectedRevision: first.revision })
-    await api.setAgentTools('assistant', { expectedRevision: (await api.getAgentTools('assistant')).revision, toolIds: ['anybox.bash'] })
-    await grantComputerTools(root, api, ['local:computer', attached.attachmentId, attached2.attachmentId], ['anybox.bash'])
+    await api.setAgentTools('assistant', { expectedRevision: (await api.getAgentTools('assistant')).revision, toolIds: ['bash'] })
+    await grantComputerTools(root, api, ['local:computer', attached.attachmentId, attached2.attachmentId], ['bash'])
     const selected = [...both.workspaces].reverse()
     const session = await api.createSession(local.id, 'assistant', undefined, {
       workspaceIds: selected.map(item => item.id), projectWorkspaceRevision: both.revision })
     const tools = session.toolEnvironments.environments.find(env => env.environmentId === 'computer').tools
     script = selected.map((member, index) => ({ id: 'pwd-' + index,
-      name: tools.find(tool => tool.workspaceBindingId === member.id && tool.toolId === 'anybox.bash').definition.name,
+      name: tools.find(tool => tool.workspaceBindingId === member.id && tool.toolId === 'bash').definition.name,
       arguments: { command: 'pwd' } }))
     const run = await api.waitRun((await api.startRun({ sessionId: session.id, parentNodeId: null,
       input: 'Read all three working directories', idempotencyKey: 'three-workspaces' })).id)

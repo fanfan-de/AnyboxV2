@@ -15,17 +15,16 @@ test('the independent Harness package keeps application identity and resolves ev
   assert.doesNotMatch(html, /id="agent--harness-select"/)
   assert.match(html, /id="agent--open-settings"/)
   const sidebar = html.match(/<nav [^>]*id="agent--environment-settings"[^>]*>([\s\S]*?)<\/nav>/)?.[1]
-  assert.match(sidebar, /客户端[\s\S]*?这台电脑[\s\S]*?Agent 服务[\s\S]*?工作电脑[\s\S]*?已归档会话/)
-  for (const owner of ['client', 'service', 'workstation']) {
-    assert.ok(sidebar.includes(`data-settings-module="${owner}" aria-expanded="false" aria-controls="agent--${owner}-pages"`))
-    assert.ok(sidebar.includes(`id="agent--${owner}-pages" class="settings-pages" data-settings-group="${owner}"`))
-  }
-  assert.deepEqual([...sidebar.matchAll(/data-settings-module="([^"]+)"/g)].map(match => match[1]), ['client', 'service', 'workstation'])
-  assert.deepEqual([...sidebar.matchAll(/<select id="([^"]+)"/g)].map(match => match[1]), ['agent--settings-device', 'agent--settings-computer'])
+  assert.match(sidebar, /这台电脑[\s\S]*?客户端[\s\S]*?Agent 服务[\s\S]*?工作电脑[\s\S]*?本机工具服务[\s\S]*?远程服务[\s\S]*?已归档会话/)
+  assert.match(sidebar, /data-settings-module="service" aria-expanded="false" aria-controls="agent--service-pages"/)
+  assert.match(sidebar, /id="agent--remote-services" hidden/)
+  assert.doesNotMatch(sidebar, /<select/)
+  assert.match(html, /id="agent--workspace-service" aria-label="工作区服务"/)
+  assert.match(html, /id="agent--workstation-settings"[\s\S]*?id="agent--settings-computer"[\s\S]*?id="agent--computer-access"/)
   assert.match(html, /id="agent--set-default-computer" hidden>设为默认/)
   assert.doesNotMatch(html, /environment-path|settings-topbar/)
   const categories = [...sidebar.matchAll(/data-settings-section="([^"]+)" aria-controls="([^"]+)"/g)]
-  assert.deepEqual(categories.map(match => match[1]), ['connections', 'computer', 'unavailable', 'general', 'models', 'tools', 'prompts', 'skills', 'units', 'workstation', 'archive'])
+  assert.deepEqual(categories.map(match => match[1]), ['connections', 'unavailable', 'general', 'models', 'tools', 'prompts', 'skills', 'workstation', 'units', 'computer', 'archive'])
   for (const [, category, panel] of categories) {
     assert.ok(html.includes('id="' + panel + '"'))
     assert.ok(html.includes('data-settings-panel="' + category + '"'))

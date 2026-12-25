@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
+import { createNativeComputerToolManifest } from '@anybox/computer-protocol'
+import { createToolSelection } from '../packages/app-harness/dist/core/tool/catalog.js'
 import { setupUnitsSettings, setupLocalComputerSettings, setupLocalAttachments, parseGrantList, computerScope, describeLocalAttachment } from '../packages/app-harness/dist/web/units-client.js'
 import { setupUnitsSettings as setupPersonalUnitsSettings } from '../packages/app-personal-agent/dist/web/units-client.js'
 import { allowedProxyPath } from '../packages/app-harness/dist/client/gateway.js'
@@ -49,16 +51,17 @@ for (const [app, setup] of [['Harness', setupUnitsSettings], ['Personal Agent', 
         agents: [], tools: [tools[0]] }],
       '/units/attach-codes': () => ({ attachment: {}, code: 'sample' }),
     })
-    const panel = new Element(), view = setup(source, messageFor, panel)
+    const panel = new Element(), toolsPanel = new Element()
+    const view = harness ? setup(source, messageFor, panel, undefined, toolsPanel) : setup(source, messageFor, panel)
     t.after(() => view.dispose())
     await flush()
     const report = elementText(panel.find(node => node.dataset.attachmentId === 'mac'))
     assert.match(report, /native\.build · Bash/)
     assert.match(report, /other\.deploy（超出工具范围）/)
     assert.doesNotMatch(report, /native\.build（超出工具范围）/)
-    const catalog = elementText(panel.children.filter(node => node.className.split(' ').includes('execution-environment-section'))[1])
+    const catalog = elementText(harness ? toolsPanel : panel.children.filter(node => node.className.split(' ').includes('execution-environment-section'))[1])
     assert.match(catalog, /native\.build/)
-    assert.doesNotMatch(catalog, /other\.deploy|codex\.exec_command/)
+    assert.doesNotMatch(catalog, /other\.deploy|exec_command/)
     const form = panel.find(node => node.tagName === 'form' && node.find(child => child.textContent === '生成附着码'))
     const input = form.find(node => node.tagName === 'input' && node.type === 'text')
     input.value = '"native,broken'
@@ -85,8 +88,11 @@ for (const [app, setup] of [['Harness', setupUnitsSettings], ['Personal Agent', 
     const control = () => panel.find(node => node.tagName === 'button' && node.textContent === '管理本机 Computer worker')
     const codeField = () => panel.find(node => node.type === 'password')
     const openLocalWorker = async () => {
-      assert.ok(control(), 'settings contains the client-local Computer worker entry')
-      control().dispatchEvent(new Event('click'))
+      if (harness) view.open()
+      else {
+        assert.ok(control(), 'settings contains the client-local Computer worker entry')
+        control().dispatchEvent(new Event('click'))
+      }
       await flush()
       assert.ok(panel.find(node => node.textContent === '运行中'))
     }
@@ -143,13 +149,19 @@ for (const [app, setup] of [['Harness', setupUnitsSettings], ['Personal Agent', 
       '/units/attach-codes': () => pending.promise,
     })
     const local = api({ '/computer/status': () => ({ state: 'stopped', supported: true, attachments: [] }) })
-    const panel = new Element(), view = setup(source, messageFor, panel, harness ? undefined : local.source)
+    const panel = new Element(), toolsPanel = new Element()
+    const view = harness ? setup(source, messageFor, panel, undefined, toolsPanel) : setup(source, messageFor, panel, local.source)
     t.after(async () => { pending.resolve({ attachment: {}, code: 'one-time-code' }); await view.dispose() })
     await flush()
     const sections = panel.children.filter(node => node.className.split(' ').includes('execution-environment-section'))
-    assert.equal(sections.length, harness ? 2 : 3)
+    assert.equal(sections.length, harness ? 1 : 3)
     assert.ok(sections[0].find(node => node.dataset.attachmentId === 'local:computer'))
-    assert.ok(sections[1].find(node => node.tagName === 'summary' && elementText(node).includes('Notes')))
+    assert.ok((harness ? toolsPanel : sections[1]).find(node => node.tagName === 'summary' && elementText(node).includes('Notes')))
+    if (harness) {
+      assert.doesNotMatch(elementText(panel), /Notes|工具来源/)
+      assert.doesNotMatch(elementText(toolsPanel), /附着码|电脑接入/)
+      assert.equal(panel.find(node => node.tagName === 'h3'), undefined)
+    }
     if (harness) assert.equal(panel.find(node => node.textContent === '管理本机 Computer worker'), undefined)
     else assert.ok(sections[2].find(node => node.textContent === '管理本机 Computer worker'))
     assert.deepEqual(local.calls, [])
@@ -167,17 +179,6 @@ for (const [app, setup] of [['Harness', setupUnitsSettings], ['Personal Agent', 
   })
 }
 
-test('Harness work computers point to the service picker when no Agent service is available', async t => {
-  dom(t)
-  const panel = new Element(), updates = []
-  const view = setupUnitsSettings(undefined, messageFor, panel, value => updates.push(value))
-  t.after(() => view.dispose())
-  await flush()
-  assert.deepEqual(updates, [undefined])
-  assert.match(elementText(panel), /选择 Agent 服务.*「客户端」→「Agent 服务连接」/)
-  assert.equal(panel.find(node => node.tagName === 'button'), undefined)
-})
-
 test('Harness shares one read-only computer list per refresh even when grant or tool lookups fail', async t => {
   dom(t)
   const computer = { environmentId: 'local:computer', origin: 'local', state: 'approved', connectionState: 'on-demand' }
@@ -188,14 +189,16 @@ test('Harness shares one read-only computer list per refresh even when grant or 
     '/units/attachments': () => { throw Object.assign(new Error(), { code: 'grants-unavailable' }) },
     '/tool-environments': () => { throw Object.assign(new Error(), { code: 'catalog-unavailable' }) },
   })
-  const panel = new Element(), updates = []
-  const view = setupUnitsSettings(source, messageFor, panel, (value, error) => updates.push({ value, error }))
+  const panel = new Element(), toolsPanel = new Element(), updates = []
+  const view = setupUnitsSettings(source, messageFor, panel, (value, error) => updates.push({ value, error }), toolsPanel)
   t.after(() => view.dispose())
   await flush()
   assert.deepEqual(updates, [{ value: inventory, error: undefined }])
   assert.match(elementText(panel), /服务所在电脑/)
   assert.equal(view.snapshot().notice, 'message:grants-unavailable')
-  assert.match(elementText(panel), /message:catalog-unavailable/)
+  assert.match(elementText(toolsPanel), /message:catalog-unavailable/)
+  assert.doesNotMatch(elementText(panel), /catalog-unavailable/)
+  assert.doesNotMatch(elementText(toolsPanel), /grants-unavailable/)
   read = () => { throw Object.assign(new Error(), { code: 'computers-unavailable' }) }
   await view.refresh()
   assert.deepEqual(updates[1], { value: undefined, error: 'message:computers-unavailable' })
@@ -211,7 +214,9 @@ test('Harness shares one read-only computer list per refresh even when grant or 
 test('the selected computer uses current permissions without accessing the worker or waiting for the tool catalog', async t => {
   dom(t)
   const catalog = deferred(), grants = deferred(), updates = [], detail = new Element()
-  const local = { environmentId: 'local:computer', origin: 'local', unitId: 'local-unit', state: 'approved', connectionState: 'on-demand' }
+  const manifest = createNativeComputerToolManifest(createToolSelection(['apply_patch', 'bash', 'read_file']).tools)
+  const local = { environmentId: 'local:computer', origin: 'local', unitId: 'local-unit', state: 'approved', connectionState: 'on-demand',
+    toolSupport: { state: 'reported', manifest } }
   const remote = { environmentId: 'remote-machine', origin: 'remote', unitId: 'remote-unit', state: 'approved', connectionState: 'connected',
     platform: 'linux', architecture: 'arm64', toolSupport: { state: 'reported', manifest: { tools: [{ toolId: 'tool.reported' }] } } }
   const inventory = { defaultEnvironmentId: local.environmentId, environments: [local, remote] }
@@ -220,7 +225,7 @@ test('the selected computer uses current permissions without accessing the worke
     '/units/attachments': () => grants.promise,
     '/tool-environments': () => catalog.promise,
   })
-  const panel = new Element(), view = setupUnitsSettings(source, messageFor, panel, value => updates.push(value))
+  const panel = new Element(), view = setupUnitsSettings(source, messageFor, panel, value => updates.push(value), new Element())
   t.after(async () => { grants.resolve([]); catalog.resolve([]); await view.dispose() })
   await flush()
   assert.deepEqual(updates, [inventory])
@@ -240,6 +245,8 @@ test('the selected computer uses current permissions without accessing the worke
   assert.ok(panel.find(node => node.textContent === '撤销附着'), 'service controls remain available')
   view.showComputer(detail, local.environmentId)
   assert.match(elementText(detail), /按需启动.*\/local.*tool.local/)
+  const report = detail.find(node => node.className === 'environment-reported-tools')
+  assert.deepEqual(report.children.map(item => item.textContent), ['apply_patch（超出工具范围）', 'bash（超出工具范围）', 'read_file（超出工具范围）'])
   assert.doesNotMatch(elementText(detail), /remote|tool.reported/)
   view.showComputer(detail)
   catalog.resolve([])
@@ -259,7 +266,7 @@ test('a selected computer never retains grants from failed, mismatched or revoke
     '/units/attachments': () => permissions(),
     '/tool-environments': () => [],
   })
-  const detail = new Element(), view = setupUnitsSettings(source, messageFor, new Element())
+  const detail = new Element(), view = setupUnitsSettings(source, messageFor, new Element(), undefined, new Element())
   t.after(() => view.dispose())
   view.showComputer(detail, machine.environmentId)
   await flush()
@@ -301,7 +308,7 @@ test('Harness never publishes superseded or disposed computer inventory reads', 
     '/units/attachments': () => [],
     '/tool-environments': () => [],
   })
-  const view = setupUnitsSettings(source, messageFor, new Element(), value => updates.push(value))
+  const view = setupUnitsSettings(source, messageFor, new Element(), value => updates.push(value), new Element())
   t.after(async () => { first.resolve(inventory); last.resolve(inventory); await view.dispose() })
   view.showComputer(detail, computer.environmentId)
   await view.refresh()
@@ -320,6 +327,139 @@ test('Harness never publishes superseded or disposed computer inventory reads', 
   assert.equal(detail.children[0].tagName, 'replacement')
 })
 
+test('Harness refreshes tool sources independently of pending grants, cancels prior calls and ignores late catalogs', async t => {
+  dom(t)
+  const computers = new Element(), tools = new Element(), pending = deferred(), grants = deferred()
+  const catalogSignals = [], grantSignals = []
+  const target = name => ({ environmentId: 'mcp', targetId: name, name, agents: [], tools: [{ toolId: 'notes.read' }] })
+  const view = setupUnitsSettings(async (path, _body, signal) => {
+    if (path === '/units/attachments') { grantSignals.push(signal); return grants.promise }
+    if (path === '/computer-environments') return { environments: [] }
+    assert.equal(path, '/tool-environments')
+    catalogSignals.push(signal)
+    return catalogSignals.length === 1 ? pending.promise : [target('New catalog')]
+  }, messageFor, computers, undefined, tools)
+  t.after(async () => { grants.resolve([]); pending.resolve([]); await view.dispose() })
+  await flush()
+  tools.find(node => node['aria-label'] === '刷新工具来源').dispatchEvent(new Event('click'))
+  await flush()
+  assert.equal(catalogSignals[0].aborted, true)
+  assert.equal(grantSignals.length, 1)
+  assert.equal(grantSignals[0].aborted, false)
+  assert.match(elementText(tools), /New catalog/)
+  pending.resolve([target('Old catalog')])
+  await flush()
+  assert.doesNotMatch(elementText(tools), /Old catalog/)
+  assert.doesNotMatch(elementText(computers), /New catalog/)
+  const closing = view.dispose()
+  assert.equal(grantSignals[0].aborted, true)
+  assert.equal(tools.children.length, 0)
+  grants.resolve([])
+  await closing
+})
+
+test('Harness protects draft code scopes until cancellation or acceptance and clears issued codes on close', async t => {
+  dom(t)
+  const panel = new Element()
+  const { source, calls } = api({
+    '/units/attachments': () => [], '/computer-environments': () => ({ environments: [] }), '/tool-environments': () => [],
+    '/units/attach-codes': () => ({ attachment: {}, code: 'once' }),
+  })
+  const view = setupUnitsSettings(source, messageFor, panel, undefined, new Element())
+  t.after(() => view.dispose())
+  await flush()
+  const details = panel.find(node => node.tagName === 'details' && node.find(child => child.textContent === '接入另一台电脑'))
+  const projects = details.find(node => node.tagName === 'textarea')
+  const tools = details.find(node => node.type === 'text')
+  projects.value = '/private'
+  assert.equal(view.canLeave(), false)
+  assert.equal(details.open, true)
+  await view.close()
+  assert.equal(projects.value, '/private')
+  details.find(node => node.textContent === '取消').dispatchEvent(new Event('click'))
+  assert.equal(projects.value, '')
+  assert.equal(view.canLeave(), true)
+  tools.value = 'read'
+  assert.equal(view.canLeave(), false)
+  details.find(node => node.tagName === 'form').dispatchEvent(new Event('submit'))
+  await flush()
+  assert.deepEqual(calls.find(call => call.body).body.scope.tools, ['read'])
+  assert.equal(view.canLeave(), true)
+  assert.equal(view.snapshot().code, 'once')
+  assert.equal(tools.value, 'read', 'a second code must not default to unrestricted access')
+  await view.close()
+  assert.equal(view.snapshot().code, '')
+  assert.doesNotMatch(elementText(panel), /once/)
+})
+
+test('Harness preserves local worker drafts across dialog close, clears codes and protects permission forms during status refresh', async t => {
+  dom(t)
+  const panel = new Element(), lateStatus = deferred()
+  const attachment = { attachmentId: 'worker', harnessUrl: 'https://a.example', instanceId: 'a', state: 'approved',
+    connection: 'connected', lastError: null, ceiling: computerScope(['/work'], []) }
+  const status = { state: 'running', supported: true, attachments: [attachment] }
+  let next = status
+  const { source, calls } = api({ '/computer/status': () => next })
+  const view = setupLocalComputerSettings(source, messageFor, panel)
+  t.after(async () => { lateStatus.resolve(status); await view.dispose() })
+  view.open()
+  await flush()
+  const sharing = panel.find(node => node.tagName === 'details' && node.find(child => child.textContent === '连接到其他 Agent 服务'))
+  const url = sharing.find(node => node.type === 'url'), code = sharing.find(node => node.type === 'password')
+  url.value = 'https://b.example'; code.value = 'draft-code'
+  assert.equal(view.canLeave(), false)
+  assert.equal(sharing.open, true)
+  await view.close()
+  assert.equal(code.value, '')
+  assert.equal(panel.find(node => node.type === 'url').value, 'https://b.example')
+  assert.equal(view.canLeave(), false)
+  sharing.find(node => node.textContent === '取消').dispatchEvent(new Event('click'))
+  assert.equal(view.canLeave(), true)
+  next = lateStatus.promise
+  panel.find(node => node.textContent === '刷新状态').dispatchEvent(new Event('click'))
+  await flush()
+  const row = panel.find(node => node.dataset.attachmentId === 'worker')
+  row.find(node => node.textContent === '配置权限').dispatchEvent(new Event('click'))
+  assert.equal(view.canLeave(), true)
+  const directory = row.find(node => node.tagName === 'textarea')
+  directory.value = '/other'
+  assert.equal(view.canLeave(), false)
+  lateStatus.resolve(status)
+  await flush()
+  await view.close()
+  assert.equal(panel.find(node => node.dataset.attachmentId === 'worker').find(node => node.tagName === 'textarea').value, '/other')
+  row.find(node => node.textContent === '取消').dispatchEvent(new Event('click'))
+  assert.equal(view.canLeave(), true)
+  assert.ok(calls.every(call => call.path === '/computer/status' && call.body === undefined))
+})
+
+test('a failed worker attachment finishing after close retains its fields but never its code', async t => {
+  dom(t)
+  const panel = new Element(), pending = deferred()
+  const { source, calls } = api({
+    '/computer/status': () => ({ state: 'running', supported: true, attachments: [] }),
+    '/computer/attachments': () => pending.promise,
+  })
+  const view = setupLocalComputerSettings(source, messageFor, panel)
+  t.after(async () => { pending.resolve({}); await view.dispose() })
+  view.open()
+  await flush()
+  const url = panel.find(node => node.type === 'url'), code = panel.find(node => node.type === 'password')
+  url.value = 'https://b.example'; code.value = 'sample'
+  panel.find(node => node.tagName === 'form').dispatchEvent(new Event('submit'))
+  const closing = view.close()
+  assert.equal(code.value, '')
+  assert.equal(view.canLeave(), false)
+  pending.resolve(Promise.reject(Object.assign(new Error(), { code: 'unavailable' })))
+  await closing
+  assert.equal(panel.find(node => node.type === 'url').value, 'https://b.example')
+  assert.equal(panel.find(node => node.type === 'password').value, '')
+  assert.equal(view.canLeave(), false)
+  assert.equal(calls.filter(call => call.body).length, 1)
+  panel.find(node => node.textContent === '取消').dispatchEvent(new Event('click'))
+  assert.equal(view.canLeave(), true)
+})
+
 test('closing an attachment view drops its code immediately and joins writes without clearing a replacement view', async t => {
   dom(t)
   const pending = deferred(), section = new Element()
@@ -328,7 +468,7 @@ test('closing an attachment view drops its code immediately and joins writes wit
   t.after(async () => { pending.resolve({ attachmentId: 'old' }); await Promise.allSettled([submitted, closing, old.dispose(), replacement?.dispose()]) })
   await flush()
   const codeInput = section.find(node => node.type === 'password'); codeInput.value = 'one-time-code'
-  assert.equal(old.canLeave(), true)
+  assert.equal(old.canLeave(), false, 'unsent attachment code protects the local form')
   submitted = old.attach({ harnessUrl: 'https://remote.example', code: codeInput.value, projects: [], tools: [] })
   assert.equal(old.canLeave(), false, 'a submitted attachment must finish before switching devices')
   await flush()
@@ -349,8 +489,8 @@ test('closing an attachment view drops its code immediately and joins writes wit
 
 test('a closed units settings view joins code issuance without publishing its late secret or clearing its replacement', async t => {
   dom(t)
-  const pending = deferred(), panel = new Element()
-  const old = setupUnitsSettings(async (_path, body) => body ? pending.promise : [], messageFor, panel)
+  const pending = deferred(), panel = new Element(), toolsPanel = new Element()
+  const old = setupUnitsSettings(async (_path, body) => body ? pending.promise : [], messageFor, panel, undefined, toolsPanel)
   let replacement, closing, issuing
   t.after(async () => { pending.resolve({ attachment: {}, code: 'late-secret' }); await Promise.allSettled([issuing, closing, old.dispose(), replacement?.dispose()]) })
   await flush()
@@ -361,9 +501,9 @@ test('a closed units settings view joins code issuance without publishing its la
   let closed = false
   closing = old.dispose().then(() => { closed = true })
   assert.equal(closed, false)
-  replacement = setupUnitsSettings(async () => [], messageFor, panel)
+  replacement = setupUnitsSettings(async () => [], messageFor, panel, undefined, toolsPanel)
   await flush()
-  const replacementNodes = [...panel.children]
+  const replacementNodes = [...panel.children], replacementTools = [...toolsPanel.children]
   pending.resolve({ attachment: {}, code: 'late-secret' })
   await Promise.allSettled([issuing, closing])
   assert.equal(closed, true)
@@ -372,12 +512,13 @@ test('a closed units settings view joins code issuance without publishing its la
   assert.equal(JSON.stringify(panel).includes('late-secret'), false)
   await old.dispose()
   assert.deepEqual(panel.children, replacementNodes)
+  assert.deepEqual(toolsPanel.children, replacementTools)
 })
 
 test('grant lists and scopes are pure and attachment descriptions stay free of secrets', () => {
   assert.deepEqual(parseGrantList(' /a\n/b,/a , '), ['/a', '/b'])
   assert.deepEqual(computerScope([], []), { kind: 'computer', projects: 'all', tools: 'all' })
-  assert.deepEqual(computerScope(['/a'], ['anybox.bash']), { kind: 'computer', projects: ['/a'], tools: ['anybox.bash'] })
+  assert.deepEqual(computerScope(['/a'], ['bash']), { kind: 'computer', projects: ['/a'], tools: ['bash'] })
   assert.ok(describeLocalAttachment({ attachmentId: 'a', harnessUrl: 'https://h.example', instanceId: 'i', state: 'approved', connection: 'offline', lastError: 'unit-unreachable', ceiling: { kind: 'computer', projects: 'all', tools: 'all' } }).includes('离线'))
 })
 
@@ -391,11 +532,12 @@ test('the owner-side units settings list, issue one-time codes and revoke throug
     '/units/attachments/remote-1/revoke': () => { attachments = attachments.map(a => a.attachmentId === 'remote-1' ? { ...a, state: 'revoked', epoch: 2 } : a); return attachments[1] },
   })
   const panel = new Element()
-  const view = setupUnitsSettings(source, messageFor, panel)
+  const view = setupUnitsSettings(source, messageFor, panel, undefined, new Element())
   t.after(() => view.dispose())
   await flush()
   assert.equal(view.snapshot().attachments.length, 1)
-  assert.ok(panel.find(node => node.textContent === '服务所在电脑')); assert.ok(panel.find(node => node.textContent === '电脑接入与工具来源'))
+  assert.ok(panel.find(node => node.textContent === '服务所在电脑'))
+  assert.ok(panel.find(node => node.textContent === '电脑接入'))
   const code = await view.issue({ projects: ['/work'], tools: [] })
   assert.equal(code, 'secret-code')
   assert.deepEqual(calls.find(call => call.path === '/units/attach-codes'), { path: '/units/attach-codes', body: { unitKind: 'computer', scope: { kind: 'computer', projects: ['/work'], tools: 'all' } } })
@@ -409,7 +551,7 @@ test('the owner-side units settings list, issue one-time codes and revoke throug
   assert.equal(view.snapshot().attachments[1].state, 'revoked')
   assert.ok(calls.some(call => call.path === '/units/attachments/remote-1/revoke'))
   const failing = api({ '/units/attachments': () => { throw Object.assign(new Error('closed'), { status: 503, code: 'unit-attachments-closed' }) }, '/computer-environments': () => ({ defaultEnvironmentId: 'local:computer', environments: [] }) })
-  const broken = setupUnitsSettings(failing.source, messageFor, new Element())
+  const broken = setupUnitsSettings(failing.source, messageFor, new Element(), undefined, new Element())
   t.after(() => broken.dispose())
   await flush()
   assert.equal(broken.snapshot().notice, 'message:unit-attachments-closed')
@@ -435,9 +577,9 @@ test('the device-owner attachment entry consumes codes with explicit ceilings an
   assert.ok(section.find(node => node.textContent === '尚未连接到其他 Agent 服务。'))
   await assert.rejects(view.attach({ harnessUrl: 'https://h.example', code: 'bad', projects: [], tools: [] }), { code: 'unit-code-invalid' })
   assert.equal(view.snapshot().notice, 'message:unit-code-invalid')
-  const attached = await view.attach({ harnessUrl: 'https://h.example', code: 'good', projects: ['/work'], tools: ['anybox.bash'] })
+  const attached = await view.attach({ harnessUrl: 'https://h.example', code: 'good', projects: ['/work'], tools: ['bash'] })
   assert.equal(attached.attachmentId, 'remote-1')
-  assert.deepEqual(calls.find(call => call.body?.code === 'good').body, { harnessUrl: 'https://h.example', code: 'good', ceiling: { kind: 'computer', projects: ['/work'], tools: ['anybox.bash'] } })
+  assert.deepEqual(calls.find(call => call.body?.code === 'good').body, { harnessUrl: 'https://h.example', code: 'good', ceiling: { kind: 'computer', projects: ['/work'], tools: ['bash'] } })
   assert.ok(!JSON.stringify(section.children.map(child => child.textContent)).includes('good'), 'the consumed code is not displayed')
   assert.equal(view.snapshot().attachments[0].connection, 'connecting')
   await view.permissions('remote-1', { projects: ['/restricted'], tools: [] })
@@ -456,15 +598,15 @@ test('execution environment settings show Computer sources and their connection 
   const environments = [
     { environmentId: 'local:computer', origin: 'local', state: 'approved', unitId: 'computer-local', platform: 'linux', architecture: 'x64', connectionState: 'on-demand', toolSupport: { state: 'unknown' } },
     { environmentId: 'remote-laptop', origin: 'remote', state: 'approved', unitId: 'laptop', platform: 'win32', architecture: 'x64', connectionState: 'offline', toolSupport: { state: 'reported', manifest: { tools: [] } } },
-    { environmentId: 'remote-server', origin: 'remote', state: 'approved', unitId: 'server', platform: 'linux', architecture: 'arm64', connectionState: 'connected', toolSupport: { state: 'reported', manifest: { tools: [{ toolId: 'codex.exec_command' }] } } },
+    { environmentId: 'remote-server', origin: 'remote', state: 'approved', unitId: 'server', platform: 'linux', architecture: 'arm64', connectionState: 'connected', toolSupport: { state: 'reported', manifest: { tools: [{ toolId: 'exec_command' }] } } },
   ]
   const { source } = api({ '/units/attachments': () => attachments,
     '/computer-environments': () => ({ defaultEnvironmentId: 'local:computer', environments }) })
-  const panel = new Element(), view = setupUnitsSettings(source, messageFor, panel)
+  const panel = new Element(), view = setupUnitsSettings(source, messageFor, panel, undefined, new Element())
   t.after(() => view.dispose())
   await flush()
   assert.equal(view.snapshot().attachments.length, 1)
-  assert.ok(panel.find(node => node.textContent === '工作电脑'))
+  assert.ok(panel.find(node => node.textContent === '电脑接入'))
   for (const [id, label, state, count] of [
     ['local:computer', '服务所在电脑', '按需启动', null],
     ['remote-laptop', 'Windows 电脑', '离线', 0],
@@ -492,7 +634,7 @@ test('execution environment settings show Computer sources and their connection 
 test('Harness tool sources summarize grants and list each tool with its authorized agents', async t => {
   dom(t)
   const targetId = JSON.stringify(['local:computer', 'computer-local', 1])
-  const toolIds = ['codex.exec_command', 'codex.write_stdin', 'codex.view_image']
+  const toolIds = ['exec_command', 'write_stdin', 'view_image']
   const { source } = api({
     '/units/attachments': () => [],
     '/computer-environments': () => ({ defaultEnvironmentId: 'local:computer', environments: [] }),
@@ -502,10 +644,10 @@ test('Harness tool sources summarize grants and list each tool with its authoriz
       agents: [{ id: 'dev', name: '开发助手', toolIds: toolIds.slice(0, 2) }, { id: 'reviewer', toolIds: toolIds.slice(0, 1) }],
     }],
   })
-  const panel = new Element(), view = setupUnitsSettings(source, messageFor, panel)
+  const panel = new Element(), view = setupUnitsSettings(source, messageFor, new Element(), undefined, panel)
   t.after(() => view.dispose())
   await flush()
-  assert.ok(panel.find(node => node.textContent === '工具来源'))
+  assert.ok(panel.find(node => node['aria-label'] === '刷新工具来源'))
   const target = panel.find(node => node.tagName === 'details' && node.children.some(child =>
     child.tagName === 'summary' && elementText(child).includes('服务所在电脑')))
   assert.ok(target)

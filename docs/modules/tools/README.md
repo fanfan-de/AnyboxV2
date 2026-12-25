@@ -14,7 +14,7 @@
 
 [`@anybox/tool-api`](../../../packages/tool-api/README.md) 定义中立的 `ToolDefinition`、`ToolDescriptor`、`ToolCall`、纯 `ToolEnvironmentDescriptor` 与带执行入口的 `ToolEnvironment`，不依赖模型、Harness、Nya 或传输。受信组合根把描述注入纯目录，Agent 的 `environmentIds` 选择其环境；省略时使用 `computer`。Session 只消费目录，运行时将当前依赖代的执行提供方精确绑定到目录；绑定不打开 scope，缺失、重复或声明不匹配均拒绝。模型协议 Loop 只编码已固定的定义。
 
-[`@anybox/computer-tools`](../../../packages/computer-tools/README.md) 是独立计算机工具能力包。`/contracts` 保存内置声明、历史契约和纯校验，`/adapters` 将模型调用转换成中立请求，两者均不导入 Node 或执行组件。`/contracts` 还为每类工具保存一份[结果 schema](../../../packages/computer-tools/src/contracts/results.ts)，`/adapters` 的 `computerToolResultSchema(name)` 按调用名返回它，包括历史调用名。它描述工具实际返回的 JSON，供 Anybox Harness 生成[工具脚本的结果形状](../execution/run.md#结果形状)，不用于校验结果；修改某个工具的返回字段时同步修改这份 schema。`/bash`、`/processes`、`/apply-patch`、`/files` 提供实际 Nya 组件。工具包不读取 Agent、Session、Projects 或 Computer 业务；Harness 的 Computer 环境适配继续持有工作区绑定、权限和耐久操作。
+[`@anybox/computer-tools`](../../../packages/computer-tools/README.md) 是独立计算机工具能力包。`/contracts` 提供内置声明和纯校验，`/adapters` 将模型调用转换成中立请求，两者均不导入 Node 或执行组件。`/contracts` 还为每类工具保存一份[结果 schema](../../../packages/computer-tools/src/contracts/results.ts)，`/adapters` 的 `computerToolResultSchema(name)` 按内置工具的调用名返回对应的 schema。它描述工具实际返回的 JSON，供 Anybox Harness 生成[工具脚本的结果形状](../execution/run.md#结果形状)，不用于校验结果；修改某个工具的返回字段时同步修改这份 schema。`/bash`、`/processes`、`/apply-patch`、`/files` 提供实际 Nya 组件。工具包不读取 Agent、Session、Projects 或 Computer 业务；Harness 的 Computer 环境适配继续持有工作区绑定、权限和耐久操作。
 
 ## 组件
 
@@ -33,23 +33,23 @@
 
 ## 工具选择和历史
 
-[通用目录](../../../packages/computer-tools/src/contracts/index.ts)按功能提供工具。`name` 与 `definition.name` 一致，是模型调用名。配置和授权使用稳定的 `toolId`。出厂默认选择九项 `2.0.0` 契约，另可选一项前台命令。
+[通用目录](../../../packages/computer-tools/src/contracts/index.ts)用同一个功能名生成 `toolId`、`name` 和 `definition.name`。Worker 报告、依赖关系、附着范围、Agent 偏好和授权均使用该 ID。十项契约的版本均为 `2.0.0`。多工作区仅给模型调用名加[工作区别名](../../harness-project-multiple-computers-design.md#如何让模型和-worker-选中同一台机器)，底层 ID 不变。
 
-| 调用名 | 稳定 ID（依次对应） | 选择 |
-| --- | --- | --- |
-| `exec_command`、`write_stdin` | `codex.exec_command`、`codex.write_stdin` | 默认，必须成对选择 |
-| `apply_patch`、`view_image` | `codex.apply_patch`、`codex.view_image` | 默认 |
-| `read_file`、`write_file`、`edit_file` | `claude-code.Read`、`claude-code.Write`、`claude-code.Edit` | 默认 |
-| `glob`、`grep` | `claude-code.Glob`、`claude-code.Grep` | 默认 |
-| `bash` | `anybox.bash` | 可选，沿用 `known-tools-v1`，等待退出后返回 |
+| 工具 ID 与调用名 | 选择 |
+| --- | --- |
+| `exec_command`、`write_stdin` | 默认，必须成对选择 |
+| `apply_patch`、`view_image` | 默认 |
+| `read_file`、`write_file`、`edit_file` | 默认 |
+| `glob`、`grep` | 默认 |
+| `bash` | 可选，等待退出后返回 |
 
-[Agent 偏好](execution-environments.md)可为每台 Computer 单独选择工具，没有覆盖时沿用通用偏好。可显式选空。保存通用偏好时拒绝缺少依赖的组合。生成声明时按目标目录和授权筛选，再移除在同一目标缺少依赖的工具及其间接依赖者。
+[Agent 偏好](execution-environments.md)可为每台 Computer 单独选择工具，没有覆盖时沿用通用偏好。可显式选空。通用偏好中已保存但不在当前目录的工具会标为不可用，需手动取消勾选并保存才能移除。保存通用偏好时拒绝缺少依赖的组合。生成声明时按目标目录和授权筛选，再移除在同一目标缺少依赖的工具及其间接依赖者。
 
 普通项目会话在创建时固定确切目标与定义，分支、编辑和重新生成沿用原快照。Personal Agent 连续对话按 Run 重新选择。执行前复核原定义，目标变更不能把已有调用改派给另一台电脑。
 
 带环境快照的新会话首次接受 Run 时固定 NativeInitialization v3 / tool-environments-v1、Prompt、环境快照与实际声明。无工具能力的模型声明为空，仍保留会话选择。已有 v2 / tool-library-v1 和 v1 / known-tools-v1 初始化、快照及原生记录保持原样。
 
-旧快照按工具 ID、版本及完整定义核验。带来源前缀的旧调用、旧版 `anybox.apply_patch` 和退役的计划、待办工具只用于原会话执行与恢复。新选择不接受退役 ID，不把旧调用名当作新声明的别名，也不将退役工具的权限转给同功能工具。兼容边界见[工具支持清单](../computers/environments.md#工具支持清单)与[执行环境授权](execution-environments.md)。
+开发阶段直接更换通用工具 ID。带来源前缀的旧 ID 和调用名没有别名映射，既有授权和偏好不会转移到新 ID。使用过旧目录的开发环境需重新选择并授权工具，已固定旧声明的会话需新建。平台专有工具与自定义模块沿用各自的[工具支持清单](../computers/environments.md#工具支持清单)。
 
 ## 调用和清理契约
 
@@ -61,7 +61,7 @@ Session 同事务接纳计算声明及恢复批次，[Computer Operations](../co
 
 `ToolCall`（兼容类型名 `OwnedCall`）分离 result、cancel 和 done：结果可早于资源退出；取消只发出请求；done 必须等待实际退出及清理。`exec_command` 提前返回后的进程由不透明调用方 scope 继续持有；Harness 将该 scope 绑定到所属 Run，正常模型结束也关闭 scope。新关闭操作统一为 tool-environment-cleanup，结果按环境聚合，不通过 `hasProcesses` 探测资源；已有 Computer 清理身份和原始进程回执仅在历史读取适配中复用。所有实际退出事实保存后才结算，清理失败不创建成功节点，取消不回滚已发生文件修改。
 
-工具事实继续使用 tool-started、tool-observed、tool-failed 及 toolCalls，旧 bash-* / bashCalls 仅在读取边界归一化。旧会话的兼容计划工具返回完整列表形成持久观察，不建立独立后台任务。普通文件和补丁诊断可交回模型修正；存储、资源清理和依赖撤销仍阻止继续执行。
+工具事实继续使用 tool-started、tool-observed、tool-failed 及 toolCalls，旧 bash-* / bashCalls 仅在读取边界归一化。普通文件和补丁诊断可交回模型修正；存储、资源清理和依赖撤销仍阻止继续执行。
 
 工具读图经注入的 `tools.images` 保存不可变 JPEG/PNG/WebP 原字节，工具只识别不透明 scope 与 `ToolImageRef`。Harness 的窄适配把它绑定到既有图片组件和所属 Session，Session 与工具观察同业务事务保留引用。协议 Loop 在文本工具结果后追加用户图片块和匹配资源引用；模型调用启动后才编码原图，base64 不进入持久历史。文本模型获得明确不支持结果。PTY、独立后台作业、PDF、notebook、联网搜索和子 Agent 未纳入当前库。
 

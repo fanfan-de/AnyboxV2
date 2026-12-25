@@ -233,7 +233,7 @@ export function createFileToolsComponent(options: FileToolsOptions = {}): Compon
               signal.throwIfAborted()
               const basePath = workspacePath
               signal.throwIfAborted()
-              const { operation: name, absolutePaths, detectImages, allowComplexGlob } = input.request
+              const { operation: name } = input.request
               if (name === 'write' || name === 'edit') {
                 const path = stringArg(args, 'file_path')
                 const mutation = name === 'write' ? { kind: 'write' as const, content: typeof args.content === 'string' ? args.content : stringArg(args, 'content') }
@@ -243,13 +243,13 @@ export function createFileToolsComponent(options: FileToolsOptions = {}): Compon
                 return { result: observed as unknown as JsonValue }
               }
               if (name === 'read' || name === 'image') {
-                const path = resolve(basePath, stringArg(args, 'file_path'))
+                const path = resolve(basePath, stringArg(args, name === 'image' ? 'path' : 'file_path'))
                 if (name === 'read' && (['.pdf', '.ipynb'].includes(extname(path).toLowerCase()) || args.pages !== undefined)) {
                   throw toolError('unsupported-format', 'PDF and notebook reads are unsupported by this tool implementation; read a text export instead.')
                 }
                 if (name !== 'read' && !input.imageInput) throw toolError('image-input-unavailable', 'The selected model does not declare image input.')
                 const bytes = await readBytes(path, maxSourceBytes, signal)
-                if (name !== 'read' || (detectImages && imageSignature(bytes))) {
+                if (name !== 'read' || imageSignature(bytes)) {
                   if (!input.imageInput) throw toolError('image-input-unavailable', 'The selected model does not declare image input.')
                   const ref = await ownedValue(deps[toolImagesServiceKey].importImage({ scopeId: input.scopeId, bytes: (async function* () { yield bytes })() }, signal))
                   return { result: { path, image: { assetId: ref.assetId, sha256: ref.sha256, mediaType: ref.mediaType,
@@ -280,7 +280,7 @@ export function createFileToolsComponent(options: FileToolsOptions = {}): Compon
                   if (excludedPath(relativePath) || !matches(relativePath)) continue
                   try {
                     const info = await fs.lstat(path)
-                    if (info.isFile() && !info.isSymbolicLink() && info.nlink === 1) candidates.push({ path: absolutePaths ? path : relative(basePath, path).split(sep).join('/'), mtimeMs: info.mtimeMs })
+                    if (info.isFile() && !info.isSymbolicLink() && info.nlink === 1) candidates.push({ path, mtimeMs: info.mtimeMs })
                   } catch { /* A concurrently removed search entry is omitted. */ }
                 }
                 candidates.sort((a, b) => b.mtimeMs - a.mtimeMs || a.path.localeCompare(b.path))
@@ -296,12 +296,12 @@ export function createFileToolsComponent(options: FileToolsOptions = {}): Compon
               const pattern = stringArg(args, 'pattern'), flags = [...common]
               const filter = args.glob
               if (filter !== undefined) {
-                if (typeof filter !== 'string' || !filter || (!allowComplexGlob && (filter.startsWith('!') || filter.includes(',')))) throw toolError('invalid-input', 'The file filter must be a single positive glob pattern.')
+                if (typeof filter !== 'string' || !filter) throw toolError('invalid-input', 'The file filter must be a non-empty glob pattern.')
                 flags.push('--glob', filter)
               }
               if (args['-i'] === true) flags.push('--ignore-case')
               if (args.multiline === true) flags.push('--multiline', '--multiline-dotall')
-              const mode = args.output_mode ?? 'content'
+              const mode = args.output_mode ?? 'files_with_matches'
               if (mode === 'content') {
                 const context = numberArg(args, 'context', numberArg(args, '-C', 0))
                 flags.push('-B', String(numberArg(args, '-B', context)), '-A', String(numberArg(args, '-A', context)))
@@ -326,20 +326,19 @@ export function createFileToolsComponent(options: FileToolsOptions = {}): Compon
                   } catch { checked.set(path, false) }
                 }
                 if (!checked.get(path)) continue
-                const display = absolutePaths ? path : rel
-                if (event.type === 'match') files.set(display, (files.get(display) ?? 0) + (args.multiline === true ? data.submatches?.length ?? 1 : 1))
+                if (event.type === 'match') files.set(path, (files.get(path) ?? 0) + (args.multiline === true ? data.submatches?.length ?? 1 : 1))
                 if (mode === 'content') {
-                  const parts = args.only_matching === true && event.type === 'match'
+                  const parts = args['-o'] === true && event.type === 'match'
                     ? (data.submatches ?? []).map(match => ({ content: match.match?.text ?? '',
                       line: (data.line_number ?? 1) + (Buffer.from(data.lines!.text!).subarray(0, match.start).toString('utf8').match(/\n/g)?.length ?? 0) }))
                     : [{ content: data.lines.text.replace(/\r?\n$/, ''), line: data.line_number ?? 1 }]
-                  for (const part of parts) rows.push({ path: display, ...(args['-n'] === false ? {} : { line: part.line }),
+                  for (const part of parts) rows.push({ path, ...(args['-n'] === false ? {} : { line: part.line }),
                     text: text(part.content, 2000).text, ...(event.type === 'context' ? { context: true } : {}) })
                 }
               }
               const all: JsonValue[] = mode === 'files_with_matches' ? [...files.keys()] : mode === 'count'
                 ? [...files].map(([path, count]) => ({ path, count })) : rows
-              const offset = numberArg(args, 'offset', 0), limit = numberArg(args, 'head_limit', 250)
+              const offset = numberArg(args, 'offset', 0), limit = numberArg(args, 'head_limit', 100)
               const selected = limit === 0 ? all.slice(offset) : all.slice(offset, offset + limit)
               const bounded: JsonValue[] = []; let size = 0
               for (const row of selected) { const added = Buffer.byteLength(JSON.stringify(row)); if (size + added > maxResultBytes) break; bounded.push(row); size += added }

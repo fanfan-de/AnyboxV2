@@ -40,15 +40,15 @@ test('role directories protect current-user local authentication material using 
 test('directory ceilings use actual ancestry and retain case-sensitive directory distinctions', async t => {
   const directory = await temporary(t), allowed = join(directory, 'Workspace'), child = join(allowed, 'child'), outside = join(directory, 'Workspace-other')
   await fs.mkdir(child, { recursive: true }); await fs.mkdir(outside)
-  const scope = { kind: 'computer', projects: [allowed], tools: ['anybox.bash'] }
-  const permits = path => ceilingPermits(scope, { path, toolId: 'anybox.bash' }, createDirectoryIdentityCheck())
+  const scope = { kind: 'computer', projects: [allowed], tools: ['bash'] }
+  const permits = path => ceilingPermits(scope, { path, toolId: 'bash' }, createDirectoryIdentityCheck())
   assert.equal(permits(allowed), true); assert.equal(permits(child), true)
   assert.equal(permits(outside), false); assert.equal(permits(join(directory, 'missing')), false)
   const insideFile = join(child, 'inside.txt'), outsideFile = join(outside, 'outside.txt')
   await fs.writeFile(insideFile, 'inside'); await fs.writeFile(outsideFile, 'outside')
   assert.equal(permits(insideFile), true, 'ordinary files retain the ancestry of their approved directory')
   assert.equal(permits(outsideFile), false, 'an ordinary file outside the approved directory stays out of scope')
-  assert.equal(ceilingPermits(scope, { path: child, toolId: 'anybox.apply_patch' }, createDirectoryIdentityCheck()), false)
+  assert.equal(ceilingPermits(scope, { path: child, toolId: 'apply_patch' }, createDirectoryIdentityCheck()), false)
   const alias = join(allowed, 'outside-link')
   await fs.symlink(outside, alias, process.platform === 'win32' ? 'junction' : 'dir')
   assert.equal(permits(alias), false, 'a junction or symlink cannot turn an outside directory into a descendant')

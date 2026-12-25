@@ -8,6 +8,8 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import { Context } from '@nya/core'
 import { computerToolTarget } from '@anybox/computer-protocol'
+import { getToolById } from '@anybox/computer-tools/contracts'
+import { functionVersion } from '@anybox/execution-environments/bindings'
 import { createTestHarnessServerCore } from './helpers/harness-server-core.mjs'
 import { modelsError } from '@anybox/models'
 import { createLocalSqliteComponent } from '../packages/storage-sqlite/dist/sqlite.js'
@@ -77,15 +79,13 @@ test('HTTP exposes the unified tool catalog and Agent CAS settings while fixing 
   try {
     const catalog = await request(f.web, 'GET', '/tools')
     assert.equal(catalog.response.status, 200)
-    assert.deepEqual(catalog.data.map(tool => [tool.toolId, tool.definition.name]).sort(), [
-      ['codex.exec_command', 'exec_command'], ['codex.write_stdin', 'write_stdin'],
-      ['codex.apply_patch', 'apply_patch'], ['codex.view_image', 'view_image'],
-      ['claude-code.Read', 'read_file'], ['claude-code.Write', 'write_file'], ['claude-code.Edit', 'edit_file'],
-      ['claude-code.Glob', 'glob'], ['claude-code.Grep', 'grep'], ['anybox.bash', 'bash'],
-    ].sort())
+    assert.deepEqual(catalog.data.map(tool => tool.toolId).sort(), [
+      'apply_patch', 'bash', 'edit_file', 'exec_command', 'glob', 'grep', 'read_file', 'view_image', 'write_file', 'write_stdin',
+    ])
+    for (const tool of catalog.data) assert.equal(tool.toolId, tool.definition.name)
     const original = await request(f.web, 'POST', '/sessions', { projectId: f.project.id, agentId: 'assistant' })
     const initialRevision = (await request(f.web, 'GET', '/agents/assistant/tools')).data.revision
-    const toolIds = ['codex.view_image', 'claude-code.Read', 'claude-code.Edit']
+    const toolIds = ['view_image', 'read_file', 'edit_file']
     const saved = await request(f.web, 'POST', '/agents/assistant/tools', { toolIds, expectedRevision: initialRevision })
     assert.equal(saved.response.status, 200); assert.equal(saved.data.revision, initialRevision + 1)
     assert.equal((await request(f.web, 'GET', '/agents/assistant/tools')).data.agentId, 'assistant')
@@ -94,9 +94,8 @@ test('HTTP exposes the unified tool catalog and Agent CAS settings while fixing 
     assert.deepEqual(created.data.toolSelection.tools.map(tool => tool.definition.name).sort(), ['edit_file', 'read_file', 'view_image'])
     assert.deepEqual((await request(f.web, 'GET', `/sessions/${original.data.id}`)).data.toolSelection, original.data.toolSelection)
     assert.equal((await request(f.web, 'POST', '/agents/assistant/tools', { toolIds: [], expectedRevision: initialRevision })).response.status, 409)
-    for (const body of [{ toolIds: ['unknown'], expectedRevision: saved.data.revision }, { toolIds: ['codex.exec_command'], expectedRevision: saved.data.revision },
-      ...['codex.update_plan', 'claude-code.TodoWrite', 'deepseek-harness.todo_write', 'deepseek-harness.read', 'claude-code.Bash', 'anybox.apply_patch']
-        .map(toolId => ({ toolIds: [toolId], expectedRevision: saved.data.revision })),
+    for (const body of [
+      ...['unknown', 'exec_command', 'write_stdin'].map(toolId => ({ toolIds: [toolId], expectedRevision: saved.data.revision })),
       { toolIds: [], expectedRevision: saved.data.revision, extra: true }]) assert.equal((await request(f.web, 'POST', '/agents/assistant/tools', body)).response.status, 400)
     const cleared = await request(f.web, 'POST', '/agents/assistant/tools', { toolIds: [], expectedRevision: saved.data.revision })
     assert.equal(cleared.response.status, 200)
@@ -673,24 +672,25 @@ test('harness server HTTP Apply Patch events bound Unicode previews and preserve
   } finally { await web.close() }
 })
 
-test('HTTP preserves the workspace tool name recorded before or after a rename with the same grant ID', async () => {
+test('HTTP resolves the workspace alias of a granted patch tool and bounds its preview', async () => {
   const unit = { attachmentId: 'remote', unitId: 'server', epoch: 1 }
-  const tool = { environmentId: 'computer', targetId: computerToolTarget(unit), toolId: 'codex.apply_patch' }
-  const names = ['workspace2__codex_apply_patch', 'workspace2__apply_patch']
+  const tool = { environmentId: 'computer', targetId: computerToolTarget(unit), toolId: 'apply_patch', version: functionVersion(getToolById('apply_patch')) }
+  const name = 'workspace2__apply_patch'
   const patch = 'a'.repeat(3000)
   const web = await startHarnessServerHttp({
     getRun: async () => ({ units: { workspaces: [{ unit, path: '/srv/shop', name: '预发布' }] } }),
-    getRunEnvironmentAccess: async id => ({ functions: [{ name: names[Number(id)], grant: { tool } }] }),
-    getRunEvents: async id => [{ seq: 1, kind: 'tool-started', call: { id: 'patch', name: names[Number(id)], arguments: { patch } } }],
+    getRunEnvironmentAccess: async id => ({ functions: [{ name, grant: { tool: id === 'custom' ? { ...tool, version: 'custom' } : tool } }] }),
+    getRunEvents: async () => [{ seq: 1, kind: 'tool-started', call: { id: 'patch', name, arguments: { patch } } }],
   })
   try {
-    const [old] = (await request(web, 'GET', '/runs/0/events')).data
-    const [current] = (await request(web, 'GET', '/runs/1/events')).data
-    assert.equal(old.workspace.originalName, 'codex_apply_patch')
-    assert.equal(old.arguments.patch, patch)
-    assert.equal(current.workspace.originalName, 'apply_patch')
-    assert.equal(current.patchTruncated, true)
-    assert.equal(current.arguments.patch.length, 2048)
+    const [event] = (await request(web, 'GET', '/runs/run/events')).data
+    assert.equal(event.workspace.originalName, 'apply_patch')
+    assert.deepEqual(event.environmentTool, tool)
+    assert.equal(event.patchTruncated, true)
+    assert.equal(event.arguments.patch.length, 2048)
+    const [custom] = (await request(web, 'GET', '/runs/custom/events')).data
+    assert.equal(custom.workspace, undefined)
+    assert.equal(custom.arguments.patch, patch)
   } finally { await web.close() }
 })
 

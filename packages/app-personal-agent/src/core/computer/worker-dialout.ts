@@ -3,7 +3,7 @@ import type { JsonValue } from '@anybox/models'
 import { fullScope } from '../unit/domain.js'
 import type { UnitAttachment } from '../unit/domain.js'
 import { unitAuthorization } from '../unit/domain.js'
-import { transportLimits, unitCapabilitiesHeader } from '../unit/transport-domain.js'
+import { transportLimits } from '../unit/transport-domain.js'
 import type { UnitReply, UnitRequest } from '../unit/transport-domain.js'
 import { unitApiUrl, validateComputerCeiling, validateHarnessUrl, workerContractVersion } from './worker-attachments-domain.js'
 import type { WorkerAttachment } from './worker-attachments-domain.js'
@@ -146,9 +146,9 @@ export function createWorkerDialoutComponent(options: WorkerDialoutOptions = {})
       loop.done = (async () => {
         info = await worker.info()
         // V2 contains Unicode descriptions and schemas; it cannot fit into a bounded ASCII header.
-        const pollRequest = info.toolManifest?.schemaVersion === 2
+        const pollRequest = info.toolManifest
           ? { method: 'POST' as const, headers, body: JSON.stringify({ computerTools: info.toolManifest }) }
-          : { method: 'GET' as const, headers: info.toolManifest ? { ...headers, [unitCapabilitiesHeader]: JSON.stringify({ computerTools: info.toolManifest }) } : headers }
+          : { method: 'GET' as const, headers }
         let backoff = 1_000
         while (!abort.signal.aborted) {
           try {

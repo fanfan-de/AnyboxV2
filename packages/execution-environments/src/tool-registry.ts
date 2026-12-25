@@ -55,7 +55,6 @@ export function createToolRegistry(generation: string, configure: (registry: Too
         const [descriptor] = createToolEnvironmentCatalog([entry]).environments
         const capturedCatalog = {
           descriptor: descriptor!,
-          ...(catalog.grantDescriptor ? { grantDescriptor: catalog.grantDescriptor } : {}),
           ...(catalog.historyTools ? { historyTools: structuredClone(catalog.historyTools) } : {}),
           ...(catalog.validateSelection ? { validateSelection: catalog.validateSelection.bind(catalog) } : {}),
         }
@@ -103,7 +102,7 @@ export function createToolRegistry(generation: string, configure: (registry: Too
     inject, trustedConfigurationEnvironmentIds, runtime,
     describe(deps: Dependencies) {
       const catalog = catalogFor(deps)
-      return { catalog, bindings: createFunctionBindings(catalog.environments, generation, catalog.targets, contextual, discovered, catalog.grantKey) }
+      return { catalog, bindings: createFunctionBindings(catalog.environments, generation, catalog.targets, contextual, discovered) }
     },
   })
 }

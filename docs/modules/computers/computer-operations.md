@@ -22,9 +22,9 @@ createComputerOperationsComponent(inputs, options?) 安装 Authority 根的 harn
 | recoverCancelledRuns(excludeRunIds) | 协调终态 Run 的耐久取消及清理，排除 RunRuntime 已接手的目标作用域 |
 | openRun({runId,runOwnerEpoch?,imageInput?,unit?,workspaceBindingId?}) | 同步建立本代观察 scope，不激活实例；`unit` 是 Run 固定的 Computer 附着引用，缺省按本机附着 `local:computer` 解释 |
 
-scope 提供 execute(id)、cancel()、close()。cancel 先提交持久取消，再协调实际退出；即使协议恢复失败也可终止原 worker scope。资源类型由 Computer 自己管理，不向通用环境注册表暴露 hasProcesses() 探测。OwnedCall.done 证明本地观察退出；worker 实际退出另由耐久事实证明。整批工具先按接受时声明校验；Session 接纳时再次复核 ID、版本及 definition。模型 operation 和旧会话兼容的计划工具不创建 computer 声明。
+scope 提供 execute(id)、cancel()、close()。cancel 先提交持久取消，再协调实际退出；即使协议恢复失败也可终止原 worker scope。资源类型由 Computer 自己管理，不向通用环境注册表暴露 hasProcesses() 探测。OwnedCall.done 证明本地观察退出；worker 实际退出另由耐久事实证明。整批工具先按接受时声明校验；Session 接纳时再次复核 ID、版本及 definition。模型 operation 不创建 computer 声明。
 
-工作区别名在接纳时还原为目标的原始工具定义，worker 按自己本次启动的目录检查版本、参数和定义。只有与内置工具的 ID、版本、定义完全一致的契约才使用旧进程句柄或退役计划工具的兼容处理。恢复时以已接纳声明为准。
+工作区别名在接纳时还原为目标的原始工具定义，worker 按自己本次启动的目录检查版本、参数和定义。只有与内置进程工具的 ID、版本、定义完全一致的契约才使用进程句柄映射。恢复时以已接纳声明为准。
 
 声明保存 operation/session/run/project、工具契约/参数、workspaceId/revision 和资源规格；显式字段规范化 JSON 后计算 SHA-256。v1 声明的摘要不含授权与实际 WorkspaceBinding。v2 摘要还包含固定的项目工作区及附着身份。新旧声明的 owner epoch 均随所有权提升独立更新。同 ID 同摘要复用原声明，冲突拒绝。首次置位时把 Run 的 Computer 附着引用写入 scope；每个新工具声明进入 starting 前在同一事务经单元附着账本复核引用仍为 approved、epoch 相同且批准的 `scope.tools` 包含该 toolId，空工具选择拒绝全部新工具。项目目录身份由 worker 用自身文件系统解析，同时核对批准 scope 与设备 ceiling，允许显式授权别名对应的 canonical 目录；Authority 不按自己的平台或 lexical 路径重复推断。撤销、收紧或超出批准工具范围的新声明以 `tool-unavailable` 失败，已置位的操作、取消与 close-scope 继续到退出。恢复的 authorizeRun、recoverCancelledRuns 与控制声明都使用 scope 保存的附着。
 
@@ -48,7 +48,7 @@ scope 关闭失败但已保存原清理观察时，result 保留部分输出/退
 
 `openRun({ runId, workspaceBindingId, unit, runOwnerEpoch })` 只持有该工作区的资源。父 Run 提升所有权或登记取消时，事务更新其已经取得的全部 scope。每个 scope 分别检查既有操作是否已派发，等待自身进程与控制操作退出并释放已证明可释放的工作区和实例。如果一个目标失联或退出未知，其他已关闭目标仍可释放自身占用。恢复按原目标、原 scope 和原操作 ID 查回。新工作区声明丢失回执且 worker 查无原记录时保留未知结果。
 
-在多工作区 Run 中，执行端把模型使用的 `session_id` 与该工作区的原始 worker 进程编号持久关联。调用 `codex.write_stdin` 时在同一作用域查找映射。同一进程编号出现在两台设备时分别解析。正常关闭与清理失败的部分回执均使用相同的句柄。首次在退出回执出现的进程也取得独立句柄，重新观察时沿用已保存的身份。旧单目标进程句柄继续按原编号使用。
+在多工作区 Run 中，执行端把模型使用的 `session_id` 与该工作区的原始 worker 进程编号持久关联。调用 `write_stdin` 时在同一作用域查找映射。同一进程编号出现在两台设备时分别解析。正常关闭与清理失败的部分回执均使用相同的句柄。首次在退出回执出现的进程也取得独立句柄，重新观察时沿用已保存的身份。旧单目标进程句柄继续按原编号使用。
 
 ## 迁移、取消与关闭
 

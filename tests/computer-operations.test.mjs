@@ -7,7 +7,6 @@ import { tmpdir } from 'node:os'
 import { randomUUID, createHash } from 'node:crypto'
 import sharp from 'sharp'
 import { Context } from '@nya/core'
-import { historicalComputerTools } from '@anybox/computer-tools/contracts'
 import { createLocalSqliteComponent } from '../packages/storage-sqlite/dist/sqlite.js'
 import { createProjectComponent } from '../packages/app-harness/dist/core/project/component.js'
 import { createImageAssetsComponent } from '../packages/app-harness/dist/core/image/component.js'
@@ -57,7 +56,7 @@ async function fixture(t, { multi = false } = {}) {
     } finally { await rm(directory, { recursive: true, force: true }) }
   })
   const accept = (operationId, runId = 'run', toolRequest = request(operationId)) => db.transaction(tx => ops.acceptIn(tx,
-    { operationId, runId, sessionId: 'session', projectId: project.id, request: toolRequest, tool: getToolById('anybox.bash') }))
+    { operationId, runId, sessionId: 'session', projectId: project.id, request: toolRequest, tool: getToolById('bash') }))
   const executor = (execute = () => immediate(observation), close = () => immediate({ processes: [] })) => ({
     execute(req, binding) { events.executions.push({ req, binding }); return execute(req, binding) }, hasProcesses: () => false, close,
   })
@@ -80,8 +79,8 @@ test('two workspace scopes isolate process handles, owner recovery and close rec
     return f.db.transaction(tx => f.ops.acceptIn(tx, { ...fields(unit), workspaceBindingRevision: 1, operationId: id, projectId: f.project.id,
       sessionId: 'session', runOwnerEpoch: epoch, tool, request: { id, name: tool.definition.name, arguments: args } }))
   }
-  const first = await submit('first', primary, 'codex.exec_command', { cmd: 'echo first' })
-  const second = await submit('second', secondary, 'codex.exec_command', { cmd: 'echo second' })
+  const first = await submit('first', primary, 'exec_command', { cmd: 'echo first' })
+  const second = await submit('second', secondary, 'exec_command', { cmd: 'echo second' })
   assert.notEqual(first.declaration.runId, second.declaration.runId)
   assert.deepEqual(first.declaration.workspaceScope.parentRunId, runId)
   const info = f.worker.service.info.bind(f.worker.service)
@@ -93,9 +92,9 @@ test('two workspace scopes isolate process handles, owner recovery and close rec
   const a = await joined(scopeA.execute('first')), b = await joined(scopeB.execute('second'))
   assert.notEqual(a.result.session_id, b.result.session_id, 'equal worker numbers become distinct model-visible handles')
   assert.deepEqual(f.events.executions.map(call => call.binding.path), [f.project.path, '/other'])
-  await assert.rejects(submit('wrong', secondary, 'codex.write_stdin', { session_id: a.result.session_id }), { category: 'invalid-tool-request' })
+  await assert.rejects(submit('wrong', secondary, 'write_stdin', { session_id: a.result.session_id }), { category: 'invalid-tool-request' })
   assert.equal(await f.ops.get('wrong'), undefined)
-  const correct = await submit('right', secondary, 'codex.write_stdin', { session_id: b.result.session_id })
+  const correct = await submit('right', secondary, 'write_stdin', { session_id: b.result.session_id })
   assert.equal(correct.declaration.request.arguments.session_id, 1)
   assert.equal((await joined(scopeB.execute('right'))).result.session_id, b.result.session_id)
   const exitA = await joined(scopeA.close())
@@ -116,7 +115,7 @@ test('a workspace preserves translated process handles in partial cleanup result
   const f = await fixture(t, { multi: true })
   const unit = (await f.root.get('harness.unit-attachments').local('computer')).binding
   const target = { runId: 'partial-cleanup', workspaceBindingId: f.project.id, unit }
-  const tool = getToolById('codex.exec_command'), rawId = 41
+  const tool = getToolById('exec_command'), rawId = 41
   const op = await f.db.transaction(tx => f.ops.acceptIn(tx, { ...target, workspaceBindingRevision: 1, operationId: 'start-process',
     projectId: f.project.id, sessionId: 'session', tool, request: { id: 'start-process', name: tool.definition.name, arguments: { cmd: 'echo value' } } }))
   const info = f.worker.service.info.bind(f.worker.service)
@@ -144,7 +143,7 @@ test('a workspace declaration cannot dispatch through an older worker', async t 
   const f = await fixture(t, { multi: true })
   const unit = (await f.root.get('harness.unit-attachments').local('computer')).binding
   const target = { runId: 'scoped', workspaceBindingId: f.project.id, unit }
-  const tool = getToolById('anybox.bash')
+  const tool = getToolById('bash')
   await f.db.transaction(tx => f.ops.acceptIn(tx, { ...target, workspaceBindingRevision: 1, operationId: 'old-worker', projectId: f.project.id,
     sessionId: 'session', tool, request: request('old-worker') }))
   const scope = f.ops.openRun(target)
@@ -161,7 +160,7 @@ test('a worker boot change detected before first dispatch closes the workspace w
   const target = { runId: 'replaced', workspaceBindingId: f.project.id, unit }, info = f.worker.service.info.bind(f.worker.service)
   f.worker.service.info = async () => ({ ...await info(), bootId: 'replacement-boot', workspaceScopeVersion: 1 })
   const op = await f.db.transaction(tx => f.ops.acceptIn(tx, { ...target, workspaceBindingRevision: 1, operationId: 'preflight',
-    projectId: f.project.id, sessionId: 'session', tool: getToolById('anybox.bash'), request: request('preflight') }))
+    projectId: f.project.id, sessionId: 'session', tool: getToolById('bash'), request: request('preflight') }))
   const scope = f.ops.openRun(target)
   await assert.rejects(joined(scope.execute('preflight')), { code: 'worker-instance-replaced' })
   assert.equal((await f.ops.get('preflight')).state, 'failed')
@@ -175,7 +174,7 @@ for (const received of ['lost reply', 'acknowledged queued operation']) test(`a 
   const unit = (await f.root.get('harness.unit-attachments').local('computer')).binding
   const target = { runId: 'orphan', workspaceBindingId: f.project.id, unit }
   const { declaration } = await f.db.transaction(tx => f.ops.acceptIn(tx, { ...target, workspaceBindingRevision: 1, operationId: 'lost',
-    projectId: f.project.id, sessionId: 'session', tool: getToolById('anybox.bash'), request: request('lost') }))
+    projectId: f.project.id, sessionId: 'session', tool: getToolById('bash'), request: request('lost') }))
   const info = f.worker.service.info.bind(f.worker.service), submit = f.worker.service.submit.bind(f.worker.service)
   f.worker.service.info = async () => ({ ...await info(), workspaceScopeVersion: 1 })
   let sent = 0
@@ -222,7 +221,7 @@ test('operation declaration and resource demand roll back together; hashes exclu
   const f = await fixture(t)
   await assert.rejects(f.db.transaction(tx => {
     f.ops.acceptIn(tx, { operationId: 'rollback', runId: 'run', sessionId: 'session', projectId: f.project.id,
-      request: request(), tool: getToolById('anybox.bash') })
+      request: request(), tool: getToolById('bash') })
     throw new Error('abort admission')
   }), /abort admission/)
   assert.equal(await f.ops.get('rollback'), undefined)
@@ -332,7 +331,7 @@ test('a mismatched owner cannot dispatch, and live process references keep their
   const processResult = { name: 'exec_command', result: { session_id: 42, output: 'partial' } }
   const scope = f.openRun({ runId: 'process', execution: { ...f.executor(() => immediate(processResult)), hasProcesses: () => true } })
   await f.db.transaction(tx => f.ops.acceptIn(tx, { operationId: 'process-op', runId: 'process', sessionId: 'session', projectId: f.project.id,
-    request: { id: 'process-call', name: 'exec_command', arguments: { cmd: 'long process' } }, tool: getToolById('codex.exec_command') }))
+    request: { id: 'process-call', name: 'exec_command', arguments: { cmd: 'long process' } }, tool: getToolById('exec_command') }))
   await joined(scope.execute('process-op'))
   const operation = await f.ops.get('process-op')
   assert.equal(operation.processRef.sessionId, 42)
@@ -382,8 +381,7 @@ test('component reconstruction preserves uncertain execution facts and never rep
 
 test('migration of a v3 single-target scope preserves its identity, digest, process number and close receipt', async t => {
   const f = await fixture(t), runId = 'legacy-run', id = 'legacy-exec'
-  const tool = historicalComputerTools.find(tool => tool.toolId === 'codex.exec_command')
-  assert.equal(tool.definition.name, 'codex_exec_command')
+  const tool = getToolById('exec_command')
   const original = await f.db.transaction(tx => f.ops.acceptIn(tx, { runId, operationId: id, projectId: f.project.id, sessionId: 'legacy-session',
     tool, request: { id, name: tool.definition.name, arguments: { cmd: 'echo legacy' } } }))
   const observation = { name: tool.definition.name, result: { session_id: 52, output: 'legacy' } }
@@ -422,19 +420,13 @@ test('migration of a v3 single-target scope preserves its identity, digest, proc
   } finally { await next.fiber.dispose() }
 })
 
-test('Run intent and ComputerOperation admission share the Session transaction; model and historical plan Runs leave computer idle', async t => {
+test('Run intent and ComputerOperation admission share the Session transaction; model-only Runs leave computer idle', async t => {
   const f = await fixture(t)
   await f.root.installComponent(createProjectFilesComponent(inputs))
   await f.root.installComponent(createSessionComponent(inputs, [{ id: 'assistant' }]))
   const sessions = f.root.get('harness.sessions'), records = f.root.get('harness.session-runs')
-  const historicalSelection = { schemaVersion: 1, tools: ['anybox.bash', 'codex.update_plan'].map(toolId => {
-    const tool = getToolById(toolId)
-    return { toolId, version: tool.version, definition: tool.definition }
-  }) }
-  await f.db.transaction(tx => tx.execute(`INSERT INTO harness_sessions
-    (id, project_id, agent_id, created_at, model_id, history_mode, tool_selection_json) VALUES (?, ?, ?, ?, ?, ?, ?)`,
-    ['historical-session', f.project.id, 'assistant', 'now', null, 'native-local-v1', JSON.stringify(historicalSelection)]))
-  const session = await sessions.getSession('historical-session'), snapshot = modelSnapshot()
+  await sessions.setAgentTools('assistant', { toolIds: ['bash'], expectedRevision: 0 })
+  const session = await sessions.createSession(f.project.id, 'assistant'), snapshot = modelSnapshot()
   const selection = session.toolSelection
   const initialization = { schemaVersion: 2, prompts: [], tools: selection.tools.map(tool => tool.definition), toolContractVersion: 'tool-library-v1', toolSelection: selection }
   f.root.provide('tools.bash', { execute(input) { f.events.executions.push(input); return immediate(observation.result) } })
@@ -456,7 +448,6 @@ test('Run intent and ComputerOperation admission share the Session transaction; 
     return runtime.wait(id)
   }
   assert.equal((await run('model')).status, 'completed')
-  assert.equal((await run('plan', [{ id: 'plan-call', name: 'codex_update_plan', arguments: { plan: [{ step: 'Task', status: 'pending' }] } }])).status, 'completed')
   assert.equal(f.events.activations, 0)
   assert.deepEqual(await f.computers.list(), [])
   assert.equal(await f.root.get('harness.workspaces').getForProject(f.project.id), undefined)
@@ -491,7 +482,7 @@ test('Run intent and ComputerOperation admission share the Session transaction; 
   assert.equal(intent.status, 'value')
   assert.equal(f.events.executions[0].workspacePath, f.project.path)
   assert.equal(f.events.activations, 1)
-  assert.equal((await f.ops.get(operations[0].operation_id)).declaration.tool.toolId, 'anybox.bash')
+  assert.equal((await f.ops.get(operations[0].operation_id)).declaration.tool.toolId, 'bash')
 })
 
 

@@ -61,12 +61,12 @@ test('worker attachment rules are pure: harness URLs, ceilings and records', () 
   assert.equal(validateHarnessUrl('https://harness.example.com/anybox/'), 'https://harness.example.com/anybox')
   assert.equal(validateHarnessUrl('http://127.0.0.1:3001'), 'http://127.0.0.1:3001')
   for (const value of ['http://harness.example.com', 'https://user:pw@h.example', 'https://h.example/?x=1', 'ftp://h.example', '', 'not a url']) assert.throws(() => validateHarnessUrl(value), { code: 'worker-attachment-invalid' }, value)
-  const ceiling = { kind: 'computer', projects: ['/work/app'], tools: ['anybox.bash'] }
-  assert.equal(ceilingPermits(ceiling, { path: '/work/app', toolId: 'anybox.bash' }), true)
-  assert.equal(ceilingPermits(ceiling, { path: '/work/app/sub', toolId: 'anybox.bash' }), true)
-  assert.equal(ceilingPermits(ceiling, { path: '/work/application', toolId: 'anybox.bash' }), false)
-  assert.equal(ceilingPermits(ceiling, { path: '/work/app', toolId: 'codex.apply_patch' }), false)
-  assert.equal(ceilingPermits(fullScope('computer'), { path: '/anywhere', toolId: 'codex.exec_command' }), true)
+  const ceiling = { kind: 'computer', projects: ['/work/app'], tools: ['bash'] }
+  assert.equal(ceilingPermits(ceiling, { path: '/work/app', toolId: 'bash' }), true)
+  assert.equal(ceilingPermits(ceiling, { path: '/work/app/sub', toolId: 'bash' }), true)
+  assert.equal(ceilingPermits(ceiling, { path: '/work/application', toolId: 'bash' }), false)
+  assert.equal(ceilingPermits(ceiling, { path: '/work/app', toolId: 'apply_patch' }), false)
+  assert.equal(ceilingPermits(fullScope('computer'), { path: '/anywhere', toolId: 'exec_command' }), true)
   const local = localWorkerAttachment('t0')
   assert.equal(local.attachmentId, 'local:computer'); assert.equal(local.state, 'approved'); assert.deepEqual(local.ceiling, fullScope('computer'))
   assert.throws(() => validateWorkerAttachment({ ...local, ceiling: { kind: 'computer', projects: ['relative'], tools: 'all' } }), { code: 'worker-attachment-invalid' })
@@ -89,8 +89,8 @@ test('a worker serves a remote harness server through dial-out under the device 
   assert.deepEqual(await local.control.listAttachments(), [])
 
   // Attach: the harness server owner issues a code; the device owner consumes it with a ceiling narrower than the request is allowed to exceed.
-  const ceiling = { kind: 'computer', projects: [allowed], tools: ['anybox.bash'] }
-  const issued = await (await remote.owner('POST', '/units/attach-codes', { unitKind: 'computer', scope: { kind: 'computer', projects: [allowed], tools: ['anybox.bash'] } })).json()
+  const ceiling = { kind: 'computer', projects: [allowed], tools: ['bash'] }
+  const issued = await (await remote.owner('POST', '/units/attach-codes', { unitKind: 'computer', scope: { kind: 'computer', projects: [allowed], tools: ['bash'] } })).json()
   await assert.rejects(local.control.consumeAttachCode({ harnessUrl: remote.web.url, code: 'wrong', ceiling }), { code: 'unit-code-invalid' })
   await assert.rejects(local.control.consumeAttachCode({ harnessUrl: 'http://192.0.2.1', code: issued.code, ceiling }), { code: 'worker-attachment-invalid' })
   const attached = await local.control.consumeAttachCode({ harnessUrl: remote.web.url, code: issued.code, ceiling })
@@ -138,17 +138,17 @@ test('a worker serves a remote harness server through dial-out under the device 
       request: { id: `call-${operationId}`, name: entry.definition.name, arguments: args }, workspaceId: 'workspace', workspaceRevision: 0, computerId: 'remote', spec: { providerId: 'remote', platform: process.platform, architecture: process.arch } }
     return { ...owner, operationId, kind: 'tool', declaration, declarationDigest: computerDeclarationDigest(declaration), binding: binding(path), workerBootId: worker.endpoint.bootId }
   }
-  await assert.rejects(request('submit', tool('outside', 'anybox.bash', { command: 'touch escaped' }, other)), { code: 'worker-scope-rejected' })
-  await assert.rejects(request('submit', tool('patch', 'codex.apply_patch', { patch: '*** Begin Patch\n*** End Patch\n' }, allowed)), { code: 'worker-scope-rejected' })
+  await assert.rejects(request('submit', tool('outside', 'bash', { command: 'touch escaped' }, other)), { code: 'worker-scope-rejected' })
+  await assert.rejects(request('submit', tool('patch', 'apply_patch', { patch: '*** Begin Patch\n*** End Patch\n' }, allowed)), { code: 'worker-scope-rejected' })
   if (process.platform === 'win32') {
     assert.deepEqual(await request('query', { query: { kind: 'stat', path: allowed.toUpperCase() } }), { kind: 'stat', directory: true, canonical: allowed }, 'case aliases use actual filesystem identity')
     const escape = join(allowed, 'outside-junction')
     await symlink(other, escape, 'junction')
     await assert.rejects(request('query', { query: { kind: 'stat', path: escape } }), { code: 'worker-scope-rejected' })
-    await assert.rejects(request('submit', tool('junction-outside', 'anybox.bash', { command: 'touch escaped' }, escape)), { code: 'worker-scope-rejected' })
+    await assert.rejects(request('submit', tool('junction-outside', 'bash', { command: 'touch escaped' }, escape)), { code: 'worker-scope-rejected' })
   }
   await assert.rejects(readFile(join(other, 'escaped')), { code: 'ENOENT' })
-  const run = tool('inside', 'anybox.bash', { command: nodeCommand("const value = 'remote ' + process.cwd(); require('node:fs').writeFileSync('marker.txt', value); process.stdout.write(value)", true) }, allowed)
+  const run = tool('inside', 'bash', { command: nodeCommand("const value = 'remote ' + process.cwd(); require('node:fs').writeFileSync('marker.txt', value); process.stdout.write(value)", true) }, allowed)
   const accepted = await request('submit', run)
   assert.equal(accepted.state, 'queued'); assert.equal(typeof accepted.receipt, 'string')
   let fact = accepted
@@ -231,7 +231,7 @@ test('one worker independently owns loopback and dial-out workspaces of one Run'
   const attached = await local.control.consumeAttachCode({ harnessUrl: remote.web.url, code, ceiling: scope })
   await until(() => remote.transport.connection(attached.attachmentId)?.connected, 'worker dial-out')
   const byRemote = (kind, data) => remote.transport.request(attached.attachmentId, { kind, payload: data })
-  const boot = worker.endpoint.bootId, tool = getToolById('anybox.bash')
+  const boot = worker.endpoint.bootId, tool = getToolById('bash')
   const makeTarget = async (id, attachmentId, unitId, call) => {
     const workspaceScope = { parentRunId: 'shared-run', bindingId: id, attachmentId, unitId, unitEpoch: 1 }
     const runId = computerWorkspaceScopeId(workspaceScope)

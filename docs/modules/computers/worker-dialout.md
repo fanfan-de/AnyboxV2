@@ -16,7 +16,7 @@
 
 ## 轮询循环
 
-每条循环持有附着凭证和实例身份。worker 在本次启动时取得 `info.toolManifest`，以 [Computer 轮询协议](../units/unit-transport.md)发送完整目录。描述和参数可以包含 Unicode，无须经过 HTTP 请求头或 URL。重启后重新读取本次启动的目录，显式空列表会替换以前的工具。部署时先升级接收轮询的执行端，旧 worker 可继续使用 GET。
+每条循环持有附着凭证和实例身份。worker 在本次启动时取得 `info.toolManifest`，以 [Computer 轮询协议](../units/unit-transport.md)发送完整目录。描述和参数可以包含 Unicode，无须经过 HTTP 请求头或 URL。重启后重新读取本次启动的目录，显式空列表会替换以前的工具。有目录时使用 POST 轮询，未提供目录时使用 GET。
 
 领取到的每个请求独立执行并各自 `POST …/replies` 回传，长 `get` 不阻塞后续 `submit`。请求种类只有 `info`、`claim`、`submit`、`get`、`query`；授权字段 `attachmentId` 一律由投递该请求的附着决定，载荷里的值被覆盖；`shutdown` 等其他种类回复 `worker-request-unsupported`。`get` 带 `known: { state, receipt }` 时在本地每 50 毫秒复查，直到状态或 receipt 变化、进入终态或超过 `getWaitMs` 才回复，减少跨网络往返。
 

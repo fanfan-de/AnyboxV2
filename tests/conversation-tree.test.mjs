@@ -387,7 +387,7 @@ test('restart interrupts multiple active Runs independently while retaining thei
     await root.installComponent(createSessionComponent(inputs, agents))
     const project = await root.get(projectServiceKey).openProject(directory)
     const state = root.get(sessionRunServiceKey), sessions = root.get(sessionServiceKey)
-    await sessions.setAgentTools('assistant', { toolIds: ['anybox.bash'], expectedRevision: 0 })
+    await sessions.setAgentTools('assistant', { toolIds: ['bash'], expectedRevision: 0 })
     const session = await sessions.createSession(project.id, 'assistant')
     const f = { records: state, session, sessions }
     await accepted(f, 'seed', null, { schemaVersion: 2, prompts: [], toolContractVersion: 'tool-library-v1', toolSelection: session.toolSelection,

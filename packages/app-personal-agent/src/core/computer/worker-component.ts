@@ -93,13 +93,11 @@ export function createComputerWorkerExecutorComponent(identity: { readonly worke
   [processToolsServiceKey]: ProcessToolsPort; [fileToolsServiceKey]: FileToolsPort; [imageAssetsServiceKey]: ImageAssetsPort
   [workerAttachmentsServiceKey]: WorkerAttachmentsPort
 }> {
-  const { bundled, native, toolManifest, historicalTools } = createWorkerToolset(tools,
+  const { bundled, native, toolManifest } = createWorkerToolset(tools,
     tools === undefined ? { runtimeDirectory: resolveRuntimeDirectory() } : undefined)
-  // An ID can have several frozen definitions. Custom workers never inherit bundled history.
-  const catalog = [...toolManifest.tools, ...historicalTools]
   const checkTool = (declaration: ComputerDeclaration) => {
     const { request } = declaration
-    const tool = catalog.find(candidate => candidate.toolId === declaration.tool?.toolId && candidate.version === declaration.tool.version &&
+    const tool = toolManifest.tools.find(candidate => candidate.toolId === declaration.tool?.toolId && candidate.version === declaration.tool.version &&
       candidate.definition.name === request?.name && isDeepStrictEqual(candidate.definition, declaration.tool.definition))
     if (!tool) throw workerError('worker-scope-rejected')
     if (typeof request.id !== 'string' || !request.id.trim() || request.id.length > 256 || request.id.includes('\0')) throw workerError('worker-invalid')
@@ -240,7 +238,7 @@ export function createComputerWorkerExecutorComponent(identity: { readonly worke
           const observation = json(await joined(call))
           const value = observation as unknown as { result?: { session_id?: unknown }; images?: readonly WorkerImage['ref'][] }
           let processRef: ProcessRef | undefined
-          if (bundled && submission.declaration!.tool.toolId === 'codex.exec_command' && Number.isSafeInteger(value.result?.session_id)) {
+          if (bundled && submission.declaration!.tool.toolId === 'exec_command' && Number.isSafeInteger(value.result?.session_id)) {
             processRef = { processId: `${identity.bootId}:${submission.runId}:${String(value.result!.session_id)}`, runId: submission.runId,
               sessionId: Number(value.result!.session_id), computerInstanceId: submission.binding!.computerInstanceId, instanceGeneration: submission.binding!.instanceGeneration }
           }

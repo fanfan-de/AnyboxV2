@@ -208,7 +208,7 @@ test('an in-flight Apply Patch intent is interrupted on restart without replayin
   let second
   t.after(async () => { await second?.root.fiber.dispose(); await first.root.fiber.dispose(); rmSync(directory, { recursive: true, force: true }) })
   const project = await first.projects.openProject(directory)
-  await first.sessions.setAgentTools('assistant', { toolIds: ['codex.apply_patch'], expectedRevision: 0 })
+  await first.sessions.setAgentTools('assistant', { toolIds: ['apply_patch'], expectedRevision: 0 })
   const session = await first.sessions.createSession(project.id, 'assistant')
   await registerNativeRun(first.records, 'r', { sessionId: session.id, parentNodeId: null, input: 'edit', idempotencyKey: 'one' }, 'old', [],
     modelSnapshot(), { schemaVersion: 2, prompts: [], toolContractVersion: 'tool-library-v1', toolSelection: session.toolSelection,

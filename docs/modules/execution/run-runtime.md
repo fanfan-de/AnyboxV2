@@ -39,7 +39,7 @@ RunRuntime 独占每个已接管 Run 的 program、在途操作、取消控制�
 
 Runtime 先保存完整恢复批次与 operation ID，再按 Session 固定的[环境快照](../../tool-environments.md)路由。新目标在持久工具意图前登记作用域准入。纯环境目录校验精确声明，`bind` 生成本代执行注册表。各应用组合根将确切目标的解析委托给环境适配器。Computer 工具的 Session 意图、声明及资源需求在同一业务事务同步接纳到 Computer Operations。目录、注册表与历史适配复用现有应用组件。
 
-Computer 适配在本轮依赖快照内创建，惰性打开原观察 scope；Operations 按需准备确切实例和工作区 binding，再提交独立 worker。Computer 工具使用固定 workspacePath，长进程存活期间 scope 保留实例 pin 和工作区 reservation。模型和旧会话兼容计划工具不激活 computer。worker 保存接纳凭证、原结果与实际退出，确认丢失重查同 ID/摘要，不重复派发副作用。
+Computer 适配在本轮依赖快照内创建，惰性打开原观察 scope；Operations 按需准备确切实例和工作区 binding，再提交独立 worker。Computer 工具使用固定 workspacePath，长进程存活期间 scope 保留实例 pin 和工作区 reservation。模型调用不激活 computer。worker 保存接纳凭证、原结果与实际退出，确认丢失重查同 ID/摘要，不重复派发副作用。
 
 取消先启动环境 scope 的取消，再同时等待在途调用退出，防止等待依赖环境取消才能释放的调用。所有已打开环境都必须完成 close 的实际退出；部分结果与退出错误分别保存。新初始化 v3 固定环境与精确工具定义；已有观察直接复用，有意图而无观察的调用仅向声明支持原操作查询的环境传递 `resuming: true`。未声明或未知结果均不重新执行。恢复中出现的新清理失败优先于之前保存的成功提案。
 

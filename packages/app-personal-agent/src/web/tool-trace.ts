@@ -106,8 +106,8 @@ export function toolTrace(run: Pick<RunView, 'status'>, events: readonly RunEven
         for (const call of calls) {
           if (!isLibraryToolTrace(call)) continue
           const name = call.name
-          const stdin = name === 'write_stdin' || name === 'codex_write_stdin'
-          if (!isBuiltinLibraryTool(name, call) || !stdin && name !== 'exec_command' && name !== 'codex_exec_command') continue
+          const stdin = name === 'write_stdin'
+          if (!isBuiltinLibraryTool(name, call) || !stdin && name !== 'exec_command') continue
           const value = resultObject(call.result)
           const sessionId = stdin ? call.arguments.session_id : value.session_id
           if (sessionId !== closed.sessionId) continue

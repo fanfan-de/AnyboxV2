@@ -25,7 +25,7 @@ function directoryOf(capabilities: JsonValue | undefined) {
     ? (capabilities as Readonly<Record<string, JsonValue>>).computerTools : undefined
 }
 
-/** Null means an explicitly invalid report; absence alone permits legacy discovery. */
+/** Null means an explicitly invalid report; an unobserved local worker can use the bundled directory. */
 export function currentComputerManifest(unit: UnitAttachment, localInfo?: ObservedWorkerInfo,
   connection?: UnitConnection): ComputerToolManifest | null | undefined {
   if (unit.unitKind !== 'computer' || unit.state !== 'approved') return null
@@ -36,9 +36,8 @@ export function currentComputerManifest(unit: UnitAttachment, localInfo?: Observ
   } else if (connection) {
     if (connection.attachmentId !== unit.attachmentId || connection.unitId !== unit.unitId) return null
     raw = directoryOf(connection.capabilities)
-    // A legacy boot must never inherit an earlier boot's native tools.
-    const previous = directoryOf(unit.capabilities)
-    if (raw === undefined && previous && typeof previous === 'object' && 'schemaVersion' in previous && previous.schemaVersion === 2) return null
+    // A connected worker must report its own directory for this boot.
+    if (raw === undefined) return null
   } else {
     raw = directoryOf(unit.capabilities)
   }

@@ -44,7 +44,7 @@ export function createWorkerExecution(input: {
       if (executor === 'bash') return map(input.bash.execute({ ...target, command: String(args.command) }), result => ({ name, result: JSON.parse(JSON.stringify(result)) as JsonValue }))
       if (executor === 'processes') {
         const adapted = adaptProcessToolCall(name, args), current = scope()
-        const call = adapted.operation === 'execute' ? current.execute(adapted.input) : adapted.operation === 'write' ? current.write(adapted.input) : current.foreground(adapted.input)
+        const call = adapted.operation === 'execute' ? current.execute(adapted.input) : current.write(adapted.input)
         return map(call, result => ({ name, result }))
       }
       if (executor === 'apply-patch') return map(input.patch.execute({ ...target, patch: String(args.patch) }), result => ({ name, result: JSON.parse(JSON.stringify(result)) as JsonValue }))

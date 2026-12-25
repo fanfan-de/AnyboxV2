@@ -42,7 +42,7 @@ const worker = await openComputerWorker('./data/status-worker', { tools })
 // 进程关闭时等待 worker.close()。
 ```
 
-启动时固定每个实现和声明，拒绝工具 ID、调用名重复或 schema 无法校验的目录。`info()` 只发布 JSON 声明和稳定 workerId、本次 bootId、平台与架构。目录格式、历史兼容和目标绑定见[执行环境管理](environments.md#工具支持清单)。报告本身不授予调用权限。实现代码仅由设备所有者在 worker 进程装载。
+启动时固定每个实现和声明，拒绝工具 ID、调用名重复或 schema 无法校验的目录。`info()` 只发布 JSON 声明和稳定 workerId、本次 bootId、平台与架构。目录格式和目标绑定见[执行环境管理](environments.md#工具支持清单)。报告本身不授予调用权限。实现代码仅由设备所有者在 worker 进程装载。
 
 通过 `execute({ operationId, runId, sessionId, workspacePath, arguments, signal })` 执行。目录基准来自已固定的工作区。三个 ID 都作为不透明标识使用。处理器须同步返回 `{ result, cancel, done }`，其中 `result` 为解析成 `{ result: JSON值 }` 的 Promise。单次取消会触发该调用的 signal 和 cancel。每次调用必须在 done 中等待其全部资源退出，清理失败让 done 拒绝。工具可使用设备本地任意实现，修改行为时应同步更新契约版本。相同调用名在不同设备上可以有不同参数要求。
 

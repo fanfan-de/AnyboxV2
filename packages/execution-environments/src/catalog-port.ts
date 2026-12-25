@@ -32,8 +32,6 @@ export interface TargetedToolEnvironmentTarget {
   readonly name?: string
   /** Stable identity used by preferences across revisions of this target. */
   readonly selectionId: string
-  /** Exact contracts still executable for saved selections, never offered for new grants. */
-  readonly historyTools?: readonly ToolDescriptor[]
   /** Exact prerequisites for tools on this target only. */
   readonly dependencies?: ReadonlyMap<string, readonly string[]>
   readonly tools: readonly ToolDescriptor[]
@@ -61,13 +59,10 @@ export interface ToolEnvironmentCatalogEntry {
   readonly descriptor: ToolEnvironmentDescriptor
   readonly targets?: (reader?: StorageReader) => readonly TargetedToolEnvironmentTarget[]
   readonly historyTools?: readonly ToolDescriptor[]
-  /** A trusted adapter may pin permission identity across an exact name-only revision. */
-  readonly grantDescriptor?: (tool: ToolDescriptor) => ToolDescriptor
   readonly validateSelection?: (tools: readonly ToolDescriptor[]) => void
 }
 
 export interface ToolEnvironmentCatalog {
-  grantKey(environment: ToolEnvironmentDescriptor, targetId: string, tool: ToolDescriptor): EnvironmentTool
   isTargeted(environmentId: string): boolean
   targets(environmentId: string, reader?: StorageReader): readonly TargetedToolEnvironmentTarget[]
   snapshot(environmentIds: readonly string[], toolIdsByEnvironment?: ToolPreferences, toolIdsByTarget?: ToolPreferencesByTarget, reader?: StorageReader, placements?: ReadonlyMap<string, string>): ToolEnvironmentSnapshot

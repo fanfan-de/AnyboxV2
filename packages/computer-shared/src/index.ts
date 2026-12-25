@@ -16,8 +16,8 @@ export interface PlatformProvider {
 
 export function acceptsWithShell(shell: PlatformProvider['defaultShell'] | undefined) {
   return (toolId: string): boolean => {
-    if (toolId === 'codex.exec_command' || toolId === 'codex.write_stdin') return !!shell
-    if (['anybox.bash', 'claude-code.Bash', 'deepseek-harness.bash'].includes(toolId)) return shell === 'bash'
+    if (toolId === 'exec_command' || toolId === 'write_stdin') return !!shell
+    if (toolId === 'bash') return shell === 'bash'
     return true
   }
 }

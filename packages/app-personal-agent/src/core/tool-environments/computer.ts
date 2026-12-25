@@ -1,8 +1,5 @@
-import { bundledHistoricalTools } from '@anybox/computer-runtime'
-import { historicalComputerTools, computerGrantDescriptor } from '@anybox/computer-tools/contracts'
 import { currentComputerManifest } from '../computer/environments.js'
 import { defaultComputerToolManifest } from '../computer/tool-support.js'
-import type { ComputerToolManifest } from '../computer/tool-support.js'
 import { localComputerWorkerServiceKey, type ComputerWorkerPort } from '../computer/worker-port.js'
 import { unitTransportServiceKey, type UnitTransportPort } from '../unit/transport-component.js'
 import { unitAttachmentsServiceKey, type UnitAttachmentsPort } from '../unit/port.js'
@@ -21,8 +18,6 @@ import type { ComputerOperationsPort } from '../computer/operations-port.js'
 import { sessionRunServiceKey } from '../session/port.js'
 import type { SessionRunPort } from '../session/port.js'
 import { toolEnvironmentPrompt } from '../tool/environment.js'
-import { updateToolPlan } from '../tool/plan-domain.js'
-import { needsComputer } from '../computer/operations-domain.js'
 import { createToolEnvironmentCatalog } from './registry.js'
 import type { PrepareRunToolEnvironment, RunToolTargets, ToolEnvironmentRuntimeBinding } from './port.js'
 import { localAttachmentId } from '../unit/domain.js'
@@ -54,14 +49,6 @@ function manifestFor(unit: UnitAttachment, deps: Dependencies) {
   return manifest
 }
 
-function workerTools(manifest: ComputerToolManifest | null | undefined) {
-  if (manifest === null) return []
-  if (manifest?.schemaVersion === 2) return manifest.tools
-  // Pre-manifest workers and v1 digest-only reports use the original names.
-  if (!manifest) return historicalComputerTools
-  return historicalComputerTools.filter(tool => manifest.tools.some(raw => raw.toolId === tool.toolId))
-}
-
 function computerTargets(deps: Dependencies, units: readonly UnitAttachment[]): readonly TargetedToolEnvironmentTarget[] {
   return units.flatMap(unit => {
     if (unit.state !== 'approved' || unit.unitKind !== 'computer' || !unit.unitId || unit.scope?.kind !== 'computer') return []
@@ -69,29 +56,25 @@ function computerTargets(deps: Dependencies, units: readonly UnitAttachment[]): 
     const manifest = manifestFor(unit, deps)
     const allowed = (tool: ToolDescriptor) => ceiling === 'all' || ceiling.includes(tool.toolId)
     const descriptor = ({ toolId, version, definition }: ToolDescriptor): ToolDescriptor => ({ toolId, version, definition })
-    const offered = workerTools(manifest).filter(allowed)
-    const history = manifest?.schemaVersion === 2 ? bundledHistoricalTools(manifest).filter(allowed) : []
+    const offered = manifest?.tools.filter(allowed) ?? []
     const tools = offered.map(descriptor)
     return [{ targetId: computerToolTarget({ attachmentId: unit.attachmentId, unitId: unit.unitId, epoch: unit.epoch }),
-      selectionId: unit.attachmentId, tools, historyTools: history.map(descriptor), dependencies: new Map(offered.map(tool => [tool.toolId, tool.dependencies ?? []])) }]
+      selectionId: unit.attachmentId, tools, dependencies: new Map(offered.map(tool => [tool.toolId, tool.dependencies ?? []])) }]
   })
 }
 
 /** Only bundled contracts can inherit a pre-existing trusted installation's grant. */
 export function matchesBundledTool(tool: EnvironmentTool): boolean {
   const original = getToolById(tool.toolId)
-  return !!original?.selectable && functionVersion(computerGrantDescriptor(original)) === tool.version
+  return !!original && functionVersion(original) === tool.version
 }
 
 export function createComputerRunPreparation(deps?: Dependencies): PrepareRunToolEnvironment {
   function report(unit: UnitAttachment) {
     const manifest = deps && manifestFor(unit, deps)
-    const history = manifest?.schemaVersion === 2 ? bundledHistoricalTools(manifest) : []
     return {
-      versions: manifest === null ? new Map<string, string>() : manifest &&
-        new Map([...workerTools(manifest), ...history].map(tool =>
-          [tool.toolId, functionVersion(computerGrantDescriptor(tool))])),
-      native: manifest?.schemaVersion === 2 ? manifest.tools : undefined,
+      versions: deps && new Map(manifest?.tools.map(tool => [tool.toolId, functionVersion(tool)])),
+      native: manifest?.tools,
     }
   }
   return async ({ project, session, modelSupportsTools }, attachments) => {
@@ -118,9 +101,8 @@ export function createComputerRunPreparation(deps?: Dependencies): PrepareRunToo
           const name = selection?.tools.find(entry => entry.toolId === tool.toolId)?.definition.name
           return name && tool.shell && names.has(name) ? [{ name, shell: tool.shell }] : []
         })
-        const command = names.has('codex_exec_command') ? 'codex_exec_command' : 'exec_command'
-        if (commands ? !commands.length : !names.has(command)) return []
-        return [toolEnvironmentPrompt(local ? process.platform : remotePlatform, project.path, commands, command)]
+        if (commands ? !commands.length : !names.has('exec_command')) return []
+        return [toolEnvironmentPrompt(local ? process.platform : remotePlatform, project.path, commands)]
       },
     }
   }
@@ -137,7 +119,7 @@ export const computerToolEnvironmentProvider = {
 const discoveredDescriptor = { ...computerToolEnvironmentDescriptor, tools: [] }
 export const computerToolRegistration: ToolRegistration = {
   kind: 'contextual', trustedConfiguration: true,
-  catalog: { descriptor: discoveredDescriptor, grantDescriptor: computerGrantDescriptor, historyTools: [...computerToolEnvironmentDescriptor.tools, ...computerToolEnvironmentCatalogEntry.historyTools],
+  catalog: { descriptor: discoveredDescriptor, historyTools: computerToolEnvironmentDescriptor.tools,
     validateSelection: computerToolEnvironmentCatalogEntry.validateSelection },
   inject: [unitAttachmentsServiceKey, unitTransportServiceKey, localComputerWorkerServiceKey],
   targets: (deps, reader) => computerTargets(deps, (deps[unitAttachmentsServiceKey] as UnitAttachmentsPort).listIn(reader)),
@@ -171,10 +153,8 @@ export function createComputerToolEnvironment(dependencies: { readonly records: 
       if (!request) return undefined
       const declaration = (await operations.get?.(operationId))?.declaration
       if (declaration && declaration.runId !== scopeId) return undefined
-      return declaration ? { tool: declaration.tool, request } : needsComputer(request) ? { request } : {
-        request, historicalResult: () => updateToolPlan(request.name, request.arguments),
-      }
+      return declaration ? { tool: declaration.tool, request } : { request }
     },
     hasRunResources: scopeId => operations.hasRunResources(scopeId),
-  }, getToolById)
+  })
 }

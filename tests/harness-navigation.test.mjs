@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { harnessHash, parseHarnessRoute, harnessTargetRoute, harnessLocationRoute } from '../packages/app-harness/dist/web/harness-navigation.js'
+import { workspaceConnection, harnessHash, parseHarnessRoute, harnessTargetRoute, harnessLocationRoute } from '../packages/app-harness/dist/web/harness-navigation.js'
 import { resolveLegacyRoute, restoreLegacyRoute } from '../packages/app-harness/dist/web/harness-app.js'
 
 test('Harness routes retain one workspace, its selected device and conversation location', () => {
@@ -70,4 +70,19 @@ test('stored legacy routes restore to the unified app route and unavailable stor
   assert.equal(restoreLegacyRoute({ getItem: () => '#/products/custom' }), undefined)
   assert.equal(restoreLegacyRoute({ getItem: () => null }), undefined)
   assert.equal(restoreLegacyRoute({ getItem: () => { throw new Error('Storage unavailable') } }), undefined)
+})
+
+test('only a first single connection is automatic, an explicit removal survives route writes even without storage', () => {
+  const a = { id: 'a', instanceId: 'A' }, b = { id: 'b', instanceId: 'B' }
+  assert.equal(workspaceConnection([a], undefined, null), a)
+  assert.equal(workspaceConnection([a, b], undefined, null), undefined)
+  assert.equal(workspaceConnection([b, a], undefined, 'a'), a)
+  assert.equal(workspaceConnection([a, b], 'B', 'a'), b)
+  assert.equal(workspaceConnection([a], 'B', 'a'), undefined)
+  assert.equal(workspaceConnection([a], undefined, ''), undefined)
+  const removed = harnessLocationRoute({ hostId: '', inner: '#' }, '#/projects/a', 'B')
+  const restored = parseHarnessRoute(harnessHash(removed))
+  assert.equal(restored.hostId, '')
+  assert.equal(workspaceConnection([a], restored.hostId, null), undefined)
+  assert.equal(workspaceConnection([a], harnessTargetRoute(restored, 'A').hostId, ''), a)
 })

@@ -56,7 +56,7 @@ test('pipe execution yields a scoped session and later observations only consume
   } finally { await f.close() }
 })
 
-test('stdin remains open for Codex and process session IDs cannot cross Run scopes', async () => {
+test('stdin remains open for write_stdin and process session IDs cannot cross Run scopes', async () => {
   const f = await fixture()
   try {
     const a = f.processes.openScope({ scopeId: 'a', workspacePath: f.directory }), b = f.processes.openScope({ scopeId: 'b', workspacePath: f.directory })
@@ -99,20 +99,28 @@ test('normal scope cleanup cancels live groups and waits for actual exit', async
   } finally { await f.close() }
 })
 
-test('foreground helpers honor cwd, nonzero exit, output bounds and timeout', async () => {
-  const f = await fixture({ maxBufferedOutputBytes: 8, timeoutMs: 50 })
+test('pipe execution honors cwd, nonzero exit and output bounds', async () => {
+  const f = await fixture({ maxBufferedOutputBytes: 8 })
   try {
     const scope = f.processes.openScope({ scopeId: 'r', workspacePath: f.directory })
-    const cwd = await result(scope.foreground({ command: 'printf correct > cwd-marker', workdir: f.directory, timeoutMs: 2000 }))
+    const cwd = await result(scope.execute({ shell: 'bash', login: false, command: 'printf correct > cwd-marker', workdir: f.directory }))
     assert.equal(cwd.exit_code, 0)
     assert.ok(existsSync(join(f.directory, 'cwd-marker')))
     rmSync(join(f.directory, 'cwd-marker'))
-    const bounded = await result(scope.foreground({ command: "printf '你好你好你好'; exit 7", timeoutMs: 2000 }))
+    const bounded = await result(scope.execute({ shell: 'bash', login: false, command: "printf '你好你好你好'; exit 7" }))
     assert.equal(bounded.exit_code, 7)
     assert.equal(bounded.truncated, true)
     assert.ok(Buffer.byteLength(bounded.output) <= 8)
     assert.ok(!bounded.output.includes('\ufffd'))
-    const timeout = await result(scope.foreground({ command: "trap '' TERM; while :; do sleep 1; done" }))
+    await result(scope.close())
+  } finally { await f.close() }
+})
+
+test('pipe execution joins process exit on timeout', async () => {
+  const f = await fixture({ timeoutMs: 50 })
+  try {
+    const scope = f.processes.openScope({ scopeId: 'r', workspacePath: f.directory })
+    const timeout = await result(scope.execute({ shell: 'bash', login: false, command: "trap '' TERM; while :; do sleep 1; done" }))
     assert.equal(timeout.timed_out, true)
     if (process.platform === 'win32') assert.equal(timeout.exit_code, 1)
     else assert.ok(['SIGTERM', 'SIGKILL'].includes(timeout.signal), 'timeout joins the process even when it occurs before the shell installs its trap')
@@ -165,7 +173,7 @@ test('a shell cannot leave a redirected child running as an independent backgrou
   const f = await fixture()
   try {
     const scope = f.processes.openScope({ scopeId: 'r', workspacePath: f.directory })
-    const observed = await result(scope.foreground({ command: 'sleep 10 >/dev/null 2>&1 & printf "%s" "$!"' }))
+    const observed = await result(scope.execute({ shell: 'bash', login: false, command: 'sleep 10 >/dev/null 2>&1 & printf "%s" "$!"' }))
     assert.equal(observed.exit_code, 0)
     const childId = Number(observed.output)
     assert.ok(Number.isSafeInteger(childId) && childId > 0)

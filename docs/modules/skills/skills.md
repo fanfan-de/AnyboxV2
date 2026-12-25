@@ -4,7 +4,7 @@
 
 ## 从第一个 Skill 开始
 
-1. 在 Anybox Harness 打开“设置 → Agent 服务 → Skill 管理”，选择“导入 Skill”。可选取本地 [示例 SKILL.md](../../../examples/skills/review-lifecycle/SKILL.md)，也可粘贴全文。导入前检查来源，文件中不要包含密钥、认证头或其他私密数据。
+1. 在 Anybox Harness 的[设置](../web/web-frontend.md#anybox-harness-设置)中打开目标服务的“Skill 管理”，选择“导入 Skill”。可选取本地 [示例 SKILL.md](../../../examples/skills/review-lifecycle/SKILL.md)，也可粘贴全文。导入前检查来源，文件中不要包含密钥、认证头或其他私密数据。
 2. 导入后，在消息开头输入 `/`，按名称或描述查找，按 Enter 插入，再输入任务并发送。例如 `/review-lifecycle 审查附件中请求取消后的清理流程`。
 3. 也可以直接描述任务。支持函数调用的模型会看到启用项的名称和描述，可以决定调用 `read_skill`。在运行轨迹中查看实际调用。没有工具能力的模型仍可使用显式选择。
 4. 在列表中查看原文、确认更新、启停或删除。变更作用于当前服务下所有项目和 Agent，从下一次新 Run 生效。同一个客户端连接多台服务时，各自管理自己的目录。

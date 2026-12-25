@@ -4,7 +4,6 @@ import type { JsonValue, ToolCall, ToolDescriptor, ToolEnvironment, ToolEnvironm
 import type { StorageReader } from '@anybox/storage-sqlite/port'
 import type { ToolObservation } from './catalog-port.js'
 import type { ToolRequest as ValidatedToolRequest } from '@anybox/tool-api'
-import { functionKey } from './bindings.js'
 import { checkedId, targetKey } from './contracts.js'
 import { environmentForTool, originalToolDescriptor, parseToolEnvironmentSnapshot } from './snapshot.js'
 import type { ToolEnvironmentSnapshot, ToolEnvironmentSnapshotTool } from './snapshot.js'
@@ -220,7 +219,6 @@ interface CatalogRegistration {
   readonly descriptor: ToolEnvironmentDescriptor
   readonly historyTools: readonly ToolDescriptor[]
   readonly targets?: ToolEnvironmentCatalogEntry['targets']
-  readonly grantDescriptor?: ToolEnvironmentCatalogEntry['grantDescriptor']
   readonly validateSelection?: (tools: readonly ToolDescriptor[]) => void
 }
 
@@ -235,14 +233,13 @@ function readTargets(source: NonNullable<ToolEnvironmentCatalogEntry['targets']>
     ids.add(targetId)
     selectionIds.add(selectionId)
     validateToolDescriptors(target.tools)
-    if (target.historyTools) validateToolDescriptors(target.historyTools)
   }
   return targets
 }
 
 function availableDescriptor(tool: ToolEnvironmentSnapshotTool, targets: readonly TargetedToolEnvironmentTarget[]): boolean {
   const { targetId } = tool, descriptor = originalToolDescriptor(tool)
-  return targets.some(target => target.targetId === targetId && [...target.tools, ...target.historyTools ?? []].some(current => isDeepStrictEqual(current, descriptor)))
+  return targets.some(target => target.targetId === targetId && target.tools.some(current => isDeepStrictEqual(current, descriptor)))
 }
 
 export function selectTargetTools(environmentId: string, target: TargetedToolEnvironmentTarget,
@@ -277,23 +274,16 @@ export function createToolEnvironmentCatalog(entries: readonly ToolEnvironmentCa
     if (entry.targets !== undefined && (typeof entry.targets !== 'function' || !entry.contextualTarget && (declaration.tools.length || declaration.resourceId !== undefined || declaration.recovery !== undefined || entry.historyTools !== undefined))) throw new TypeError('invalid targeted tool environment')
     const selection = parseToolEnvironmentSnapshot({ schemaVersion: 1, environments: [{ environmentId: declaration.environmentId, version: declaration.version, tools: declaration.tools }] }).environments[0]!
     if (registrations.has(selection.environmentId)) throw new TypeError('duplicate tool environment')
-    // A history table can contain several revisions of one tool. A Session still cannot.
-    const historyTools = Object.freeze((entry.historyTools ?? []).map((tool: ToolDescriptor) =>
-      parseToolEnvironmentSnapshot({ schemaVersion: 1, environments: [{ environmentId: selection.environmentId,
-        version: selection.version, tools: [tool] }] }).environments[0]!.tools[0]!))
+    const historyTools = entry.historyTools === undefined ? Object.freeze([]) : parseToolEnvironmentSnapshot({ schemaVersion: 1,
+      environments: [{ environmentId: selection.environmentId, version: selection.version, tools: entry.historyTools }] }).environments[0]!.tools
     if (selection.environmentId === 'model-search') throw new TypeError('reserved hosted tool environment')
     if (declaration.resourceId !== undefined && (typeof declaration.resourceId !== 'string' || !declaration.resourceId.trim() || declaration.resourceId.length > 1024)) throw new TypeError('invalid environment resource identity')
     const descriptor: ToolEnvironmentDescriptor = Object.freeze({ ...selection, ...(declaration.resourceId ? { resourceId: declaration.resourceId } : {}), ...(declaration.recovery ? { recovery: declaration.recovery } : {}) })
-    registrations.set(selection.environmentId, { descriptor, historyTools, grantDescriptor: entry.grantDescriptor, contextualTarget: entry.contextualTarget, ...(entry.targets ? { targets: entry.targets } : {}),
+    registrations.set(selection.environmentId, { descriptor, historyTools, contextualTarget: entry.contextualTarget, ...(entry.targets ? { targets: entry.targets } : {}),
       ...(entry.validateSelection ? { validateSelection: entry.validateSelection } : {}) })
   }
   const catalog: ToolEnvironmentCatalog = {
     environments: Object.freeze([...registrations.values()].map(({ descriptor }) => descriptor)),
-    grantKey(environment, targetId, tool) {
-      const descriptor = registrations.get(environment.environmentId)?.grantDescriptor?.(tool) ?? tool
-      if (descriptor.toolId !== tool.toolId) throw new TypeError('invalid tool permission identity')
-      return functionKey(environment, targetId, descriptor)
-    },
     isTargeted: environmentId => registrations.get(environmentId)?.targets !== undefined,
     targets(environmentId, reader) {
       const targets = registrations.get(environmentId)?.targets

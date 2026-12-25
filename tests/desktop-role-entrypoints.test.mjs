@@ -30,7 +30,7 @@ test('the desktop client entry opens and restores its application without reques
     await tick()
     for (let read = 0; read < 3; read++) {
       const value = await (await fetch(`${url}/api/client/v1/local`, { headers })).json()
-      assert.deepEqual(value.status, { enabled: true, state: 'disabled', instanceId: null, connectionId: null })
+      assert.deepEqual(value.status, { enabled: true, canStart: true, state: 'disabled', instanceId: null, connectionId: null })
     }
     assert.ok(calls.every(method => method === 'get'))
     assert.ok((await readdir(join(directory, 'data'))).every(name => name.startsWith('client.sqlite')))

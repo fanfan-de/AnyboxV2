@@ -15,7 +15,7 @@ async function fixture() {
   await root.installComponent(llm.component())
   await root.installComponent(createLocalSqliteComponent(join(directory, 'state.sqlite')))
   await root.installComponent(createImageAssetsComponent({ directory: join(directory, 'images') }))
-  const harness = await createTestHarnessServerCore(root, { agents: [{ id: 'assistant', modelId: 'default', instructions: 'Use tools.' }] }, { legacyTools: false })
+  const harness = await createTestHarnessServerCore(root, { agents: [{ id: 'assistant', modelId: 'default', instructions: 'Use tools.' }] }, { useLoopTools: false })
   const project = await harness.openProject(directory), session = await harness.createSession(project.id, 'assistant')
   return { directory, root, llm, harness, session, async close(failure = false) {
     llm.calls.forEach(call => call.done.resolve())

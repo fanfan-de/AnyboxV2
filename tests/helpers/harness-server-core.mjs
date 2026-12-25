@@ -13,7 +13,7 @@ export const nodeScriptRuntime = () => ({ executable: process.execPath, prefixAr
 const noScriptRuntime = () => { throw new Error('background-runtime-unavailable') }
 
 /** Test application host: its close owns the root; the Harness facade has no close method. */
-export async function createTestHarnessServerCore(root, options, { legacyTools = true } = {}) {
+export async function createTestHarnessServerCore(root, options, { useLoopTools = true } = {}) {
   let installation
   try {
     // These providers belong to the fixture worker. Install without waiting for
@@ -37,17 +37,17 @@ export async function createTestHarnessServerCore(root, options, { legacyTools =
   }
   // Loop fixtures select Bash and Apply Patch explicitly. Production
   // and library integration fixtures use the default nine tools.
-  if (legacyTools) for (const agent of options.agents) {
+  if (useLoopTools) for (const agent of options.agents) {
     const selection = await installation.api.getAgentTools(agent.id)
     if (selection.revision === 0) {
-      const ids = ['anybox.bash', 'codex.apply_patch']
+      const ids = ['bash', 'apply_patch']
       const authority = root.get('harness.execution-environments')
       const grants = await authority.get(agent.id)
       const tools = grants.grants.map(item => item.tool)
       for (const tool of await installation.api.environmentTools(agent.id)) {
         if (tool.environmentId === 'computer' && ids.includes(tool.toolId) && !tools.some(item => JSON.stringify(item) === JSON.stringify(tool))) tools.push(tool)
       }
-      await authority.set({agentId:agent.id,expectedRevision:grants.revision,requestId:'fixture-legacy-tools:'+agent.id,tools})
+      await authority.set({agentId:agent.id,expectedRevision:grants.revision,requestId:'fixture-loop-tools:'+agent.id,tools})
       await installation.api.setAgentTools(agent.id, { toolIds: ids, expectedRevision: selection.revision })
     }
   }

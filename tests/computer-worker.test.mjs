@@ -14,8 +14,7 @@ import { createWorkerAttachmentsComponent } from '../packages/app-harness/dist/c
 import { connectLocalComputerWorker, createLocalComputerWorkerComponent } from '../packages/app-harness/dist/core/computer/worker-client.js'
 import { computerDeclarationDigest } from '../packages/app-harness/dist/core/computer/operations-domain.js'
 import { getToolById } from '../packages/app-harness/dist/core/tool/catalog.js'
-import { historicalComputerTools } from '@anybox/computer-tools/contracts'
-import { createComputerToolManifest, defaultComputerToolManifest, parseComputerToolManifest } from '../packages/app-harness/dist/core/computer/tool-support.js'
+import { createNativeComputerToolManifest, defaultComputerToolManifest, parseComputerToolManifest } from '../packages/app-harness/dist/core/computer/tool-support.js'
 import { projectComputerEnvironments } from '../packages/app-harness/dist/core/computer/environments.js'
 
 import { nodeCommand } from './helpers/native-shell.mjs'
@@ -149,10 +148,10 @@ test('legacy worker observations remain read-only and late info replies cannot r
   hold = true
   const earlier = port.info(); await waitFor(1)
   const later = port.info(); await waitFor(2)
-  const subset = createComputerToolManifest(['anybox.bash'])
+  const subset = createNativeComputerToolManifest([])
   reply(held[1], { ...legacy, toolManifest: subset }); await later
   assert.deepEqual(port.observedInfo().toolManifest, subset)
-  reply(held[0], { ...legacy, toolManifest: createComputerToolManifest() }); await earlier
+  reply(held[0], { ...legacy, toolManifest: defaultComputerToolManifest() }); await earlier
   assert.deepEqual(port.observedInfo().toolManifest, subset, 'an earlier request completing last cannot overwrite the newer observation')
 
   const mismatch = port.info(); await waitFor(3)
@@ -166,45 +165,33 @@ test('legacy worker observations remain read-only and late info replies cannot r
   const duringClose = port.info(); void duringClose.catch(() => {})
   await waitFor(5)
   const closing = port.closeObserver()
-  reply(held[4], { ...legacy, toolManifest: createComputerToolManifest() })
+  reply(held[4], { ...legacy, toolManifest: defaultComputerToolManifest() })
   await assert.rejects(duringClose)
   await closing
   assert.equal(port.observedInfo(), undefined)
 })
 
-test('a bundled worker advertises read_file and honors only exact historical Read declarations', { timeout: 60000 }, async t => {
-  const f = await fixture(t), toolId = 'claude-code.Read'
+test('a bundled worker executes the exact read_file declaration in its manifest', { timeout: 60000 }, async t => {
+  const f = await fixture(t), toolId = 'read_file'
   const advertised = f.info.toolManifest.tools.filter(tool => tool.toolId === toolId)
   assert.deepEqual(advertised.map(tool => tool.definition.name), ['read_file'])
-  await writeFile(join(f.directory, 'message.txt'), 'read both versions')
+  await writeFile(join(f.directory, 'message.txt'), 'manifest check')
   const current = f.tool('read-current', toolId, { file_path: 'message.txt' })
+  const mismatched = structuredClone(current)
+  mismatched.declaration.tool.version = 'other'
+  mismatched.declarationDigest = computerDeclarationDigest(mismatched.declaration)
+  await assert.rejects(f.port.submit(mismatched), { code: 'worker-scope-rejected' })
   await f.port.submit(current)
   const first = await finish(f.port, current)
   assert.equal(first.state, 'succeeded')
   assert.equal(first.observation.name, 'read_file')
-  assert.equal(first.observation.result.text, '1: read both versions')
+  assert.equal(first.observation.result.text, '1: manifest check')
   await f.close('close-current')
-  await f.nextRun('historical')
-  const { version, definition } = historicalComputerTools.find(entry => entry.toolId === toolId)
-  const previous = f.tool('read-previous', toolId, { file_path: 'message.txt' })
-  previous.declaration.tool = { toolId, version, definition }
-  previous.declaration.request.name = 'claude_code_Read'
-  previous.declarationDigest = computerDeclarationDigest(previous.declaration)
-  const mismatched = structuredClone(previous)
-  mismatched.declaration.tool.version = advertised[0].version
-  mismatched.declarationDigest = computerDeclarationDigest(mismatched.declaration)
-  await assert.rejects(f.port.submit(mismatched), { code: 'worker-scope-rejected' })
-  await f.port.submit(previous)
-  const retained = await finish(f.port, previous)
-  assert.equal(retained.state, 'succeeded')
-  assert.equal(retained.observation.name, 'claude_code_Read')
-  assert.deepEqual(retained.observation.result, first.observation.result)
-  await f.close('close-historical')
 })
 
 test('worker freezes file bindings and remembers maximum workspace and instance generations after scope exit', { timeout: 60000 }, async t => {
   const f = await fixture(t)
-  const initial = f.tool('write', 'claude-code.Write', { file_path: 'value.txt', content: 'one' })
+  const initial = f.tool('write', 'write_file', { file_path: 'value.txt', content: 'one' })
   await f.port.submit(initial)
   assert.equal((await finish(f.port, initial)).state, 'succeeded')
   assert.equal(await readFile(join(f.directory, 'value.txt'), 'utf8'), 'one')
@@ -212,18 +199,18 @@ test('worker freezes file bindings and remembers maximum workspace and instance 
   const old = { ...f.binding }
   await f.close('close-one')
   await f.nextRun('two', { workspaceEpoch: 2, instanceGeneration: 2, computerInstanceId: 'new-instance' })
-  const next = f.tool('write-two', 'claude-code.Write', { file_path: 'value.txt', content: 'two' })
+  const next = f.tool('write-two', 'write_file', { file_path: 'value.txt', content: 'two' })
   await f.port.submit(next)
   assert.equal((await finish(f.port, next)).state, 'succeeded')
   await f.close('close-two')
   await f.nextRun('stale', { workspaceEpoch: 1, instanceGeneration: 1, computerInstanceId: old.computerInstanceId })
-  await assert.rejects(f.port.submit(f.tool('stale-effect', 'anybox.bash', { command: 'touch stale.effect' })), { code: 'worker-binding-conflict' })
+  await assert.rejects(f.port.submit(f.tool('stale-effect', 'bash', { command: 'touch stale.effect' })), { code: 'worker-binding-conflict' })
   await assert.rejects(readFile(join(f.directory, 'stale.effect')), { code: 'ENOENT' })
 })
 
 test('whole Run cancellation persists before acknowledgement and rejects new tools while keeping old facts and cleanup', { timeout: 60000 }, async t => {
   const f = await fixture(t)
-  const original = f.tool('command', 'codex.exec_command', { cmd: nodeCommand("process.stdout.write('alive'); setInterval(()=>{},1000)"), yield_time_ms: 100 })
+  const original = f.tool('command', 'exec_command', { cmd: nodeCommand("process.stdout.write('alive'); setInterval(()=>{},1000)"), yield_time_ms: 100 })
   await f.port.submit(original)
   const observed = await finish(f.port, original)
   assert.equal(observed.state, 'succeeded')
@@ -234,7 +221,7 @@ test('whole Run cancellation persists before acknowledgement and rejects new too
   assert.equal(cancelled.state, 'succeeded')
   assert.equal((await f.port.submit(cancel)).receipt, receipt.receipt)
   assert.deepEqual((await f.port.submit(original)).observation, observed.observation)
-  await assert.rejects(f.port.submit(f.tool('late-command', 'anybox.bash', { command: 'touch late.effect' })), { code: 'worker-run-cancelled' })
+  await assert.rejects(f.port.submit(f.tool('late-command', 'bash', { command: 'touch late.effect' })), { code: 'worker-run-cancelled' })
   const closed = await f.close('close-cancelled')
   assert.deepEqual(closed.observation, cancelled.observation.cleanup)
   assert.deepEqual((await f.close('close-cancelled')).observation, closed.observation)
@@ -244,7 +231,7 @@ test('worker image results retain immutable raw bytes and stable receipt through
   const f = await fixture(t)
   const bytes = await sharp({ create: { width: 2, height: 2, channels: 4, background: '#123456' } }).png().toBuffer()
   await writeFile(join(f.directory, 'image.png'), bytes)
-  const image = f.tool('image', 'codex.view_image', { path: 'image.png' }, true)
+  const image = f.tool('image', 'view_image', { path: 'image.png' }, true)
   await f.port.submit(image)
   const result = await finish(f.port, image)
   assert.equal(result.state, 'succeeded')
@@ -290,7 +277,7 @@ test('failed actual exit cannot hang on a missing tool result or certify a scope
   await root.installComponent(createComputerWorkerExecutorComponent({ workerId: 'worker', bootId: 'boot' }))
   const port = root.get('computer.worker'), owner = { runId: 'run', runOwnerEpoch: 1, attachmentId: 'local:computer' }
   await port.claimRun(owner)
-  const entry = getToolById('anybox.bash')
+  const entry = getToolById('bash')
   const binding = { bindingId: 'binding', reservationId: 'reservation', workspaceId: 'workspace', projectId: 'project', scopeId: owner.runId,
     computerId: 'local', computerInstanceId: 'instance', instanceGeneration: 1, workspaceEpoch: 1, revision: 0, path: directory, preparedAt: 'now' }
   const declaration = { schemaVersion: 1, operationId: 'broken', runId: owner.runId, sessionId: 'session', projectId: 'project',
@@ -306,7 +293,7 @@ test('failed actual exit cannot hang on a missing tool result or certify a scope
   assert.equal((await finish(port, close)).state, 'outcome-unknown')
   const patchOwner = { runId: 'patch-run', runOwnerEpoch: 1, attachmentId: 'local:computer' }
   await port.claimRun(patchOwner)
-  const patchEntry = getToolById('codex.apply_patch')
+  const patchEntry = getToolById('apply_patch')
   const patchDeclaration = { ...declaration, runId: patchOwner.runId, operationId: 'partial-patch',
     tool: { toolId: patchEntry.toolId, version: patchEntry.version, definition: patchEntry.definition },
     request: { id: 'patch-call', name: 'apply_patch', arguments: { patch: 'mocked partial patch' } } }

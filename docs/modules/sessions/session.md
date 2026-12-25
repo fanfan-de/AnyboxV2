@@ -59,7 +59,7 @@ Harness 的 run-state v14 和 Personal Agent 的 v20 为环境偏好、会话选
 
 创建普通 Session 的同一业务库事务读取 Agent 的最新选择，保存工具选择及环境快照。单工作区 v2 为工具保存具体 `targetId`，多工作区 v3 还固定工作区、原名和模型别名。v1 环境继续读取。数据库禁止改写普通 Session 的 `tool_selection_json` 和 `tool_environments_json`。工具运行资源归对应执行组件，配置和快照只保存契约与身份。
 
-新环境会话的首次 Run 使用原生 initialization v3，同时保存环境与工具快照；接受事务复核二者等于 Session 事实并再次验证当前环境契约。其后所有根、分支和重新生成复用同一 initialization。无工具能力模型继续纯文本调用。没有环境快照的旧会话保留 initialization v1/v2 与原有工具选择，历史记录 JSON 原样保留。退役工具仅能由目录项显式 `historyTools` 接纳已有完整快照，不进入新选择。非 Computer 工具只保存通用操作意图与观察，不建立 Computer 声明或 scope。
+新环境会话的首次 Run 使用原生 initialization v3，同时保存环境与工具快照；接受事务复核二者等于 Session 事实并再次验证当前环境契约。其后所有根、分支和重新生成复用同一 initialization。无工具能力模型继续纯文本调用。没有环境快照的旧会话保留 initialization v1/v2 与原有工具选择，历史记录 JSON 原样保留。Computer 快照恢复须匹配[现行工具契约](../tools/README.md#工具选择和历史)。非 Computer 工具只保存通用操作意图与观察，不建立 Computer 声明或 scope。
 
 ## 受信执行记录端口
 
@@ -92,7 +92,7 @@ Harness 的 run-state v14 和 Personal Agent 的 v20 为环境偏好、会话选
 
 `RunOperationStart` 包含 id、kind（model/operation/tool）、JSON intent、可选 records 与 tool，以及只用于通用 operation 的 cleanup:true 准入标记。Session 不解释 intent 来推断清理，模型或工具操作不能利用该标记在取消后启动。observation 的 kind 为 value/error/cleanup-failed，可携 records、checkpoint、工具事实、通用 JSON result 和失败分类；结果在现有 observation_json 中持久化，不增加事件种类。
 
-计算工具的 startOperation 在同一业务事务中复核固定工具声明，调用 Computer Operations.acceptIn 并传入 Run 固定的 Computer 附着引用，提交 Session 意图、started 事件、计算声明和逻辑实例/工作区需求。observeOperation 同事务提交真实工具观察、图片保留以及 Operations.observeIn 的 observed 标记。事务内不等待激活、目录检查或实际工具退出；模型 operation 和旧会话兼容的计划工具不创建 computer 声明。新增账本仍归各领域组件，Session 不直接读写其表。
+计算工具的 startOperation 在同一业务事务中复核固定工具声明，调用 Computer Operations.acceptIn 并传入 Run 固定的 Computer 附着引用，提交 Session 意图、started 事件、计算声明和逻辑实例/工作区需求。observeOperation 同事务提交真实工具观察、图片保留以及 Operations.observeIn 的 observed 标记。事务内不等待激活、目录检查或实际工具退出；模型 operation 不创建 computer 声明。新增账本仍归各领域组件，Session 不直接读写其表。
 
 新写入的 `tool-started`、`tool-observed` 和 `tool-failed` 事件都携带原工具操作的 `operationId`。历史事件可以没有该字段。若末条事件为旧格式的 `ask_user` 开始事件，且账本中恰有一个尚未观察的工具操作、完整调用与事件一致，读取时为该事件补出操作编号，供升级后回答。旧事件、节点与原生记录均不改写。见[提问接管与竞争测试](../../../tests/run-question-recovery.test.mjs)。
 

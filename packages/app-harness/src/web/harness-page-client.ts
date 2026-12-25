@@ -2,11 +2,12 @@ import { createHarnessClient, requestJSON, connectionHeaders } from './harness-c
 import type { HarnessClient, HarnessConnection } from './harness-client.js'
 import { setupConnections } from './connections-view.js'
 import { messageFor } from './client-errors.js'
-import { parseHarnessRoute, harnessHash, harnessTargetRoute, harnessLocationRoute } from './harness-navigation.js'
+import { parseHarnessRoute, harnessHash, harnessTargetRoute, harnessLocationRoute, workspaceConnection } from './harness-navigation.js'
 import type { HarnessRoute } from './harness-navigation.js'
 import type { MountedPage } from './page-lifecycle.js'
 import type { AgentMountedPage } from './agent-client.js'
-import type { SettingsViewState } from './settings-client.js'
+import { settingsServices } from './settings-client.js'
+import type { SettingsViewState, LocalServiceInfo } from './settings-client.js'
 import type { ProductView } from '@anybox/application-api/contracts'
 import { migrateLegacyState } from './legacy-state.js'
 import type { ApplicationHttpWebContext, ApplicationActivation } from '@anybox/application-api/web'
@@ -16,7 +17,7 @@ export interface HarnessMountedPage extends MountedPage {
   settingsState(): SettingsViewState | undefined
 }
 /** Anybox Harness has one workspace; device configuration belongs to its dialogs. */
-export async function mountHarnessPage(root: HTMLElement, options: { context: ApplicationHttpWebContext; templates: ParentNode; isActive(): boolean; connectionsChanged(): void; settingsState?: SettingsViewState }): Promise<HarnessMountedPage> {
+export async function mountHarnessPage(root: HTMLElement, options: { context: ApplicationHttpWebContext; templates: ParentNode; isActive(): boolean; connectionsChanged(): void; agentChoices: Map<string, string>; settingsState?: SettingsViewState }): Promise<HarnessMountedPage> {
   const readHash = () => '#/harness/' + (options.context.route.read() || 'workspace')
   const writeHash = (hash: string, replace = false) => options.context.route.navigate(hash.replace(/^#\/harness\//, ''), replace)
   const route = (): HarnessRoute => parseHarnessRoute(readHash()) ?? { inner: '#' }
@@ -40,15 +41,17 @@ export async function mountHarnessPage(root: HTMLElement, options: { context: Ap
   try {
     const [connections, local] = await Promise.all([
       requestJSON<readonly HarnessConnection[]>(`${options.context.apiBase}/connections`, undefined, lifetime.signal),
-      requestJSON<{ instanceId: string | null }>(`${options.context.apiBase}/local`, undefined, lifetime.signal),
+      requestJSON<LocalServiceInfo>(`${options.context.apiBase}/local`, undefined, lifetime.signal),
     ])
-    const initial = route()
-    let selectedId = connections.find(connection => connection.instanceId === initial.hostId)?.id
-    try { selectedId ??= connections.find(connection => connection.id === sessionStorage.getItem('anybox.client.selected'))?.id } catch { /* Optional selection. */ }
-    selectedId ??= connections[0]?.id
-    const selected = () => connections.find(connection => connection.id === selectedId)
-    const deviceName = (connection: HarnessConnection) => connection.instanceId === local.instanceId ? '本机服务' : connection.name
-    manager = createHarnessClient(connections, selectedId)
+    let preference: string | null = null
+    try { preference = sessionStorage.getItem('anybox.client.selected') } catch { /* Storage is optional. */ }
+    const connection = workspaceConnection(connections, route().hostId, preference)
+    const selectedId = connection?.id
+    const rememberSelection = (id: string) => {
+      try { sessionStorage.setItem('anybox.client.selected', id) } catch { /* The route still holds the selection. */ }
+    }
+    if (selectedId) rememberSelection(selectedId)
+    manager = createHarnessClient(connections, selectedId ?? null)
     const target = async <T>(connection: HarnessConnection, path: string, body?: object, signal = lifetime.signal) => requestJSON<T>(`${options.context.apiBase}/connections/${encodeURIComponent(connection.id)}/v1${path}`, body, signal, connectionHeaders(connection, 'agent'))
     const running = async (connection: HarnessConnection, activate: boolean) => {
       // Read-only discovery must not trap the settings dialog behind an unresponsive device.
@@ -67,23 +70,26 @@ export async function mountHarnessPage(root: HTMLElement, options: { context: Ap
     }
     async function mountWorkspace(activate = false) {
       if (disposed || busy) return
-      const connection = selected()
       busy = true
       try {
         let activationError = ''
         if (activate && connection) {
           try { await running(connection, true) } catch (error) { activationError = messageFor(error) }
         }
-        const states = await Promise.all(connections.map(async item => { try { return await running(item, false) ? item : undefined } catch { return undefined } }))
-        const active = states.filter((item): item is HarnessConnection => !!item)
-        const key = JSON.stringify(active.map(item => item.id))
+        const states = await Promise.all(connections.map(async item => {
+          try { return await running(item, false) ? 'running' : 'stopped' }
+          catch { return 'offline' }
+        }))
+        const services = settingsServices(connections, states, local)
+        const active = connections.filter((_, index) => states[index] === 'running')
+        const key = JSON.stringify(states)
         if (mountedKey === key) { if (activationError) show(activationError); return }
-        if (child && !child.canLeave()) return
+        if (child && (!child.canLeave() || !connectionUI?.canLeave())) return
         const settingsState = child?.settingsState() ?? options.settingsState
         await disposeWorkspace()
         if (disposed) return
         content.append((options.templates.querySelector('#agent--agent-product-template') as HTMLTemplateElement).content.cloneNode(true))
-        const refreshConnections = (changed?: HarnessConnection) => {
+        const refreshConnections = (changed?: HarnessConnection, cleared = false) => {
           if (disposed || rebuilding) return
           pendingSettingsState = child?.settingsState()
           rebuilding = true
@@ -91,37 +97,47 @@ export async function mountHarnessPage(root: HTMLElement, options: { context: Ap
           // Modal dialogs escape ancestor inertness, so freeze the dialog explicitly too.
           content.inert = true
           content.querySelector<HTMLDialogElement>('#agent--settings-dialog')!.inert = true
-          if (changed) writeHash(harnessHash(harnessTargetRoute(route(), changed.instanceId)), true)
+          if (cleared) {
+            rememberSelection('')
+            writeHash(harnessHash({ hostId: '', inner: route().inner }), true)
+          } else {
+            const keep = changed ?? (route().hostId === undefined ? connection : undefined)
+            if (keep) writeHash(harnessHash(harnessTargetRoute(route(), keep.instanceId)), true)
+          }
           options.connectionsChanged()
         }
         connectionUI = setupConnections(content, manager!, selectedId, messageFor, () => {
           if (busy || rebuilding) return false
           if (child?.canLeave() === false) { child.showSettingsBlocked(); return false }
           return true
-        }, refreshConnections, options.context.apiBase, () => refreshConnections())
-        api = createHarnessClient(active, selectedId)
+        }, refreshConnections, options.context.apiBase, () => refreshConnections(), services)
+        api = createHarnessClient(active, selectedId ?? null)
         if (active.some(item => item.instanceId === local.instanceId)) await migrateLegacyState(sessionStorage, local.instanceId!, async (id, project) => {
           const localConnection = active.find(item => item.instanceId === local.instanceId)!
           try { const session = await api!.forConnection(localConnection.id)<{ id: string; projectId: string }>(`/sessions/${encodeURIComponent(id)}`); return session.id === id && (!project || project === session.projectId) } catch { return false }
         })
         const { mountAgentPage } = await import('./agent-client.js')
         child = mountAgentPage(content, api, {
-          selectedId, selectedInstanceId: connection?.instanceId, isActive: options.isActive,
-          devices: connections.map(item => ({ id: item.id, name: deviceName(item) })), settingsState,
+          selectedId, services, settingsState, agentChoices: options.agentChoices, isActive: options.isActive,
+          connectionBusy: () => connectionUI!.isBusy(),
+          connectionBlocked: () => !connectionUI!.canLeave(),
           localApi: (path, body, signal) => requestJSON(`${options.context.apiBase}${path}`, body, signal),
-          selectDevice: id => connectionUI?.selectConnection(id) ?? false, route: {
-          read: () => route().inner,
-          subscribe: listener => options.context.route.subscribe(listener),
-          write(inner, push) {
-            if (disposed) return
-            // Route listeners may write the location before a device switch rebuilds this workspace.
-            writeHash(harnessHash(harnessLocationRoute(route(), inner, connection?.instanceId)), !push); remember()
+          selectDevice: id => connectionUI?.selectConnection(id) ?? false,
+          route: {
+            read: () => route().inner,
+            subscribe: listener => options.context.route.subscribe(listener),
+            write(inner, push) {
+              if (disposed || rebuilding) return
+              writeHash(harnessHash(harnessLocationRoute(route(), inner, connection?.instanceId)), !push); remember()
+            },
           },
-        } })
+        })
         child.setActive?.(options.isActive()); connectionUI.setActive(options.isActive())
         child.restoreSettings()
         if (connections.length && !active.some(item => item.id === selectedId)) {
-          content.querySelector<HTMLElement>('#agent--project-picker-status')!.textContent = '请先在「Agent 服务连接」中启动所选服务，再选择项目目录。'
+          content.querySelector<HTMLElement>('#agent--project-picker-status')!.textContent = connection
+            ? '请先在「Agent 服务连接」中启动所选服务，再选择项目目录。'
+            : '请选择工作区服务，再添加项目。'
         }
         mountedKey = key
         show(activationError || (connection && !active.some(item => item.id === connection.id) ? '所选服务尚未启动或暂时无法连接，请在「Agent 服务连接」中检查并启动。' : ''))

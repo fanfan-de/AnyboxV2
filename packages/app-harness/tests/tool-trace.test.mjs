@@ -19,9 +19,9 @@ const observed = (call, status) => call.name === 'bash' ? {
 
 test('mixed library names keep literal arguments, result and immutable image references', () => {
   const calls = [
-    { id: 'same', name: 'codex_exec_command', arguments: { cmd: 'printf hello' } },
-    { id: 'same', name: 'claude_code_Read', arguments: { file_path: 'file.txt' } },
-    { id: 'picture', name: 'deepseek_harness_read_image', arguments: { file_path: 'image.png' } },
+    { id: 'same', name: 'exec_command', arguments: { cmd: 'printf hello' } },
+    { id: 'same', name: 'read_file', arguments: { file_path: 'file.txt' } },
+    { id: 'picture', name: 'view_image', arguments: { path: 'image.png' } },
   ]
   const images = [{ assetId: 'asset', mediaType: 'image/png', sha256: 'hash', byteLength: 10, width: 2, height: 2 }]
   const events = calls.flatMap((call, index) => [start(call), { kind: 'tool-observed', requestId: call.id, name: call.name,
@@ -36,9 +36,9 @@ test('mixed library names keep literal arguments, result and immutable image ref
 })
 
 test('persisted process cleanup joins final exit and remaining output onto matching exec and stdin cards', () => {
-  const exec = { id: 'exec', name: 'codex_exec_command', arguments: { cmd: 'read value' } }
-  const stdin = { id: 'stdin', name: 'codex_write_stdin', arguments: { session_id: 9, chars: 'value' } }
-  const unrelated = { id: 'other', name: 'codex_exec_command', arguments: { cmd: 'sleep' } }
+  const exec = { id: 'exec', name: 'exec_command', arguments: { cmd: 'read value' } }
+  const stdin = { id: 'stdin', name: 'write_stdin', arguments: { session_id: 9, chars: 'value' } }
+  const unrelated = { id: 'other', name: 'exec_command', arguments: { cmd: 'sleep' } }
   const events = [start(exec), { kind: 'tool-observed', requestId: exec.id, name: exec.name, result: { session_id: 9, exit_code: null, output: 'begin\n' } },
     start(stdin), { kind: 'tool-observed', requestId: stdin.id, name: stdin.name, result: { session_id: 9, exit_code: null, output: 'value\n' } },
     start(unrelated), { kind: 'tool-observed', requestId: unrelated.id, name: unrelated.name, result: { session_id: 10, exit_code: null, output: '' } },
@@ -52,7 +52,7 @@ test('persisted process cleanup joins final exit and remaining output onto match
 })
 
 test('library observed errors and failed cleanup retain partial result and images without replacing earlier facts', () => {
-  const edit = { id: 'edit', name: 'codex_apply_patch', arguments: { patch: 'literal' } }, image = { id: 'image', name: 'codex_view_image', arguments: { path: 'image.png' } }
+  const edit = { id: 'edit', name: 'apply_patch', arguments: { patch: 'literal' } }, image = { id: 'image', name: 'view_image', arguments: { path: 'image.png' } }
   const images = [{ assetId: 'picture', width: 2, height: 2 }]
   const events = [start(edit), { kind: 'tool-failed', name: edit.name, requestId: edit.id, category: 'cleanup-failed', result: result('partial') },
     start(image), { kind: 'tool-observed', name: image.name, requestId: image.id, result: { path: 'image.png' }, images },
@@ -152,24 +152,21 @@ test('aliased apply_patch cards retain the preview truncation flag and observed 
   } finally { if (previous === undefined) delete globalThis.document; else globalThis.document = previous }
 })
 
-test('library tool details render retained images, readable process output and observed plan lists safely', () => {
+test('library tool details render retained images and readable process output safely', () => {
   const previous = globalThis.document
   globalThis.document = { createElement: element }
   try {
-    const image = { id: 'image', name: 'codex_view_image', arguments: { path: 'photo.png' }, state: 'completed', result: { path: 'photo.png' },
+    const image = { id: 'image', name: 'view_image', arguments: { path: 'photo.png' }, state: 'completed', result: { path: 'photo.png' },
       images: [{ assetId: 'asset', mediaType: 'image/png', byteLength: 10, sha256: 'hash', width: 20, height: 30 }] }
     const picture = mountToolCallDetails(image, 'session')
     assert.equal(picture.element.querySelector('img').src, '/api/v1/sessions/session/images/asset/content')
     assert.match(picture.element.querySelector('img').alt, /20 × 30/)
-    const call = { id: 'command', name: 'codex_exec_command', state: 'failed', arguments: { cmd: 'printf output' }, result: { output: '<script>literal</script>', exit_code: 2, signal: null, closed: true } }
+    const call = { id: 'command', name: 'exec_command', state: 'failed', arguments: { cmd: 'printf output' }, result: { output: '<script>literal</script>', exit_code: 2, signal: null, closed: true } }
     const card = mountToolCallDetails(call).element
     assert.equal(field(card, 'command').querySelector('.tool-command').textContent, '$ printf output')
     assert.equal(field(card, 'output').querySelector('.tool-output').textContent, '<script>literal</script>')
     assert.match(card.textContent, /退出码：2/); assert.equal(card.querySelectorAll('script').length, 0)
     assert.equal(field(card, 'result').tag, 'details')
-    const plan = mountToolCallDetails({ id: 'plan', name: 'codex_update_plan', arguments: {}, state: 'completed', result: { status: 'updated', plan: [{ step: '<b>Implement</b>', status: 'in_progress' }] } }).element
-    assert.equal(plan.querySelector('li').dataset.status, 'in_progress'); assert.match(plan.textContent, /最新计划/)
-    assert.equal(plan.querySelectorAll('b').length, 0)
     picture.dispose()
   } finally { if (previous === undefined) delete globalThis.document; else globalThis.document = previous }
 })

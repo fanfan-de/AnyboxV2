@@ -36,7 +36,6 @@ export const processToolsServiceKey = 'tools.processes'
 export interface ProcessScope {
   execute(input: ProcessExecuteInput): OwnedCall<JsonValue>
   write(input: ProcessWriteInput): OwnedCall<JsonValue>
-  foreground(input: { readonly command: string; readonly timeoutMs?: number; readonly maxOutputTokens?: number; readonly workdir?: string }): OwnedCall<JsonValue>
   /** Stop admission, terminate process groups and join all operation/process resources. */
   close(): OwnedCall<JsonValue>
 }
@@ -147,7 +146,7 @@ export function createProcessToolsComponent(options: ProcessOptions = {}): Compo
           calls.add(call); void call.result.catch(() => {}); void call.done.catch(error => { failures.add(error) })
           return call
         }
-        const start = async (input: { command: string; workdir?: string; shell?: string; login?: boolean; timeout?: number; foreground?: boolean }, signal: AbortSignal): Promise<ProcessEntry> => {
+        const start = async (input: ProcessExecuteInput, signal: AbortSignal): Promise<ProcessEntry> => {
           if (signal.aborted || !open || !accepting) throw new ProcessFailure('cancelled')
           if ([...processes.values()].filter(entry => !entry.exited).length >= maxProcessesPerScope) throw new ProcessFailure('unavailable')
           const basePath = workspacePath
@@ -156,7 +155,7 @@ export function createProcessToolsComponent(options: ProcessOptions = {}): Compo
           if ([...processes.values()].filter(entry => !entry.exited).length >= maxProcessesPerScope) throw new ProcessFailure('unavailable')
           const cwd = input.workdir ? isAbsolute(input.workdir) ? input.workdir : resolve(basePath, input.workdir) : basePath
           let child: ManagedProcess
-          try { child = spawnManagedProcess({ ...prepareShellCommand({ ...input, bash: input.foreground }, options.shell), cwd, terminationGraceMs }) }
+          try { child = spawnManagedProcess({ ...prepareShellCommand(input, options.shell), cwd, terminationGraceMs }) }
           catch { throw new ProcessFailure('unavailable') }
           let finish!: () => void, timer: NodeJS.Timeout | undefined
           const entry: ProcessEntry = {
@@ -192,8 +191,7 @@ export function createProcessToolsComponent(options: ProcessOptions = {}): Compo
             entry.exited = true
             changed(entry); finish()
           })
-          timer = setTimeout(() => { entry.timedOut = true; entry.terminate() }, input.timeout ?? timeoutMs)
-          if (input.foreground) child.stdin.end()
+          timer = setTimeout(() => { entry.timedOut = true; entry.terminate() }, timeoutMs)
           return entry
         }
         const scope: ProcessScope = {
@@ -226,18 +224,6 @@ export function createProcessToolsComponent(options: ProcessOptions = {}): Compo
               }
               await wait(entry, args.yieldTimeMs ?? 1_000, signal, true)
               return drain(entry, args.maxOutputTokens ?? 4_096, began)
-            })
-          },
-          foreground(input) {
-            if (!input || typeof input.command !== 'string' || !input.command.trim() || input.command.includes('\0') || input.workdir !== undefined && (typeof input.workdir !== 'string' || !input.workdir.trim() || input.workdir.includes('\0'))) throw new ProcessFailure('invalid-request')
-            const timeout = positive(input.timeoutMs, timeoutMs), tokens = positive(input.maxOutputTokens, 16_384)
-            return owned(async (signal, own) => {
-              const began = Date.now(), entry = await start({ command: input.command, workdir: input.workdir, login: false, timeout, foreground: true }, signal)
-              own(entry)
-              if (signal.aborted) throw new ProcessFailure('cancelled')
-              await entry.done
-              if (signal.aborted) throw new ProcessFailure('cancelled')
-              return drain(entry, tokens, began)
             })
           },
           close() {

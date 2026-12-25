@@ -351,7 +351,7 @@ test('a persisted Bash intent becomes interrupted on restart and is never replay
   try {
     first = await stateHost(file)
     const project = await first.projects.openProject(directory)
-    await first.sessions.setAgentTools('assistant', { toolIds: ['anybox.bash'], expectedRevision: 0 })
+    await first.sessions.setAgentTools('assistant', { toolIds: ['bash'], expectedRevision: 0 })
     const session = await first.sessions.createSession(project.id, 'assistant')
     const accepted = await registerNativeRun(first.records, 'run-1', {
       sessionId: session.id, parentNodeId: null, input: 'Maybe execute', idempotencyKey: 'once',
@@ -469,7 +469,7 @@ test('revoking the worker waits for its Bash done and prevents another model ste
     await installTestProtocolAgents(root)
     await root.installComponent(createRunComponent(inputs, agents))
     const project = await root.get(projectServiceKey).openProject(directory)
-    await root.get(sessionServiceKey).setAgentTools('assistant', { toolIds: ['anybox.bash', 'codex.apply_patch'], expectedRevision: 0 })
+    await root.get(sessionServiceKey).setAgentTools('assistant', { toolIds: ['bash', 'apply_patch'], expectedRevision: 0 })
     const session = await root.get(sessionServiceKey).createSession(project.id, 'assistant')
     const runs = root.get(runServiceKey)
     const run = await runs.startRun({ sessionId: session.id, parentNodeId: null, input: 'Use Bash', idempotencyKey: 'one' })

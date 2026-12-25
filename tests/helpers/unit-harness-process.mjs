@@ -87,8 +87,8 @@ try {
         const project = settings.mainProjectDirectory ? await api.openProject(settings.mainProjectDirectory)
           : await api.openProject(settings.projectDirectory, { computerAttachmentId: message.attachmentId })
         const selection = await api.getAgentTools('assistant')
-        await api.setAgentTools('assistant', { toolIds: ['anybox.bash'], expectedRevision: selection.revision })
-        await grantComputerTools(root, api, [project.computerAttachmentId, message.attachmentId], ['anybox.bash'])
+        await api.setAgentTools('assistant', { toolIds: ['bash'], expectedRevision: selection.revision })
+        await grantComputerTools(root, api, [project.computerAttachmentId, message.attachmentId], ['bash'])
         let workspaceSelection
         if (settings.mainProjectDirectory) {
           const current = await api.listProjectWorkspaces(project.id)

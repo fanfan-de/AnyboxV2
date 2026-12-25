@@ -8,51 +8,7 @@ const record = (value: unknown): Readonly<Record<string, unknown>> | undefined =
   value && typeof value === 'object' && !Array.isArray(value) ? value as Readonly<Record<string, unknown>> : undefined
 const string = (value: unknown): string | undefined => typeof value === 'string' ? value : undefined
 const isCommand = (name: string, call: ToolTrace): boolean => isBuiltinLibraryTool(name, call) &&
-  ['exec_command', 'write_stdin', 'codex_exec_command', 'codex_write_stdin', 'claude_code_Bash', 'deepseek_harness_bash'].includes(name)
-const planNames = new Set(['codex_update_plan', 'claude_code_TodoWrite', 'deepseek_harness_todo_write'])
-export interface CommittedToolPlan {
-  readonly name: string
-  readonly explanation?: string
-  readonly items: readonly { readonly text: string; readonly status: 'pending' | 'in_progress' | 'completed' }[]
-}
-function committedPlan(name: string, result: unknown): CommittedToolPlan | undefined {
-  if (!planNames.has(name)) return undefined
-  const value = record(result), rows = value?.plan ?? value?.todos
-  if (value?.status !== 'updated' || !Array.isArray(rows)) return undefined
-  const items: CommittedToolPlan['items'][number][] = []
-  for (const row of rows) {
-    const item = record(row), text = string(item?.step ?? item?.content), status = item?.status
-    if (text === undefined || status !== 'pending' && status !== 'in_progress' && status !== 'completed') return undefined
-    items.push({ text, status })
-  }
-  return { name, items, ...(typeof value.explanation === 'string' ? { explanation: value.explanation } : {}) }
-}
-/** Only committed observations update the Run's latest full plan. */
-export function latestRunPlan(events: readonly RunEventView[]): CommittedToolPlan | undefined {
-  let latest: CommittedToolPlan | undefined
-  for (const event of events) {
-    if (event.kind !== 'tool-observed' || !('result' in event)) continue
-    const plan = committedPlan(event.name, event.result)
-    if (plan) latest = plan
-  }
-  return latest
-}
-export function createToolPlanList(plan: CommittedToolPlan, className = 'tool-plan'): HTMLElement {
-  const section = document.createElement('section'), title = document.createElement('strong'), list = document.createElement('ol')
-  section.className = className; title.textContent = `最新计划 · ${toolDisplayName(plan.name)}`
-  list.setAttribute('aria-label', '已保存的计划')
-  for (const item of plan.items) {
-    const row = document.createElement('li'), status = document.createElement('span'), text = document.createElement('span')
-    row.dataset.status = item.status; status.className = 'tool-plan-status'
-    status.textContent = { pending: '待完成', in_progress: '进行中', completed: '已完成' }[item.status]
-    text.textContent = item.text; row.append(status, text); list.append(row)
-  }
-  section.append(title)
-  if (plan.explanation) { const note = document.createElement('p'); note.textContent = plan.explanation; section.append(note) }
-  if (plan.items.length) section.append(list)
-  else { const empty = document.createElement('p'); empty.textContent = '计划已清空。'; section.append(empty) }
-  return section
-}
+  (name === 'exec_command' || name === 'write_stdin')
 
 function fileFacts(value: unknown, pending = false): readonly string[] {
   if (!Array.isArray(value)) return []
@@ -158,14 +114,11 @@ const oneLine = (value: string): string => value.replace(/\s+/g, ' ').trim()
 export function toolDisplayName(name: string): string {
   if (name === 'bash') return 'Bash'
   if (name === 'apply_patch') return 'Apply Patch'
-  for (const [prefix, source] of [['codex_', 'Codex'], ['claude_code_', 'Claude Code'], ['deepseek_harness_', 'DeepSeek Harness']]) {
-    if (name.startsWith(prefix)) return `${source} · ${name.slice(prefix.length)}`
-  }
   return name || '工具'
 }
 function argumentPreview(args: Readonly<Record<string, unknown>> | undefined): string {
   if (!args) return '参数生成中'
-  for (const key of ['cmd', 'command', 'file_path', 'path', 'pattern', 'explanation']) {
+  for (const key of ['cmd', 'command', 'file_path', 'path', 'pattern']) {
     if (typeof args[key] === 'string') return oneLine(args[key] as string)
   }
   return '工具请求'
@@ -174,11 +127,12 @@ function argumentPreview(args: Readonly<Record<string, unknown>> | undefined): s
 /** Only an observed result can establish success or actual file changes. */
 export function summarizeToolRequest(request: ToolRequestView, fact?: ToolTrace,
   readiness: ProtocolToolContext['readiness'] = 'loading', runStatus?: ProtocolToolContext['runStatus']): ToolSummary {
-  const title = toolDisplayName(request.name)
+  const name = request.name
+  const title = toolDisplayName(name)
   const args = parseToolArguments(request.arguments)
+  const builtin = isBuiltinLibraryTool(name, fact)
   let preview = isBashTrace(fact) ? oneLine(fact.command) : isApplyPatchTrace(fact) ? '补丁请求' :
-    !args ? '参数生成中' : request.name === 'bash' && typeof args.command === 'string' ? oneLine(args.command) :
-      request.name === 'apply_patch' ? '补丁请求' : isBuiltinLibraryTool(request.name, fact) ? argumentPreview(args) : '工具请求'
+    !args ? '参数生成中' : !builtin ? '工具请求' : name === 'apply_patch' ? '补丁请求' : argumentPreview(args)
   if (!fact) {
     const awaitingFacts = readiness !== 'failed' && (readiness === 'loading' || runStatus === 'running' || runStatus === 'cancelling')
     const statusLabel = readiness === 'failed' ? '执行记录读取失败' : awaitingFacts ? '执行事实待同步' : '执行结果未记录'
@@ -196,7 +150,7 @@ export function summarizeToolRequest(request: ToolRequestView, fact?: ToolTrace,
     preview = `已变更 ${changes.length} 个文件${pending.length ? `，${pending.length} 项未完成` : ''}`
     if (attention && diagnostic) shortReason = `${diagnostic.code}：${diagnostic.message}`
   }
-  if (isLibraryToolTrace(fact)) {
+  if (builtin && isLibraryToolTrace(fact)) {
     const value = record(fact.result), changes = fileFacts(value?.changes), pending = fileFacts(value?.pending, true), note = record(value?.diagnostic)
     if (Array.isArray(value?.changes)) preview = `已变更 ${changes.length} 个文件${pending.length ? `，${pending.length} 项未完成` : ''}`
     if (attention && typeof note?.code === 'string' && typeof note.message === 'string') shortReason = `${note.code}：${note.message}`
@@ -267,9 +221,9 @@ export function mountToolCallDetails(initial: ToolTrace, sessionId?: string,
   field('output', '输出'); field('text', '文件内容'); field('matches', '搜索结果')
   if (options.showArguments !== false) field('arguments', '原始参数', 'pre', 'tool-output', true)
   field('result', '原始结果', 'pre', 'tool-output', true)
-  const images = document.createElement('div'), plan = document.createElement('div')
-  images.className = 'tool-images'; plan.className = 'tool-plan-container'; element.append(images, plan)
-  let imageKey = '', planKey = ''
+  const images = document.createElement('div')
+  images.className = 'tool-images'; element.append(images)
+  let imageKey = ''
   const diagnostic = document.createElement('p'), truncation = document.createElement('small')
   diagnostic.className = 'tool-result'; truncation.className = 'trace-empty'; element.append(diagnostic, truncation)
   let disposed = false
@@ -288,11 +242,12 @@ export function mountToolCallDetails(initial: ToolTrace, sessionId?: string,
     const tool = call.environmentTool
     set('environment', tool && [tool.environmentId, tool.targetId, tool.toolId, tool.version].join('\n'))
     const library = isLibraryToolTrace(call)
-    const value = library ? record(call.result) : undefined
+    const builtin = library && isBuiltinLibraryTool(call.name, call)
+    const value = builtin ? record(call.result) : undefined
     if (options.showArguments !== false) set('arguments', library ? JSON.stringify(call.arguments, null, 2) : undefined)
     set('result', library && call.result !== undefined ? typeof call.result === 'string' && call.result.length ? call.result : JSON.stringify(call.result, null, 2) : undefined)
     set('command', isBashTrace(call) ? call.command : library && isCommand(call.name, call) ? string(call.arguments.cmd ?? call.arguments.command) : undefined)
-    set('patch', isApplyPatchTrace(call) ? call.patch : library && call.name === 'codex_apply_patch' ? string(call.arguments.patch) : undefined)
+    set('patch', isApplyPatchTrace(call) ? call.patch : undefined)
     set('stdout', isBashTrace(call) ? call.stdout : undefined); set('stderr', isBashTrace(call) ? call.stderr : undefined)
     set('output', library ? string(value?.output) : undefined); set('text', library ? string(value?.text) : undefined)
     const matches = value?.paths ?? value?.matches
@@ -339,9 +294,6 @@ export function mountToolCallDetails(initial: ToolTrace, sessionId?: string,
       }
     }
     images.hidden = !sessionId || !library || !call.images?.length
-    const observedPlan = library ? committedPlan(call.name, call.result) : undefined, nextPlanKey = JSON.stringify(observedPlan) ?? ''
-    if (nextPlanKey !== planKey) { planKey = nextPlanKey; plan.textContent = ''; if (observedPlan) plan.append(createToolPlanList(observedPlan)) }
-    plan.hidden = !observedPlan
     result.hidden = !result.textContent; diagnostic.hidden = !diagnostic.textContent; truncation.hidden = !truncation.textContent
   }
   update(initial)

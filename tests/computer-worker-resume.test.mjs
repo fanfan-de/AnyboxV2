@@ -149,7 +149,7 @@ async function workerFixture(t) {
   const binding = { bindingId: 'binding', reservationId: 'reservation', workspaceId: 'workspace', projectId: 'project', scopeId: owner.runId,
     computerId: 'local', computerInstanceId: `${identity.workerId}:${identity.bootId}`, instanceGeneration: 1, workspaceEpoch: 1,
     revision: 0, path: f.directory, preparedAt: 'now' }
-  const submit = (operationId, name, args, toolId = 'anybox.bash') => {
+  const submit = (operationId, name, args, toolId = 'bash') => {
     const declaration = { schemaVersion: 1, operationId, runId: owner.runId, sessionId: 'session', projectId: 'project', tool: getToolById(toolId),
       request: { id: `${operationId}-call`, name, arguments: args }, workspaceId: 'workspace', workspaceRevision: 0,
       computerId: 'local', spec: { providerId: 'local', platform: process.platform, architecture: process.arch } }
@@ -267,7 +267,7 @@ test('Process identity survives observer replacement; repeated stdin and output 
   const exec = f.submit('exec', 'exec_command', {
     cmd: nodeCommand("const fs=require('node:fs');require('node:readline').createInterface({input:process.stdin}).on('line',line=>{fs.appendFileSync('stdin.log',line+'\\n');process.stdout.write('echo='+line+'\\n')})"),
     yield_time_ms: 0,
-  }, 'codex.exec_command')
+  }, 'exec_command')
   await f.connection.submit(exec)
   const processFact = await f.done(exec)
   assert.equal(processFact.state, 'succeeded')
@@ -280,7 +280,7 @@ test('Process identity survives observer replacement; repeated stdin and output 
   t.after(() => fresh.closeObserver())
   f.owner.runOwnerEpoch = 2
   await fresh.claimRun(f.owner)
-  const write = f.submit('stdin', 'write_stdin', { session_id: sessionId, chars: 'hello\n', yield_time_ms: 3000 }, 'codex.write_stdin')
+  const write = f.submit('stdin', 'write_stdin', { session_id: sessionId, chars: 'hello\n', yield_time_ms: 3000 }, 'write_stdin')
   const receipt = await fresh.submit(write)
   const observation = await until(async () => {
     const value = await fresh.get({ ...f.owner, operationId: write.operationId })
@@ -294,7 +294,7 @@ test('Process identity survives observer replacement; repeated stdin and output 
   assert.equal(again.executeCount, 1)
   assert.equal(await f.read('stdin.log'), 'hello\n')
   await assert.rejects(fresh.submit({ ...write, runOwnerEpoch: 1 }), { code: 'worker-owner-rejected' })
-  const poll = f.submit('output-poll', 'write_stdin', { session_id: sessionId, chars: '', yield_time_ms: 0 }, 'codex.write_stdin')
+  const poll = f.submit('output-poll', 'write_stdin', { session_id: sessionId, chars: '', yield_time_ms: 0 }, 'write_stdin')
   await fresh.submit(poll)
   const polled = await until(async () => {
     const value = await fresh.get({ ...f.owner, operationId: poll.operationId })

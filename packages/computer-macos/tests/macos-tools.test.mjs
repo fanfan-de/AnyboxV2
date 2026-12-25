@@ -10,10 +10,10 @@ test('macOS advertises only queries with installed utilities and gates commands 
   assert.deepEqual(availableMacosTools(path => path !== '/usr/bin/pmset').map(tool => tool.toolId),
     ['macos.system_info', 'macos.disk_info'])
   const noBash = provider.resolve({ bashExecutable: '/missing/anybox-test/bash' })
-  assert.ok(noBash.accepts('codex.apply_patch'))
-  assert.equal(noBash.accepts('codex.exec_command'), false)
-  assert.equal(noBash.accepts('codex.write_stdin'), false)
-  assert.equal(noBash.accepts('anybox.bash'), false)
+  assert.ok(noBash.accepts('apply_patch'))
+  assert.equal(noBash.accepts('exec_command'), false)
+  assert.equal(noBash.accepts('write_stdin'), false)
+  assert.equal(noBash.accepts('bash'), false)
 })
 
 test('macOS version keeps only the product version and build from sw_vers', () => {
@@ -55,7 +55,7 @@ test('macOS tools reject arbitrary command and path arguments before opening an 
 
 test('native macOS queries use the managed process runtime and join real exits', { skip: process.platform !== 'darwin' }, async () => {
   const { accepts, tools } = provider.resolve({ bashExecutable: '/bin/bash' })
-  for (const id of ['codex.exec_command', 'codex.write_stdin', 'anybox.bash', 'claude-code.Bash', 'deepseek-harness.bash']) {
+  for (const id of ['exec_command', 'write_stdin', 'bash']) {
     assert.ok(accepts(id))
   }
   const worker = createNativeComputerTools(tools)
