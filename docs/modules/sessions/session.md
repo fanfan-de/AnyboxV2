@@ -32,12 +32,23 @@ Session 是会话、新会话初始化默认值、不可变对话节点、Run �
 | `getRunEvents(id, afterSeq?)` | 按递增 seq 读取事件，游标默认 0、必须为非负安全整数；未知 Run 返回 undefined |
 | `getRunRecords(id)` | 读取该 Run 的不可变受信原生记录；未知 Run 抛错 |
 | `getRunDisplayRecords(id, query, signal)` | 只读查询同一 Run 的受信原生记录片段，供[展示投影](../web/harness-http.md#长任务回看)使用 |
+| `getRunContentIndex(id, revision, signal)` | 读取同一 Run 指定修订的[内容结构索引](#执行内容结构索引)，无法提供完整结果时返回 undefined |
 
 展示读取利用已有的 `(run_id, seq)` 索引。先取序号和 JSON 字节数，再解析选中的记录。`latest` 按正序返回最近至多 128 条请求、响应或诊断。`history` 按倒序读至多 8 条响应或诊断，使用序号定位。`record` 在相同范围内按序号取单条。批次的原生 JSON 预算为 256 KiB，单条超限时允许只读这一条。读取可取消，不改写旧记录，不生成续接状态。单个超大字段的每次翻段仍需解析其所在记录。
 
 Session 保存 id、projectId、agentId、可空 modelId、toolSelection、historyMode、可空 protocolId、可空 archivedAt、createdAt。ConversationNode 保存 id、sessionId、parentId、原始 input、output、sourceRunId，并从来源 Run 的 nativeInput 投影 images 和 files：v1 两者为空，v2 只有图片，v3 包含图片和文件引用。节点不承载当前选中位置或全局 head。harness server API 在显式选模时先通过 Models 验证配置，并传入真实协议 ID；Session 本身不注入 Models，也不查凭据。
 
 所有返回 Session 的入口统一提供可空 `title` 展示投影，列表读取即可获得，无须打开会话或加载历史。原生会话使用首个已接受 Run 的原始 input，按保留的 SQLite rowid 接受顺序选取，因此同时间、失败、取消、中断、后续分支和选中路径均不改变标题。旧 `dialogue-v1` 会话使用 seq 最早的根节点，不从关联不明确的旧 Run 推断。标题压缩空白，最多 120 个 Unicode 字符，超出以省略号截断；无正文时提供图片/文件数量摘要，空会话返回 null。标题读取不使用 task-template 展开正文，不写回历史或增加迁移，也不包含恢复记录、凭据和执行句柄。
+
+## 执行内容结构索引
+
+Session 在已有连接上登记独立迁移域 `run-content-index` v1。[派生表](../../../packages/app-harness/src/core/session/sqlite-content-index.ts) `harness_run_content_index` 以原生记录的 `seq` 为主键，保存[公开投影](../../../packages/app-harness/src/core/protocol-agents/content-index.ts)的结构。只在首次写入响应或诊断时，在同一事务内生成一行。重复提交相同记录时跳过索引写入。索引保存块的种类、定位信息、工具名、请求标识和需要独立展示的状态标记，省略正文、推理文本、工具参数和结果。最终答复归属从本轮结果节点与 `harness_native_results` 读取。投影失败或可单独回滚的索引写入失败时，原始观察仍可提交。Run 的接管与恢复仅使用原始账本。
+
+迁移只建空表。索引查询只读，每批最多读取 32 条响应或诊断的结构和归属信息，不读取原生正文，不补建或修复索引。批次间释放连接，再次读取时复核 Run 修订及原生记录末尾序号。Session 关闭时取消并等待进行中的索引查询。
+
+单条结构上限为 256 KiB，单轮最多 16,384 条记录且结构及响应标识合计不超过 8 MiB。索引缺行、结构无效、超过上限或读取期间记录发生变化时，整轮索引不可用。调用方仍可按页回看原生历史，避免把局部计数当成整轮总数。
+
+[索引行为测试](../../../tests/run-content-index.test.mjs)覆盖事务回滚、幂等、结果归属、千次工具调用、只读查询、缺项与损坏、并发追加、取消与关闭等待。
 
 ## 新会话默认模型
 

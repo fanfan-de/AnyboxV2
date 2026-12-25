@@ -100,7 +100,7 @@ export function completionLabel(presentation: NativeBlockContext['presentation']
   return presentation === 'detail' ? '模型响应已完成' : ''
 }
 
-function generationLabel(state: ProtocolNativeState | undefined, status: NativeBlockContext['snapshotStatus']): string {
+export function generationLabel(state: ProtocolNativeState | undefined, status: NativeBlockContext['snapshotStatus']): string {
   if (state?.diagnostic) return state.partial ? '部分记录' : '诊断记录'
   const returned = state?.type === 'responses.state' ? ['completed', 'incomplete', 'failed', 'cancelled', 'error'].includes(state.status ?? '') :
     state?.type === 'anthropic.state' ? Boolean(state.stopReason) : state?.type === 'chat.state' ? Boolean(state.finishReason) :
@@ -279,7 +279,8 @@ export function mountFunctionRequest(type: string, initial: FunctionRequest, con
     renderOutcome()
   }
   update(initial, context)
-  return { element, update, localTool: { summary: () => summary, isExpanded: disclosure.isExpanded },
+  return { element, update,
+    localTool: { summary: () => summary, isExpanded: disclosure.isExpanded },
     dispose() { if (disposed) return; disposed = true; listeners.abort(); details?.dispose(); disclosure.dispose() } }
 }
 
@@ -292,10 +293,14 @@ export function mountNotice(type: string, text: string, prefix = '') {
   return { element, update, dispose() { element.remove() } }
 }
 
-export function asNativeBlock<T extends ProtocolViewBlock>(view: {
-  readonly element: HTMLElement; readonly localTool?: MountedNativeBlock['localTool']; update(value: T, context: NativeBlockContext): void; dispose(): void
-}): MountedNativeBlock { return { element: view.element, ...(view.localTool ? { localTool: view.localTool } : {}),
-  update: (value, context) => view.update(value as T, context), dispose: () => view.dispose() } }
+export function asNativeBlock<T extends ProtocolViewBlock>(view: Omit<MountedNativeBlock, 'update'> & {
+  update(value: T, context: NativeBlockContext): void
+}): MountedNativeBlock {
+  return {
+    element: view.element, localTool: view.localTool,
+    update: (value, context) => view.update(value as T, context), dispose: () => view.dispose(),
+  }
+}
 
 export function mountHarnessBlock(block: ProtocolViewBlock): MountedNativeBlock | undefined {
   if (block.type !== 'harness.display_limit' && block.type !== 'harness.unsupported') return undefined

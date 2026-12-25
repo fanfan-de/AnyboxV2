@@ -34,7 +34,8 @@ import { DirectoryPickerFailure } from '@anybox/directory-picker'
 import { openRunChangeStream } from './run-change-stream.js'
 import type { RunChangeStream } from './run-change-stream.js'
 import type { RunChange } from '../core/run/notifications.js'
-import type { ProtocolViewFrame, ProtocolViewSnapshot } from '../core/view/types.js'
+import type { ActivityOverview, ActivityStagePage, ProtocolViewFrame, ProtocolViewSnapshot } from '../core/view/types.js'
+import type { ActivityQuery } from '../core/protocol-agents/activity-overview.js'
 import type { PromptBinding, PromptCreateInput, PromptDocument, PromptEditInput,
   PromptSnapshot, PromptVersion } from '../core/prompt/domain.js'
 import type { AttachCodeInput, AttachRequest, UnitAttachment, UnitKind, UnitScope } from '../core/unit/port.js'
@@ -49,6 +50,7 @@ import type { ContextCompaction } from '../core/session/domain.js'
 import type { projectHistoryPage, projectHistoryPart } from '../core/protocol-agents/history.js'
 
 type RunHistoryQuery =
+  | ({ readonly activity: true } & ActivityQuery)
   | { readonly before?: number; readonly end?: number; readonly sub?: number }
   | { readonly record: number; readonly block: number; readonly part: number; readonly offset: number }
 
@@ -69,7 +71,7 @@ export interface HarnessServerApiCommands extends Omit<ForwardedCommands, Option
   setSessionDefaults(agentId: string, modelId: string | null, expectedRevision: number): Promise<SessionDefaults>
   selectSessionModel(sessionId: string, modelId: string): Promise<Session>
   getRunView(id: string, signal: AbortSignal): Promise<ProtocolViewSnapshot | undefined>
-  getRunHistory(id: string, query: RunHistoryQuery, signal: AbortSignal): Promise<ReturnType<typeof projectHistoryPage> | ReturnType<typeof projectHistoryPart> | undefined>
+  getRunHistory(id: string, query: RunHistoryQuery, signal: AbortSignal): Promise<ActivityOverview | ActivityStagePage | ReturnType<typeof projectHistoryPage> | ReturnType<typeof projectHistoryPart> | undefined>
   startContextCompaction(sessionId: string, nodeId: string): Promise<CompactionStatus>
   getContextCompactionStatus(sessionId: string, nodeId: string): Promise<CompactionStatus>
   cancelContextCompaction(sessionId: string, nodeId: string): Promise<CompactionStatus>
@@ -369,6 +371,20 @@ function runHistoryQuery(url: URL): RunHistoryQuery | undefined {
   const params = url.searchParams
   if (!params.size) return undefined
   const number = (key: string, min = 0) => integerQuery(url, key, NaN, min, Number.MAX_SAFE_INTEGER)
+  if (params.get('activity') === '1') {
+    if (params.size === 1) return { activity: true }
+    if (params.size === 2 && params.has('before')) return { activity: true, before: number('before', 1) }
+    if (params.get('stages') === '1') {
+      const query = { activity: true, stages: true } as const
+      if (params.size === 2) return query
+      if (params.size === 3) {
+        if (params.has('before')) return { ...query, before: number('before', 1) }
+        if (params.has('offset')) return { ...query, offset: number('offset') }
+        if (params.has('call')) return { ...query, call: number('call') }
+      }
+    }
+    throw failure(400, 'invalid-input')
+  }
   if (params.get('history') === '1') {
     if (params.size === 1) return {}
     const before = number('before', 1)

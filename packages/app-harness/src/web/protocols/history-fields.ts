@@ -204,7 +204,7 @@ export function createHistoryFields(model: ProtocolViewSnapshot, read: HistoryRe
     bind(element: HTMLElement, block: ProtocolViewBlock, fields: readonly HistoryField[]) {
       if (!fields.length) return
       // A preview that starts with whitespace may still have a readable continuation.
-      if ('text' in block || 'summary' in block) { element.hidden = false; element.inert = false }
+      if ('text' in block || 'summary' in block || 'content' in block) { element.hidden = false; element.inert = false }
       retained.add(element)
       let binding = blocks.get(element)
       if (!binding) { binding = bindBlock(element); blocks.set(element, binding) }

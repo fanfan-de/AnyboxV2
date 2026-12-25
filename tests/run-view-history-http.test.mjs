@@ -191,3 +191,139 @@ test('disconnect cancels the history read and HTTP shutdown joins its real exit'
     assert.equal(closed, true)
   } finally { exit.resolve(); await request; await web.close() }
 })
+
+test('indexed overview crosses the eight-response cut and only materializes the visible result', async t => {
+  const f = await fixture(t)
+  const rows = [2,2,2,2,1,1,1,1,1].map((count, n) => {
+    const row = completedOutcome(String(n), '').records[1]
+    const choice = row.payload.choices[0]
+    choice.finish_reason = 'tool_calls'
+    choice.message.reasoning_content = 'unopened-thought'
+    choice.message.tool_calls = Array.from({ length: count }, (_, at) => ({
+      id: 'tc-' + n + '-' + at, type: 'function',
+      function: { name: n === 8 ? 'apply_patch' : 'exec_command', arguments: JSON.stringify({ cmd: 'unopened-command' + 'x'.repeat(21000) }) },
+    }))
+    return row
+  })
+  const final = completedOutcome('task', 'final answer').records[1]
+  await f.seed('task', [...rows, final])
+  const view = await f.get('task')
+  assert.equal(view.exchanges[0].id, 'display-limit')
+  const reads = [], read = f.db.read
+  f.db.read = (work, signal) => read(reader => work({ ...reader, all(sql, args) {
+    if (sql.includes('SELECT seq, id, exchange_id, kind, payload_json')) reads.push(args)
+    return reader.all(sql, args)
+  } }), signal)
+  const overview = await f.get('task', 'activity=1')
+  f.db.read = read
+  assert.equal(reads.length, 1)
+  assert.equal(reads[0][1], reads[0][2])
+  assert.equal(overview.revision, view.viewRevision)
+  assert.deepEqual(overview.segments.map(item => item.kind), ['process', 'content'])
+  const [process, answer] = overview.segments
+  assert.equal(process.whole, true)
+  assert.equal(process.reasoning, 9)
+  assert.equal(process.calls.length, 13)
+  assert.equal(process.calls.at(-1).name, 'apply_patch')
+  assert.equal(answer.page.snapshot.exchanges[0].blocks[0].text, 'final answer')
+  assert.doesNotMatch(JSON.stringify(overview), /unopened-|arguments|payload_json/)
+  const { record, block, sub } = process.last
+  const page = await f.get('task', new URLSearchParams({ history: '1', before: record, end: block, sub }))
+  assert.equal(page.snapshot.exchanges.length, 8)
+  assert.equal(page.snapshot.exchanges.at(-1).id, process.last.exchangeId)
+  assert.equal(page.snapshot.exchanges.at(-1).blocks.at(-1).id, process.last.blockId)
+  assert.ok(page.older)
+  assert.equal(process.staged, undefined)
+  await f.get('task', 'activity=1&before=8', 404)
+  await f.get('task', 'activity=1&stages=1', 404)
+  await f.get('task', 'activity=1&activity=1', 400)
+  await f.get('task', 'activity=0', 400)
+})
+
+test('a thousand calls keep one light overview, with progress pages and direct jumps by call ordinal', async t => {
+  const f = await fixture(t)
+  const rows = Array.from({ length: 1000 }, (_, i) => {
+    const row = completedOutcome(String(i), i && i % 5 === 0 ? 'progress-' + i : '').records[1]
+    const choice = row.payload.choices[0]
+    choice.finish_reason = 'tool_calls'
+    choice.message.reasoning_content = 'unopened-thought'
+    choice.message.tool_calls = [{ id: 'tc-' + i, type: 'function', function: { name: 'bash', arguments: '{"command":"secret-command"}' } }]
+    return row
+  })
+  const final = completedOutcome('staged', 'final answer').records[1]
+  final.payload.choices[0].message.reasoning_content = 'last-thought'
+  await f.seed('staged', [...rows, final])
+  const reads = [], read = f.db.read
+  f.db.read = (work, signal) => read(reader => work({ ...reader, all(sql, args) {
+    if (sql.includes('SELECT seq, id, exchange_id, kind, payload_json')) reads.push(args[1])
+    return reader.all(sql, args)
+  } }), signal)
+  try {
+    const overview = await f.get('staged', 'activity=1')
+    assert.equal(reads.length, 1, 'only the final answer is materialized')
+    assert.doesNotMatch(JSON.stringify(overview), /progress-|secret-command|thought/)
+    const [whole, answer] = overview.segments
+    assert.equal(answer.page.snapshot.exchanges[0].blocks[0].text, 'final answer')
+    assert.equal(whole.staged, true)
+    assert.equal(whole.calls.length, 1000)
+    assert.equal(whole.reasoning, 1001)
+    const query = 'activity=1&stages=1'
+    const first = await f.get('staged', query)
+    assert.equal(first.offset, 0)
+    assert.equal(first.total, 399)
+    assert.equal(first.segments.length, 24)
+    assert.equal(reads.length, 13)
+    assert.equal(first.segments[0].reasoning, 6)
+    assert.equal(first.segments[0].callStart, 0)
+    assert.equal(first.segments[0].callCount, 5)
+    assert.equal(first.segments[1].page.snapshot.exchanges[0].blocks[0].text, 'progress-5')
+    assert.doesNotMatch(JSON.stringify(first), /progress-65|secret-command|thought|tc-|final answer/)
+    const next = await f.get('staged', query + '&offset=24')
+    assert.equal(next.offset, 24)
+    assert.equal(next.segments[0].callStart, 60)
+    assert.deepEqual(await f.get('staged', query + '&before=24'), first)
+    reads.length = 0
+    const jump = await f.get('staged', query + '&call=998')
+    assert.equal(jump.offset, 398)
+    assert.equal(jump.segments.length, 1)
+    assert.equal(jump.segments[0].callStart, 995)
+    assert.equal(jump.segments[0].callCount, 5)
+    assert.equal(jump.segments[0].reasoning, 5)
+    assert.deepEqual(reads, [], 'a direct jump never has to scan earlier progress bodies')
+    for (const suffix of ['&before=0', '&call=-1', '&offset=1.5', '&offset=1&before=2', '&call=1&call=2', '&record=1']) {
+      await f.get('staged', query + suffix, 400)
+    }
+    for (const suffix of ['&offset=399', '&call=1000', '&before=400']) await f.get('staged', query + suffix, 404)
+  } finally { f.db.read = read }
+})
+
+test('a missing activity entry leaves the full response available through history', async t => {
+  const f = await fixture(t)
+  const result = completedOutcome('gap', 'final answer').records[1]
+  result.payload.choices[0].message.reasoning_content = 'model thought'
+  await f.seed('gap', [result])
+  const { segments } = await f.get('gap', 'activity=1')
+  assert.equal(segments[0].reasoning, 1)
+  await f.db.transaction(tx => tx.execute('DELETE FROM harness_run_content_index WHERE record_seq = ?', [segments[0].first.record]))
+  await f.get('gap', 'activity=1', 404)
+  const page = await f.get('gap', 'history=1')
+  assert.deepEqual(page.snapshot.exchanges[0].blocks.map(block => block.text), ['model thought', 'final answer'])
+  assert.deepEqual(await f.db.read(reader => reader.all('SELECT * FROM harness_run_content_index')), [])
+})
+
+test('the indexed final response keeps the answer and deferred text positions outside the activity', async t => {
+  const f = await fixture(t)
+  const result = completedOutcome('final', 'a'.repeat(70_000)).records[1]
+  result.payload.choices[0].message.reasoning_content = 'hidden thought'
+  await f.seed('final', [result])
+  const { segments } = await f.get('final', 'activity=1')
+  const [process, answer] = segments
+  assert.equal(process.reasoning, 1)
+  assert.equal(process.last.block, 0)
+  assert.deepEqual(answer.page.snapshot.exchanges[0].blocks.map(item => item.type), ['chat.content'])
+  assert.deepEqual(answer.page.fields.map(field => [field.block, field.at]), [[1, [0,0,0]]])
+  const field = answer.page.fields[0]
+  const more = await f.get('final', new URLSearchParams({ record: field.record, block: field.block, part: 0, offset: 65536 }))
+  assert.equal(more.text.length, 70000 - 65536)
+  assert.doesNotMatch(JSON.stringify(segments), /hidden thought/)
+})

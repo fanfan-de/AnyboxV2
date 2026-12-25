@@ -34,6 +34,7 @@ export interface ProtocolToolContext {
   readonly runId: string
   readonly readiness: 'loading' | 'ready' | 'failed'
   readonly runStatus: RunView['status']
+  readonly elapsedMs?: number
   readonly facts: readonly ProtocolToolFact[]
 }
 
@@ -45,7 +46,8 @@ export function toolContextReadiness(state: string | undefined, hasEvents: boole
 export function protocolToolContext(run: RunView, events: readonly RunEventView[], readiness: ProtocolToolContext['readiness']): ProtocolToolContext {
   const facts: ProtocolToolFact[] = [], occurrences = new Map<string, number>()
   let model: { id: string; eventIndex: number } | undefined
-  for (const step of runTrace(run, events).steps) {
+  const trace = runTrace(run, events)
+  for (const step of trace.steps) {
     if (step.kind === 'model') {
       model = step.legacy ? undefined : { id: step.id, eventIndex: step.eventIndex }
     } else if (step.kind === 'tool' && model) {
@@ -56,15 +58,26 @@ export function protocolToolContext(run: RunView, events: readonly RunEventView[
         eventIndex: step.eventIndex, modelEventIndex: model.eventIndex, call: step.call })
     }
   }
-  return { runId: run.id, readiness, runStatus: run.status, facts }
+  return { runId: run.id, readiness, runStatus: run.status, elapsedMs: trace.elapsedMs, facts }
 }
 
+// A long overview resolves every request together. Build the lookup once per immutable event projection.
+const toolLookups = new WeakMap<ProtocolToolContext, Map<string, ToolTrace>>()
 export function findProtocolToolFact(context: ProtocolToolContext | undefined, exchangeId: string, requestId: string,
   name: string, occurrence = 0): ToolTrace | undefined {
   if (!context) return undefined
-  const prefix = context.runId.match(/^(h:[0-9a-f-]{36}:)/)?.[1]
-  return context.facts.find(fact => (fact.exchangeId === exchangeId || Boolean(prefix && prefix + fact.exchangeId === exchangeId)) &&
-    fact.requestId === requestId && fact.name === name && fact.occurrence === occurrence)?.call
+  let lookup = toolLookups.get(context)
+  if (!lookup) {
+    lookup = new Map()
+    const prefix = context.runId.match(/^(h:[0-9a-f-]{36}:)/)?.[1]
+    for (const fact of context.facts) {
+      const key = (id: string) => JSON.stringify([id, fact.requestId, fact.name, fact.occurrence])
+      lookup.set(key(fact.exchangeId), fact.call)
+      if (prefix) lookup.set(key(prefix + fact.exchangeId), fact.call)
+    }
+    toolLookups.set(context, lookup)
+  }
+  return lookup.get(JSON.stringify([exchangeId, requestId, name, occurrence]))
 }
 
 export function toolTraceStatus(call: ToolTrace): string {

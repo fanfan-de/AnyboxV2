@@ -451,6 +451,13 @@ export function createSessionPanel(pane: Pane, projectName: string, controller: 
   const contentAction = (event: MouseEvent): void => {
     const button = (event.target as HTMLElement).closest<HTMLButtonElement>('button')
     if (!button) return
+    if (button.classList.contains('native-activity-issue')) {
+      // The activity just focused and scrolled to the matching tool. Retain that position if
+      // a new frame or history read arrives before the browser delivers the scroll event.
+      expandedControl = document.activeElement?.closest<HTMLButtonElement>('.native-tool-summary') ?? undefined
+      captureDialogue(true)
+      return
+    }
     if (button.classList.contains('native-disclosure-toggle')) {
       const expanded = button.getAttribute('aria-expanded') === 'true'
       // Opening a live thought at the bottom must not put long, clipped streams into history mode.
@@ -823,6 +830,12 @@ function messageElement(role: 'user' | 'assistant', content: string, isPending =
         }
         const actions = document.createElement('div')
         actions.className = 'node-actions'
+        const tools = document.createElement('div')
+        tools.className = 'node-tools'
+        const busy = state.busy || Boolean(state.pending)
+        tools.append(nodeAction(readOnly ? 'view' : 'branch', node.id, busy),
+          nodeAction('edit', node.id, readOnly || busy), nodeAction('regenerate', node.id, readOnly || busy))
+        actions.append(tools)
         const siblings = tree.children.get(node.parentId) ?? [], siblingIndex = siblings.findIndex(value => value.id === node.id)
         if (siblings.length > 1 && siblingIndex >= 0) {
           const versions = document.createElement('div'); versions.className = 'node-versions'
@@ -838,12 +851,6 @@ function messageElement(role: 'user' | 'assistant', content: string, isPending =
           next.disabled = siblingIndex === siblings.length - 1 || state.loading
           versions.append(previous, label, next); actions.append(versions)
         }
-        const tools = document.createElement('div')
-        tools.className = 'node-tools'
-        const busy = state.busy || Boolean(state.pending)
-        tools.append(nodeAction(readOnly ? 'view' : 'branch', node.id, busy),
-          nodeAction('edit', node.id, readOnly || busy), nodeAction('regenerate', node.id, readOnly || busy))
-        actions.append(tools)
         renderNodes.push(actions)
       }
       for (const run of progressRuns) {

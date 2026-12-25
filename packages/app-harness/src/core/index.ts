@@ -303,6 +303,7 @@ export function createHarnessServerApi(context: Context, options: HarnessServerC
     },
     getRunRecords: id => currentSessions().getRunRecords(id),
     getRunDisplayRecords: (id, query, signal) => currentSessions().getRunDisplayRecords(id, query, signal),
+    getRunContentIndex: (id, revision, signal) => currentSessions().getRunContentIndex(id, revision, signal),
     findContextCompaction: (sessionId, nodeId) => currentSessions().findContextCompaction(sessionId, nodeId),
     startContextCompaction: async (sessionId, nodeId, request) => currentCompactions().start(sessionId, nodeId, request),
     getContextCompactionStatus: async (sessionId, nodeId) => currentCompactions().status(sessionId, nodeId),

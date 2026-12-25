@@ -1,3 +1,4 @@
+import { messageKind, hasToolCaption, hideGeminiThought } from '../../core/view/content.js'
 import type { GeminiViewBlock, GeminiTextPart, ProtocolViewBlock, ProtocolViewExchange } from '../../core/view/types.js'
 import type { MountedNativeBlock, NativeBlockContext } from './view.js'
 import { asNativeBlock, completionLabel, nativeElement, mountText, mountReasoning, mountFunctionRequest, mountHarnessBlock } from './primitives.js'
@@ -10,6 +11,8 @@ export function mountGeminiModelOutput(initial: Extract<GeminiViewBlock, { type:
   const element = nativeElement(initial.type), children = new Map<string, ReturnType<typeof mountGeminiText>>()
   const update = (value: typeof initial, ctx: NativeBlockContext) => {
     const live = ctx.snapshotStatus === 'provisional'
+    const kind = messageKind(value)
+    element.hidden = kind === 'hidden'; element.inert = element.hidden
     const retained = new Set<string>(); let cursor: ChildNode | null = element.firstChild
     for (const part of value.content) {
       retained.add(part.id)
@@ -22,16 +25,14 @@ export function mountGeminiModelOutput(initial: Extract<GeminiViewBlock, { type:
     while (cursor) { const next = cursor.nextSibling; cursor.remove(); cursor = next }
     for (const [id, child] of children) if (!retained.has(id)) { child.dispose(); children.delete(id) }
   }
-  update(initial, context); return asNativeBlock<typeof initial>({ element, update, dispose() { for (const child of children.values()) child.dispose(); children.clear(); element.remove() } })
+  update(initial, context)
+  return asNativeBlock<typeof initial>({ element, update,
+    dispose() { for (const child of children.values()) child.dispose(); children.clear(); element.remove() } })
 }
 export function mountGeminiThought(initial: Extract<GeminiViewBlock, { type: 'gemini.thought' }>, context: NativeBlockContext): MountedNativeBlock {
   const view = mountReasoning(initial.type, '推理摘要', initial.summary, context)
   const update = (value: typeof initial, ctx: NativeBlockContext) => {
-    const state = ctx.exchange.nativeState
-    const returned = state?.type === 'gemini.state' && (state.diagnostic ||
-      ['completed', 'requires_action', 'incomplete', 'budget_exceeded', 'failed', 'cancelled'].includes(state.status ?? ''))
-    const empty = !value.summary.some(part => part.text.trim())
-    view.element.hidden = empty && (ctx.snapshotStatus === 'committed' || Boolean(returned))
+    view.element.hidden = hideGeminiThought(value, ctx.exchange, ctx.snapshotStatus)
     view.element.inert = view.element.hidden
     view.update(value.summary, ctx)
   }
@@ -53,7 +54,7 @@ export function mountGeminiBlock(block: ProtocolViewBlock, context: NativeBlockC
 export function geminiStateText(exchange: ProtocolViewExchange, presentation: NativeBlockContext['presentation'] = 'detail'): string {
   const state = exchange.nativeState
   if (state?.type !== 'gemini.state') return ''
-  const toolCaption = presentation === 'compact' && state.status === 'requires_action' && exchange.blocks.some(block => block.type === 'gemini.function_call')
+  const toolCaption = presentation === 'compact' && hasToolCaption(exchange)
   const label = toolCaption ? '' : ({ in_progress: '模型正在生成', completed: completionLabel(presentation), requires_action: '模型已请求工具', incomplete: '模型响应被截断', budget_exceeded: '达到生成预算', failed: '模型响应失败', cancelled: '模型响应已取消' } as Record<string, string>)[state.status ?? ''] ?? (state.status ? `原生状态：${state.status}` : '')
   return [state.diagnostic ? '诊断记录' : '', state.partial ? '部分内容' : '', label, state.stage, state.eventType, state.errorCode].filter(Boolean).join(' · ')
 }

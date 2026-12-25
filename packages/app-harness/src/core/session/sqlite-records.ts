@@ -39,6 +39,7 @@ import type { Run, RunInput, RunQuery, RunSummary } from '../run/domain.js'
 import { advanceExecution, initialRunExecution, parseRunExecution, parseRunEvent } from '../run/execution.js'
 import type { RunEventData } from '../run/execution.js'
 import type { RunDisplayPage, RunDisplayQuery, SessionPort, SessionRunPort } from './port.js'
+import { contentIndexMigrations, indexResponse, readRunContentIndex } from './sqlite-content-index.js'
 import { portableHistory } from './portable-history.js'
 import type { PortableHistoryEvent } from './portable-history.js'
 import { parseToolEnvironmentSnapshot } from '../tool-environments/domain.js'
@@ -521,8 +522,11 @@ function insertRecords(tx: StorageTransaction, run: Run, records: readonly Proto
         (optional(previous, 'resource_refs_json') ?? null) !== resources) throw treeError('invalid-history')
       continue
     }
-    tx.execute('INSERT INTO harness_native_records (id, run_id, protocol_id, exchange_id, kind, format_version, payload_json, resource_refs_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+    const { lastInsertRowid } = tx.execute('INSERT INTO harness_native_records (id, run_id, protocol_id, exchange_id, kind, format_version, payload_json, resource_refs_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
       [record.id, run.id, run.protocolBinding!.protocolId, record.exchangeId ?? null, record.kind, record.formatVersion, payload, resources])
+    if (record.kind === 'response' || record.kind === 'diagnostic') {
+      indexResponse(tx, lastInsertRowid, run.protocolBinding!.protocolId, record.payload, record.kind === 'diagnostic')
+    }
   }
 }
 
@@ -879,6 +883,7 @@ export async function openSqliteSessionRecords(
   runTargets?: RunToolTargets,
 ): Promise<SessionRecords> {
   await db.migrate('run-state', migrations)
+  await db.migrate('run-content-index', contentIndexMigrations)
   // Only a committed protocol response authorizes tool-stage takeover. A pending model request cannot be replayed.
   await db.transaction(tx => {
     for (const row of tx.all("SELECT id, execution_json FROM harness_runs WHERE status IN ('running', 'cancelling')")) {
@@ -1253,6 +1258,7 @@ export async function openSqliteSessionRecords(
       return protocolRecords(reader, id)
     }) },
     getRunDisplayRecords(id, query, signal) { return db.read(reader => displayRecords(reader, id, query), signal) },
+    getRunContentIndex(id, revision, signal) { return readRunContentIndex(db, id, revision, signal) },
     loadRunResume(id) { return db.read(reader => runResume(reader, id)) },
     loadRunResumeState(id) { return db.read(reader => resumeState(reader, id)) },
     listRunResumes() {

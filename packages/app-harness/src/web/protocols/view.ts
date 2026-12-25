@@ -1,9 +1,13 @@
 import type { HistoryField, ProtocolViewBlock, ProtocolViewExchange, ProtocolViewSnapshot } from '../../core/view/types.js'
-import type { ProtocolToolContext, ToolSummary } from '../tool-call-view.js'
+import { summarizeToolRequest, findProtocolToolFact, type ProtocolToolContext, type ToolSummary } from '../tool-call-view.js'
 import type { HistoryReader } from '../session-client.js'
 import { createHistoryBrowser, type PageRenderOptions } from './history.js'
+import { disclosureMemory, mountOverview } from './overview.js'
+import { decodeOverview } from './activity-decode.js'
+import { describeContent, planContent } from '../../core/view/content.js'
 import { createHistoryFields } from './history-fields.js'
-import { createDisclosureChevron } from './primitives.js'
+import { createDisclosureChevron, generationLabel } from './primitives.js'
+import { revealTool, mountActivity, describeRows, type ActivityRow, type ActivityCall } from './activity.js'
 export { safeSourceUrl, decodeProtocolView, reduceProtocolView } from '../../core/view/decode.js'
 
 export type ProtocolPresentation = 'compact' | 'detail'
@@ -40,7 +44,7 @@ export interface MountedProtocolTurn {
   dispose(): void
 }
 
-interface LocalToolBlock extends MountedNativeBlock {
+export interface LocalToolBlock extends MountedNativeBlock {
   readonly localTool: NonNullable<MountedNativeBlock['localTool']>
 }
 interface MountedToolGroup {
@@ -148,18 +152,127 @@ interface ProtocolBinding {
   stateText(exchange: ProtocolViewExchange, presentation?: ProtocolPresentation): string
 }
 
+/** An already opened singleton or visible progress message can anchor a live transcript. */
+function keepVisible(row: ActivityRow, options: ProtocolTurnOptions): boolean {
+  const element = row.previous
+  if (!element || row.kind === 'hidden') return false
+  if (row.kind === 'message' || row.kind === 'commentary') {
+    if (!options.reading || !options.viewport?.contains(element)) return false
+    const viewport = options.viewport.getBoundingClientRect(), rect = element.getBoundingClientRect()
+    return rect.height > 0 && rect.bottom > viewport.top && rect.top < viewport.bottom
+  }
+  return Array.from(element.querySelectorAll<HTMLElement>('.native-disclosure-toggle'))
+    .some(button => !button.hidden && button.getAttribute('aria-expanded') === 'true')
+}
+
+/** Compute visibility before mounting rows. A closed parent retains keys, never its child pages. */
+function mountPageLayout(element: HTMLElement, flat: boolean) {
+  const containers = new Map<string, HTMLElement>()
+  const activities = new Map<string, ReturnType<typeof mountActivity>>()
+  const opened = new Set<string>(), memory = disclosureMemory()
+  let redraw: (() => void) | undefined, exposed = new Set<string>()
+  const update = (rows: readonly ActivityRow[], options: ProtocolTurnOptions, completed: boolean,
+    focused: HTMLElement | undefined, refresh: () => void) => {
+    redraw = undefined
+    const activityIds = new Set<string>(), containerIds = new Set<string>(), nextExposed = new Set<string>()
+    const show = (items: readonly ActivityRow[]): HTMLElement[] => {
+      const nodes: HTMLElement[] = []
+      for (let at = 0; at < items.length;) {
+        const { exchangeId, key } = items[at]
+        containerIds.add(key)
+        let container = containers.get(key)
+        if (!container) {
+          container = document.createElement('section'); container.className = 'native-exchange'
+          container.dataset.exchangeId = exchangeId; containers.set(key, container)
+        }
+        const children: HTMLElement[] = []
+        while (items[at]?.exchangeId === exchangeId) children.push(items[at++].mount())
+        reconcileChildren(container, children)
+        nodes.push(container)
+      }
+      return nodes
+    }
+    const compact = !flat && options.presentation === 'compact'
+    const { answer, segments } = compact ? planContent(rows, completed) : { answer: -1, segments: [] }
+    const prefix = answer > 0 ? rows.slice(0, answer) : []
+    const nested = prefix.some(row => row.kind === 'message' || row.kind === 'commentary')
+    const fold = (key: string, parts: readonly ActivityRow[], whole: boolean, body: () => HTMLElement[]) => {
+      activityIds.add(key)
+      let activity = activities.get(key)
+      if (!activity) {
+        const reveal = opened.has(key) || key === 'whole' && opened.size > 0 ||
+          parts.some(row => exposed.has(row.key) || focused && row.previous?.contains(focused) || keepVisible(row, options))
+        activity = mountActivity(key, open => {
+          if (open) opened.add(key)
+          else { opened.delete(key); memory.capture(activity!.body) }
+          redraw?.()
+        })
+        activities.set(key, activity)
+        activity.expand(reveal)
+      }
+      const summary = describeRows(parts, whole ? options.toolContext?.elapsedMs : undefined)
+      if (key === 'whole' && summary.issue) {
+        summary.issue = { summary: summary.issue.summary, reveal() {
+          const child = Array.from(activity!.body.querySelectorAll<HTMLButtonElement>('.native-activity-issue')).find(button => !button.hidden)
+          child?.dispatchEvent(new Event('click'))
+        } }
+      }
+      activity.update(summary)
+      if (!activity.body.hidden) {
+        if (key !== 'whole') for (const row of parts) nextExposed.add(row.key)
+        reconcileChildren(activity.body, body())
+        memory.restore(activity.body, activity.toggle)
+      } else if (activity.body.firstChild) activity.body.replaceChildren()
+      return activity.element
+    }
+    const stages = () => {
+      const nodes: HTMLElement[] = []
+      for (const segment of segments) {
+        if (answer > 0 && segment.from >= answer) break
+        const parts = rows.slice(segment.from, answer > 0 ? Math.min(segment.to, answer) : segment.to)
+        const visible = parts.filter(row => row.kind !== 'hidden')
+        if (segment.process && (visible.length > 1 || nested)) {
+          nodes.push(fold(visible[0].key, parts, answer > 0 && !nested, () => show(parts)))
+        } else nodes.push(...show(parts))
+      }
+      return nodes
+    }
+    const ordered = !compact ? show(rows) : nested ? [fold('whole', prefix, true, stages)] : stages()
+    if (answer > 0) ordered.push(...show(rows.slice(answer)))
+    reconcileChildren(element, ordered)
+    for (const [key, activity] of activities) if (!activityIds.has(key)) {
+      if (focused && activity.element.contains(focused)) {
+        const parent = activities.get('whole')
+        if (parent) (focused === activity.issue && !parent.issue.hidden ? parent.issue : parent.toggle).focus({ preventScroll: true })
+      }
+      activity.dispose(); activities.delete(key)
+    }
+    for (const [key, container] of containers) if (!containerIds.has(key)) { container.remove(); containers.delete(key) }
+    exposed = nextExposed
+    if (!nested) for (const key of opened) if (!activityIds.has(key)) opened.delete(key)
+    redraw = refresh
+  }
+  return { update, dispose() {
+    redraw = undefined
+    for (const activity of activities.values()) activity.dispose()
+    exposed.clear(); opened.clear(); activities.clear(); containers.clear(); element.replaceChildren()
+  } }
+}
+
 /** Each loaded page owns its mounts. An exchange can straddle two page boundaries. */
-function mountPage(element: HTMLElement, binding: ProtocolBinding, current: () => ProtocolTurnOptions) {
+function mountPage(element: HTMLElement, binding: ProtocolBinding, current: () => ProtocolTurnOptions, flat = false) {
   const mounted = new Map<string, { type: string; view: MountedNativeBlock }>()
   const states = new Map<string, HTMLElement>()
-  const containers = new Map<string, HTMLElement>()
+  const layout = mountPageLayout(element, flat)
   const groups = new Map<string, MountedToolGroup>()
   let details: ReturnType<typeof createHistoryFields> | undefined
-  const render = (model: ProtocolViewSnapshot, { hideLimit, fields = [], measurements }: PageRenderOptions = {}) => {
+  const render = (model: ProtocolViewSnapshot, page: PageRenderOptions = {}) => {
+    const { hideLimit, completeTurn = !hideLimit, fields = [], measurements } = page
     const options = current()
     const focused = hasFocus(element) ? document.activeElement as HTMLElement : undefined
     const presentation = options.presentation ?? 'detail'
-    const retained = new Set<string>(), stateIds = new Set<string>(), groupIds = new Set<string>(), ordered: HTMLElement[] = []
+    const retained = new Set<string>(), stateIds = new Set<string>(), groupIds = new Set<string>()
+    const rows: ActivityRow[] = []
     const byBlock = new Map<ProtocolViewBlock, HistoryField[]>()
     for (const field of fields) {
       const [row, col] = field.at
@@ -168,66 +281,83 @@ function mountPage(element: HTMLElement, binding: ProtocolBinding, current: () =
       list.push(field)
       byBlock.set(block, list)
     }
+    const context = options.toolContext?.runId === model.runId ? options.toolContext : undefined
     for (const exchange of model.exchanges) {
       if (hideLimit && exchange.blocks.length === 1 && exchange.blocks[0].type === 'harness.display_limit') continue
-      let container = containers.get(exchange.id)
-      if (!container) { container = document.createElement('section'); container.className = 'native-exchange'; container.dataset.exchangeId = exchange.id; containers.set(exchange.id, container) }
-      const children: HTMLElement[] = []
+      const exchangeId = exchange.id
       const occurrences = new Map<string, number>()
-      const exchangeGroups: MountedToolGroup[] = []
-      let pendingGroup: { key: string; tools: LocalToolBlock[] } | undefined
-      const appendGroup = (): void => {
-        if (!pendingGroup) return
-        groupIds.add(pendingGroup.key)
-        let group = groups.get(pendingGroup.key)
-        if (!group) { group = mountToolGroup(pendingGroup.key); groups.set(pendingGroup.key, group) }
-        group.update(pendingGroup.tools); exchangeGroups.push(group); children.push(group.element); pendingGroup = undefined
-      }
-      for (const block of exchange.blocks) {
+      const content = describeContent(exchange, model.status)
+      let batch: { key: string; calls: ActivityCall[]; mounts: (() => MountedNativeBlock)[] } | undefined
+      for (const [i, block] of exchange.blocks.entries()) {
         if (hideLimit && block.type === 'harness.display_limit') continue
         const requestKey = 'requestId' in block && 'name' in block ? JSON.stringify([block.requestId, block.name]) : undefined
         const toolOccurrence = requestKey ? occurrences.get(requestKey) ?? 0 : 0
         if (requestKey) occurrences.set(requestKey, toolOccurrence + 1)
         const deferred = byBlock.get(block)
-        const context: NativeBlockContext = { exchange, presentation, sessionId: model.sessionId, runId: model.runId, snapshotStatus: model.status, toolOccurrence,
-          ...('arguments' in block && deferred?.length ? { partialArguments: true } : {}),
-          ...(options.toolContext?.runId === model.runId ? { toolContext: options.toolContext } : {}) }
         const key = JSON.stringify([exchange.id, block.id])
-        retained.add(key)
-        let entry = mounted.get(key)
-        if (!entry || entry.type !== block.type) {
-          entry?.view.dispose()
-          entry = { type: block.type, view: binding.mountBlock(block, context) }; mounted.set(key, entry)
-          entry.view.element.dataset.exchangeId = exchange.id; entry.view.element.dataset.blockId = block.id
+        const mountBlock = () => {
+          const ctx: NativeBlockContext = { exchange, presentation, sessionId: model.sessionId, runId: model.runId, snapshotStatus: model.status, toolOccurrence,
+            ...('arguments' in block && deferred?.length ? { partialArguments: true } : {}),
+            ...(context ? { toolContext: context } : {}) }
+          retained.add(key)
+          let entry = mounted.get(key)
+          if (!entry || entry.type !== block.type) {
+            entry?.view.dispose()
+            entry = { type: block.type, view: binding.mountBlock(block, ctx) }; mounted.set(key, entry)
+            entry.view.element.dataset.exchangeId = exchange.id; entry.view.element.dataset.blockId = block.id
+          }
+          entry.view.update(block, ctx)
+          if (deferred && options.history) {
+            details ??= createHistoryFields(model, options.history, options.preserveScroll ?? (apply => apply()), options.viewport, measurements)
+            details.bind(entry.view.element, block, deferred)
+          }
+          return entry.view
         }
-        entry.view.update(block, context)
-        if (deferred && options.history) {
-          details ??= createHistoryFields(model, options.history, options.preserveScroll ?? (apply => apply()), options.viewport, measurements)
-          details.bind(entry.view.element, block, deferred)
+        const source = content.blocks[i]
+        const kind = source.kind === 'hidden' && deferred?.length ? 'protected' : source.kind
+        if (presentation === 'compact' && kind === 'tools' && 'arguments' in block) {
+          if (!batch) {
+            batch = { key, calls: [], mounts: [] }
+            const group = batch
+            rows.push({ exchangeId, key, kind, previous: groups.get(key)?.element, calls: group.calls, mount() {
+              groupIds.add(key)
+              let shell = groups.get(key)
+              if (!shell) { shell = mountToolGroup(key); groups.set(key, shell) }
+              shell.update(group.mounts.map(create => create() as LocalToolBlock))
+              return shell.element
+            } })
+          }
+          batch.mounts.push(mountBlock)
+          if (!flat) {
+            const groupKey = batch.key
+            const fact = block.requestId ? findProtocolToolFact(context, exchangeId, block.requestId, block.name, toolOccurrence) : undefined
+            const summary = summarizeToolRequest({ ...block, arguments: '' }, fact, context?.readiness, context?.runStatus)
+            batch.calls.push({ summary, reveal() {
+              const tool = mounted.get(key)?.view.element, group = groups.get(groupKey)
+              if (tool && group) revealTool(group.element, tool)
+            } })
+          }
+        } else {
+          batch = undefined
+          rows.push({ exchangeId, key, kind, mount: () => mountBlock().element, previous: mounted.get(key)?.view.element,
+            generating: kind === 'reasoning' && generationLabel(exchange.nativeState, model.status) === '生成中' })
         }
-        if (presentation === 'compact' && entry.view.localTool) {
-          pendingGroup ??= { key, tools: [] }
-          pendingGroup.tools.push(entry.view as LocalToolBlock)
-        } else { appendGroup(); children.push(entry.view.element) }
       }
-      appendGroup()
-      for (const group of exchangeGroups) group.prune()
-      const label = binding.stateText(exchange, presentation)
+      const label = flat && hideLimit ? '' : binding.stateText(exchange, presentation)
       if (label) {
         stateIds.add(exchange.id)
         let state = states.get(exchange.id)
         if (!state) { state = document.createElement('p'); state.className = 'native-exchange-state'; state.dataset.exchangeId = exchange.id; states.set(exchange.id, state) }
-        state.textContent = label; children.push(state)
+        state.textContent = label
+        rows.push({ exchangeId, key: JSON.stringify([exchangeId]), mount: () => state, kind: 'protected' })
       }
-      reconcileChildren(container, children)
-      ordered.push(container)
     }
-    reconcileChildren(element, ordered)
+    const completed = completeTurn && model.status === 'committed' && context?.runStatus === 'completed'
+    layout.update(rows, options, completed, focused, () => render(model, page))
+    for (const key of groupIds) groups.get(key)!.prune()
     for (const [key, entry] of mounted) if (!retained.has(key)) { entry.view.dispose(); mounted.delete(key) }
     for (const [key, group] of groups) if (!groupIds.has(key)) { group.dispose(); groups.delete(key) }
     for (const [id, state] of states) if (!stateIds.has(id)) { state.remove(); states.delete(id) }
-    const exchangeIds = new Set(model.exchanges.map(exchange => exchange.id))
-    for (const [id, container] of containers) if (!exchangeIds.has(id)) { container.remove(); containers.delete(id) }
     details?.prune()
     // Moving a retained mount between shells can blur it in the browser.
     if (focused && containsElement(element, focused)) {
@@ -243,7 +373,7 @@ function mountPage(element: HTMLElement, binding: ProtocolBinding, current: () =
     details = undefined
     for (const { view } of mounted.values()) view.dispose()
     for (const group of groups.values()) group.dispose()
-    mounted.clear(); groups.clear(); states.clear(); containers.clear(); element.replaceChildren()
+    mounted.clear(); groups.clear(); states.clear(); layout.dispose()
   } }
 }
 
@@ -256,9 +386,58 @@ export function mountProtocolTurn(initial: ProtocolViewSnapshot, binding: Protoc
   let latest: ProtocolViewSnapshot | undefined, displayed: ProtocolViewSnapshot | undefined
   let disposed = false, paused = false
   let history: ReturnType<typeof createHistoryBrowser> | undefined
-  const mount = (body: HTMLElement) => mountPage(body, binding, () => options)
+  let overview: ReturnType<typeof mountOverview> | undefined
+  let lookup: { key: string; job: AbortController; failed?: boolean } | undefined
+  const mount = (body: HTMLElement, flat = false) => mountPage(body, binding, () => options, flat)
   const main = mount(document.createElement('div'))
   element.append(main.element)
+  const clearOverview = () => {
+    lookup?.job.abort()
+    lookup = undefined
+    overview?.dispose()
+    overview = undefined
+  }
+  const useHistory = () => {
+    if (!lookup || !displayed || disposed) return
+    lookup.failed = true
+    overview?.dispose()
+    overview = undefined
+    if (!main.element.parentElement) element.append(main.element)
+    update(displayed, options)
+  }
+  const applyOverview = (raw: unknown, frame: ProtocolViewSnapshot) => {
+    const data = decodeOverview(raw, frame)
+    if (!data || data.segments.some(item => item.kind === 'process' && item.whole && options.toolContext?.runStatus !== 'completed')) return false
+    const prior = overview?.element ?? main.element
+    const open = new Set(Array.from(prior.querySelectorAll<HTMLElement>('.native-activity-toggle'))
+      .filter(toggle => toggle.getAttribute('aria-expanded') === 'true').map(toggle => toggle.dataset.activityId))
+    const focused = hasFocus(prior) ? document.activeElement as HTMLElement : undefined
+    let container = focused
+    while (container && !container.classList.contains('native-activity')) container = container.parentElement ?? undefined
+    const focusId = container?.querySelector<HTMLElement>('.native-activity-toggle')?.dataset.activityId
+    const whole = data.segments.some(item => item.kind === 'process' && item.whole)
+    const preserve = options.preserveScroll ?? (apply => apply())
+    let applied = false
+    preserve(() => {
+      overview ??= mountOverview(mount, () => options, useHistory)
+      if (!overview.update(frame, data, open, focusId)) return
+      applied = true
+      if (main.element.parentElement) {
+        main.dispose()
+        main.element.remove()
+        element.append(overview.element)
+      }
+      const buttons = Array.from(overview.element.querySelectorAll<HTMLButtonElement>('.native-activity-toggle'))
+      for (const button of buttons) {
+        const parent = whole && button === buttons[0]
+        if (focused && !element.contains(focused) && (parent || focusId === button.dataset.activityId))
+          button.focus({ preventScroll: true })
+        if ((open.has(button.dataset.activityId) || parent && open.size) && button.getAttribute('aria-expanded') === 'false')
+          button.dispatchEvent(new Event('click'))
+      }
+    })
+    return applied
+  }
   const update = (next: ProtocolViewSnapshot, current: ProtocolTurnOptions = initialOptions) => {
     if (disposed) return
     const reduced = binding.reduce(latest, next)
@@ -271,7 +450,7 @@ export function mountProtocolTurn(initial: ProtocolViewSnapshot, binding: Protoc
     // Pin only the displayed revision and the newest frame while a clipped live window moves.
     paused = Boolean(current.reading && (paused || prior?.status === 'provisional' && clipped) && !diagnostic &&
       !['cancelled', 'failed', 'interrupted'].includes(current.toolContext?.runStatus ?? ''))
-    if (paused && history) return
+    if (paused && (history || lookup)) return
     const frame = paused && displayed ? displayed : reduced
     // The head of a live history query is not immutable. Rebase at a new model call,
     // never stitch an older response directly to an unrelated, already clipped suffix.
@@ -285,6 +464,42 @@ export function mountProtocolTurn(initial: ProtocolViewSnapshot, binding: Protoc
       heading.textContent = `${binding.name}${frame.status === 'provisional' ? ' · 临时输出' : ''}`
       if (!heading.parentElement) element.insertBefore(heading, element.firstChild)
     } else heading.remove()
+    if (clipped && current.history && current.presentation === 'compact' &&
+      current.toolContext?.runId === frame.runId) {
+      // A streaming exchange can publish hundreds of frames. Re-read its saved prefix
+      // only at the next exchange or on settlement, never for each text delta.
+      const key = JSON.stringify([frame.status, frame.status === 'committed' ? frame.viewRevision : frame.exchanges.at(-1)?.id,
+        current.toolContext.runStatus])
+      if (lookup?.key !== key) {
+        lookup?.job.abort()
+        history?.dispose()
+        history = undefined
+        const job = new AbortController()
+        lookup = { key, job }
+        const finish = (raw: unknown) => {
+          if (disposed || job.signal.aborted || !displayed || lookup?.job !== job) return
+          if (applyOverview(raw, displayed)) return
+          // Incomplete or over-budget summaries retain normal history navigation.
+          useHistory()
+        }
+        void current.history(frame.runId, new URLSearchParams({ activity: '1' }), job.signal).then(finish, () => finish(undefined))
+      }
+      if (!lookup.failed && overview && displayed?.status === frame.status && !overview.update(frame)) {
+        // The display budget evicted the last common exchange. Never pin an unrelated stale suffix.
+        overview.dispose()
+        overview = undefined
+        element.append(main.element)
+        if (!moved) lookup.failed = true
+      }
+      if (!lookup.failed) {
+        if (!overview && !paused && frame.status === 'provisional') main.render(frame, { hideLimit: true })
+        displayed = frame
+        return
+      }
+    } else if (lookup) {
+      clearOverview()
+      if (!main.element.parentElement) element.append(main.element)
+    }
     if (clipped && current.history && !history) {
       history = createHistoryBrowser(frame, current.history, main, mount, current.viewport,
         current.preserveScroll ?? (apply => apply()), current.isReading ?? (() => Boolean(options.reading)))
@@ -302,6 +517,7 @@ export function mountProtocolTurn(initial: ProtocolViewSnapshot, binding: Protoc
   }, dispose() {
     if (disposed) return
     disposed = true
+    clearOverview()
     history?.dispose()
     main.dispose()
     element.remove()

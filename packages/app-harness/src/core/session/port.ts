@@ -11,6 +11,7 @@ import type { ApplicationHistory, ProtocolBindingSnapshot, NativeInitialization,
 import type { ValidatedToolRequest, ToolObservation, RunFailureCategory } from '../run/domain.js'
 import type { PromptSnapshot } from '../prompt/domain.js'
 import type { OwnedCall } from '../contracts.js'
+import type { IndexedRecord } from '../protocol-agents/content-index.js'
 import type { ImageRef, ImageRenewal } from '../image/port.js'
 import type { RunUnitBindings } from '../unit/domain.js'
 
@@ -67,6 +68,8 @@ export interface SessionPort {
   getRunEvents(id: string, afterSeq?: number): Promise<readonly RunEvent[] | undefined>
   getRunRecords(id: string): Promise<readonly StoredProtocolRecord[]>
   getRunDisplayRecords(id: string, query: RunDisplayQuery, signal?: AbortSignal): Promise<RunDisplayPage>
+  /** Derived display structure for exactly this Run revision, never a partial prefix. */
+  getRunContentIndex(id: string, revision: number, signal?: AbortSignal): Promise<readonly IndexedRecord[] | undefined>
   /** The completed summary covering a node, if one exists. */
   findContextCompaction(sessionId: string, nodeId: string): Promise<ContextCompaction | undefined>
   getContextCompaction(sessionId: string, id: string): Promise<ContextCompaction | undefined>

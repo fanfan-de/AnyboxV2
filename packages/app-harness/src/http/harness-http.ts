@@ -32,6 +32,7 @@ import type { ContextCompactionPort } from '../core/compaction/port.js'
 import { decodeProtocolView } from '../core/view/decode.js'
 import { boundProtocolView, projectProtocolRecords } from '../core/protocol-agents/projection.js'
 import { projectHistoryPage, projectHistoryPart } from '../core/protocol-agents/history.js'
+import { projectActivityOverview } from '../core/protocol-agents/activity-overview.js'
 import { listTools } from '../core/tool/catalog.js'
 import { unitAttachmentsServiceKey } from '../core/unit/port.js'
 import type { UnitAttachmentsPort } from '../core/unit/port.js'
@@ -163,6 +164,12 @@ function createCommands(agentIds: readonly Readonly<{ id: string }>[], deps: Com
       const sessions = deps[sessionServiceKey]
       const run = await sessions.getRun(id)
       if (!run?.protocolBinding) return undefined
+      if ('activity' in query) {
+        const records = await sessions.getRunContentIndex(id, run.revision, signal)
+        if (!records) return undefined
+        return projectActivityOverview(run, records,
+          seq => sessions.getRunDisplayRecords(id, { kind: 'record', seq }, signal), signal, query)
+      }
       if ('record' in query) {
         const { records } = await sessions.getRunDisplayRecords(id, { kind: 'record', seq: query.record }, signal)
         return records[0] && projectHistoryPart(run, records[0], query.block, query.part, query.offset)

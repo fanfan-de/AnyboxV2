@@ -80,6 +80,7 @@ export function createSessionComponent(inputs: RuntimeInputs, agents: readonly A
       }
       let accepting = true
       const pending = new Set<Promise<unknown>>()
+      const indexReads = new AbortController()
       const resourceCalls = new Set<OwnedCall<unknown>>()
       const treeCursors = new Map<string, { scope: string; owner: string }>()
       const stopTreeRetirement = files.onTreeRetired(id => treeCursors.delete(id))
@@ -143,6 +144,7 @@ export function createSessionComponent(inputs: RuntimeInputs, agents: readonly A
       }
       ctx.effect(() => async () => {
         accepting = false
+        indexReads.abort()
         for (const call of resourceCalls) call.cancel('session-closed')
         const exits = await Promise.allSettled([...resourceCalls].map(call => call.done))
         // A cancelled open can publish its cursor while its actual exit is being joined.
@@ -248,6 +250,8 @@ export function createSessionComponent(inputs: RuntimeInputs, agents: readonly A
         getRunEvents: (id, afterSeq) => track(() => records.getRunEvents(id, afterSeq)),
         getRunRecords: id => track(() => records.getRunRecords(id)),
         getRunDisplayRecords: (id, query, signal) => track(() => records.getRunDisplayRecords(id, query, signal)),
+        getRunContentIndex: (id, revision, signal) => track(() => records.getRunContentIndex(id, revision,
+          signal ? AbortSignal.any([indexReads.signal, signal]) : indexReads.signal)),
         findContextCompaction: (sessionId, nodeId) => track(() => records.findContextCompaction(sessionId, nodeId)),
         getContextCompaction: (sessionId, id) => track(() => records.getContextCompaction(sessionId, id)),
       }

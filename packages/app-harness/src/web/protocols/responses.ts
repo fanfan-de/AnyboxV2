@@ -1,3 +1,4 @@
+import { messageKind } from '../../core/view/content.js'
 import type { ResponsesViewBlock, ResponsesMessagePart, ProtocolViewBlock, ProtocolViewExchange } from '../../core/view/types.js'
 import type { MountedNativeBlock, NativeBlockContext } from './view.js'
 import type { ToolSummary } from '../tool-call-view.js'
@@ -18,6 +19,8 @@ export function mountResponsesMessage(initial: Extract<ResponsesViewBlock, { typ
   const children = new Map<string, { type: string; element: HTMLElement; update(part: ResponsesMessagePart, live: boolean): void; dispose(): void }>()
   const update = (value: typeof initial, ctx: NativeBlockContext) => {
     const live = ctx.snapshotStatus === 'provisional'
+    const kind = messageKind(value)
+    element.hidden = kind === 'hidden'; element.inert = element.hidden
     phase.hidden = !value.phase; phase.textContent = value.phase === 'commentary' ? '过程消息' : value.phase === 'final_answer' ? '最终回答' : value.phase ? '其他阶段' : ''
     const retained = new Set<string>(); let cursor: ChildNode | null = body.firstChild
     for (const part of value.content) {
@@ -37,7 +40,8 @@ export function mountResponsesMessage(initial: Extract<ResponsesViewBlock, { typ
     for (const [id, view] of children) if (!retained.has(id)) { view.dispose(); children.delete(id) }
   }
   update(initial, context)
-  return asNativeBlock<typeof initial>({ element, update, dispose() { for (const view of children.values()) view.dispose(); children.clear(); element.remove() } })
+  return asNativeBlock<typeof initial>({ element, update,
+    dispose() { for (const view of children.values()) view.dispose(); children.clear(); element.remove() } })
 }
 export function mountResponsesReasoning(initial: Extract<ResponsesViewBlock, { type: 'responses.reasoning' }>, context: NativeBlockContext): MountedNativeBlock {
   const view = mountReasoning(initial.type, '推理摘要', initial.summary, context)

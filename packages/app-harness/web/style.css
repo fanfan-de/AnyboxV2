@@ -195,9 +195,15 @@
     }
   }
 }
-.node-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: calc(4px - var(--transcript-gap)); }
-.node-tools { display: flex; }
-.node-tools:first-child { margin-inline-start: -6px; }
+.transcript > .native-display-missing:has(+ .node-actions) { margin-bottom: 0; }
+/* The padding keeps the pointer over this row all the way from the answer to the buttons. */
+.node-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: calc(-1 * var(--transcript-gap)); padding-top: 4px; }
+@media (hover: hover) and (pointer: fine) {
+  .node-actions { opacity: 0; }
+  .transcript > :is(.protocol-turn, .message.assistant, .native-display-missing):hover + .node-actions,
+  .node-actions:hover, .node-actions:has(:focus-visible) { opacity: 1; }
+}
+.node-tools { display: flex; margin-inline-start: -6px; }
 .node-tools .icon-button { position: relative; width: 28px; height: 28px; scroll-margin-block: 32px; }
 .node-tools .icon { width: 16px; height: 16px; }
 .node-tools .icon-button:disabled { background: transparent; color: var(--muted); }
@@ -814,6 +820,29 @@ details[open] > .environment-summary > .environment-chevron { transform: rotate(
 .native-tool-group[data-singleton=true] { margin: 0; }
 .native-tool-group-body { min-width: 0; }
 .native-tool-group[data-singleton=false]>.native-tool-group-body { margin-left: 16px; padding-left: 8px; border-left: 1px solid var(--line); }
+.native-activity { min-width: 0; margin-block: 2px; }
+.native-activity-header { display: flex; align-items: center; gap: 6px; }
+.native-activity-toggle { flex: 1; }
+.native-activity-title, .native-activity-counts, .native-activity-issue {
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.native-activity-title { font-weight: 500; }
+.native-activity-toggle[data-busy=true] .native-activity-title { color: var(--text); }
+.native-activity-counts { color: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; }
+.native-activity-issue {
+  max-width: 45%; padding: 0 4px; height: 28px; border: 0; border-radius: 4px;
+  font: inherit; font-size: 11px; background: transparent; color: #96641d; cursor: pointer;
+}
+.native-activity-issue[data-tone=danger] { color: var(--danger); }
+.native-activity-issue:hover { background: var(--hover); text-decoration: underline; text-underline-offset: 3px; }
+.native-activity-body { margin: 2px 0 8px 10px; padding-left: 10px; border-left: 1px solid var(--line); }
+@container (max-width: 540px) {
+  .native-activity-header { display: block; }
+  .native-activity-issue { display: block; margin-left: 18px; max-width: calc(100% - 18px); height: 24px; }
+  .native-activity-body { padding-left: 6px; margin-left: 6px; }
+  .native-activity-toggle[data-busy=true] .native-tool-preview { display: none; }
+  .native-activity-counts { font-size: 10px; }
+}
 .native-tool-compact>.native-tool-details { box-sizing: border-box; max-height: 320px; overflow: auto; overscroll-behavior: contain; border-left: 1px solid var(--line); padding: 8px 12px; margin: 4px 0 8px 10px; background: #00000002; }
 .native-tool-details .native-tool-observation { margin: 0; border: 0; padding: 0; }
 .native-tool-details .tool-call { background: transparent; }
@@ -839,6 +868,9 @@ details[open] > .environment-summary > .environment-chevron { transform: rotate(
 }
 @media (prefers-reduced-motion: reduce) { .native-disclosure-chevron { transition: none; } }
 .native-notice, .native-exchange-state, .native-tool-pending { color: var(--secondary); font-size: 12px; }
+.native-stage-page { display: block; margin: 4px 0; padding: 5px 7px; font-size: 12px; color: var(--secondary); border: 0; background: transparent; cursor: pointer; }
+.native-stage-page:hover { color: var(--text); background: var(--hover); }
+.native-activity-body[aria-busy="true"]:empty::before { content: "正在加载阶段…"; font-size: 12px; color: var(--secondary); }
 .native-history { display: flex; flex-wrap: wrap; gap: 4px 12px; align-items: center; font-size: 12px; color: var(--secondary); }
 .native-history:empty, .native-history[hidden] { display: none; }
 .native-history button { padding: 4px 0; font: inherit; background: transparent; color: inherit; border: 0; cursor: pointer; }

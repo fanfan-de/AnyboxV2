@@ -99,3 +99,58 @@ export interface HistoryPage {
   readonly referencesOmitted?: true
   readonly older?: HistoryCursor
 }
+
+/** Stable source coordinates. sub is the inclusive last part of this block. */
+export interface ActivityPosition {
+  readonly record: number
+  readonly exchangeId: string
+  readonly block: number
+  readonly blockId: string
+  readonly sub: number
+}
+export interface ActivityRange {
+  readonly first: ActivityPosition
+  readonly last: ActivityPosition
+}
+export interface ActivityRequest extends ActivityPosition {
+  readonly name: string
+  readonly requestId?: string
+  readonly occurrence: number
+}
+export interface ActivitySpan extends ActivityRange {
+  readonly kind: 'process'
+  readonly reasoning: number
+  readonly calls: readonly ActivityRequest[]
+  /** Proven by successful settlement and the native result relation. */
+  readonly whole?: true
+  /** Opening this whole turn first shows progress and nested spans. */
+  readonly staged?: true
+}
+export interface ActivityContent { readonly kind: 'content'; readonly page: HistoryPage }
+export type ActivitySegment = ActivitySpan | ActivityContent
+export interface ActivityOverview {
+  readonly version: 1
+  readonly sessionId: string
+  readonly runId: string
+  readonly protocolId: string
+  readonly revision: number
+  readonly status: ProtocolViewSnapshot['status']
+  readonly latestExchangeId: string
+  readonly segments: readonly ActivitySegment[]
+  /** Exclusive segment cursor for a bounded window of a non-whole turn. */
+  readonly older?: number
+}
+
+/** A stage refers to its parent's ordered calls, never a second copy of them. */
+export interface ActivityStageSpan extends ActivityRange {
+  readonly kind: 'process'
+  readonly reasoning: number
+  readonly callStart: number
+  readonly callCount: number
+}
+export type ActivityStage = ActivityStageSpan | ActivityContent
+export interface ActivityStagePage extends Omit<ActivityOverview, 'segments' | 'older'> {
+  readonly segments: readonly ActivityStage[]
+  readonly offset: number
+  readonly total: number
+}

@@ -629,6 +629,9 @@ test('turn icons name and dispatch continuation, editing the original input and 
 
 test('round branch controls switch siblings and remain available in archived history while writes stay disabled', t => {
   const f = branchingFixture(t), versions = f.find('.node-versions')
+  const tools = f.find('[data-edit-node="node-second"]').parentElement
+  assert.equal(versions.parentElement.firstElementChild, tools)
+  assert.equal(tools.nextElementSibling, versions)
   assert.equal(versions.querySelector('.node-version-label').textContent, '1 / 2')
   const previous = versions.querySelector('[aria-label="查看此轮的上一个分支"]'), next = versions.querySelector('[aria-label="查看此轮的下一个分支"]')
   assert.equal(previous.disabled, true); assert.equal(next.disabled, false)
@@ -989,7 +992,9 @@ test('dialogue native toggles keep focus while frames and durable tool events up
     { id: 'request', type: 'chat.tool_call', requestId: 'call', name: 'bash', arguments: '{"command":"pwd"}' },
   ] }] })
   f.state.views.set('focus', view(1)); f.state.events.set('focus', [modelStarted('exchange', 0)]); f.panel.render()
-  const turn = f.find('.protocol-turn[data-run-id="focus"]'), fold = turn.querySelector('.native-reasoning-toggle')
+  const turn = f.find('.protocol-turn[data-run-id="focus"]')
+  turn.querySelector('.native-activity-toggle').click()
+  const fold = turn.querySelector('.native-reasoning-toggle')
   fold.click(); fold.focus()
   f.state.views.set('focus', view(2)); f.panel.render()
   assert.equal(f.document.activeElement, fold)
@@ -1274,6 +1279,7 @@ test('a cancelled long input keeps the Run status and clipping notice when there
   const reads = []
   const f = fixture(t, { runs: [item], path: [], position: { viewNodeId: null }, readHistory: async (id, query) => {
     reads.push([id, query.toString()])
+    if (query.has('activity')) throw new Error('view-unavailable')
     return projectHistoryPage(item, [], false)
   } })
   const exchanges = projectProtocolRecords('chat-completions', [{ id: 'request', kind: 'request',
@@ -1286,7 +1292,7 @@ test('a cancelled long input keeps the Run status and clipping notice when there
   assert.match(transcript.textContent, /已取消 · 已保留未完成内容/)
   assert.equal(f.find('.protocol-turn').textContent, '当前仅显示部分内容。')
   assert.equal(transcript.querySelector('.node-actions'), null)
-  assert.deepEqual(reads, [[item.id, 'history=1']])
+  assert.deepEqual(reads, [[item.id, 'activity=1'], [item.id, 'history=1']])
 })
 
 for (const status of ['failed', 'cancelled', 'interrupted']) for (const parentNodeId of [null, 'node-first'])
@@ -1369,9 +1375,12 @@ test('an expanded preview stays in place when a long saved reasoning field arriv
   const item = traceRun('first'), thought = 'thought '.repeat(5000)
   const record = { id: 'response', seq: 10, kind: 'response', exchangeId: 'e',
     payload: { choices: [{ message: { reasoning_content: thought, content: 'Final' }, finish_reason: 'stop' }] } }
-  const f = fixture(t, { runs: [item], readHistory: async (_id, params) => params.has('record')
-    ? projectHistoryPart(item, record, Number(params.get('block')), Number(params.get('part')), Number(params.get('offset')))
-    : projectHistoryPage(item, [record], false) })
+  const f = fixture(t, { runs: [item], readHistory: async (_id, params) => {
+    if (params.has('activity')) throw new Error('view-unavailable')
+    return params.has('record')
+      ? projectHistoryPart(item, record, Number(params.get('block')), Number(params.get('part')), Number(params.get('offset')))
+      : projectHistoryPage(item, [record], false)
+  } })
   f.state.views.set('first', { ...projection('first', '', 'committed', 2), exchanges: projectProtocolRecords('chat-completions', [record]) })
   f.panel.render()
   await new Promise(resolve => setImmediate(resolve))
@@ -1510,6 +1519,48 @@ test('opening live reasoning keeps clipped frames streaming until the transcript
   transcript.scrollTop = transcript.scrollHeight - transcript.clientHeight; transcript.dispatch('scroll')
   assert.equal(body.textContent, 'Reasoning 4')
   assert.equal(fold.getAttribute('aria-expanded'), 'true')
+})
+
+test('settlement keeps visible progress readable while another panel folds the same turn and shows its real duration', t => {
+  const f = fixture(t, { runs: [traceRun('live', 'running')],
+    path: [{ id: 'node-live', input: 'Question', output: '', sourceRunId: 'live' }] })
+  const reading = f.mount({ dialogue: 350 }, 'reading')
+  const transcript = f.find('.transcript')
+  const step = id => ({ id, nativeState: { type: 'chat.state', finishReason: 'tool_calls' }, blocks: [
+    { id: 'thought', type: 'chat.reasoning_content', text: 'Inspect' },
+    { id: 'request', type: 'chat.tool_call', requestId: 'call', name: 'bash', arguments: '{}' },
+  ] })
+  const text = (id, value) => ({ id, blocks: [{ id, type: 'chat.content', text: value }] })
+  const exchanges = [step('before'), text('progress', 'Checking files'), step('after'), text('answer', 'Final answer')]
+  const render = (status, revision) => {
+    f.state.views.set('live', { ...projection('live', '', status, revision), exchanges })
+    f.panel.render(); reading.render()
+  }
+  render('provisional', 2)
+  const progress = f.find('[data-block-id="progress"]')
+  assert.equal(f.panel.element.querySelectorAll('.native-activity').length, 2)
+  transcript.scrollTop = 350; transcript.dispatch('scroll')
+  f.document.elementFromPoint = () => progress
+  progress.getBoundingClientRect = () => {
+    const top = (progress.closest('.native-activity-body') ? 420 : 380) - transcript.scrollTop
+    return { top, bottom: top + 35, height: 35 }
+  }
+  transcript.getBoundingClientRect = () => ({ top: 0, bottom: 400, height: 400, width: 640, left: 0 })
+  f.state.runs = [traceRun('live')]
+  render('committed', 3)
+  const toggle = f.find('.native-activity-toggle'), body = f.find('.native-activity-body')
+  assert.equal(f.panel.element.querySelectorAll('.native-activity').length, 1)
+  assert.equal(body.querySelectorAll('.native-activity').length, 2)
+  assert.match(toggle.textContent, /已用时 10 s/)
+  assert.ok(body.contains(progress)); assert.equal(body.hidden, false)
+  assert.equal(progress.getBoundingClientRect().top, 30)
+  assert.equal(f.panel.element.querySelector('.native-activity-body').hidden, true)
+  assert.equal(body.contains(f.find('[data-block-id="answer"]')), false)
+  toggle.click()
+  f.state.events.set('live', [])
+  render('committed', 4)
+  assert.equal(body.hidden, true, 'a later refresh respects the manual fold')
+  f.panel.dispose()
 })
 
 test('a retained visible line stays in place when a preceding turn grows while reading', t => {

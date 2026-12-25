@@ -1,3 +1,4 @@
+import { messageKind, hasToolCaption } from '../../core/view/content.js'
 import type { ChatViewBlock, ProtocolViewBlock, ProtocolViewExchange } from '../../core/view/types.js'
 import type { MountedNativeBlock, NativeBlockContext } from './view.js'
 import { asNativeBlock, completionLabel, nativeElement, mountText, mountReasoning, mountFunctionRequest, mountNotice, mountHarnessBlock } from './primitives.js'
@@ -6,11 +7,13 @@ type ChatText = Extract<ChatViewBlock, { text: string }>
 export function mountChatContent(initial: ChatText, context: NativeBlockContext): MountedNativeBlock {
   const element = nativeElement('chat.content'), view = mountText(initial, context.snapshotStatus === 'provisional'); element.append(view.element)
   const update = (value: ChatText, ctx: NativeBlockContext) => {
-    element.hidden = !value.text.trim(); element.inert = element.hidden
+    const kind = messageKind(value)
+    element.hidden = kind === 'hidden'; element.inert = element.hidden
     view.update(value, ctx.snapshotStatus === 'provisional')
   }
   update(initial, context)
-  return asNativeBlock<ChatText>({ element, update, dispose() { view.dispose(); element.remove() } })
+  return asNativeBlock<ChatText>({ element, update,
+    dispose() { view.dispose(); element.remove() } })
 }
 export function mountChatReasoningContent(initial: ChatText, context: NativeBlockContext): MountedNativeBlock {
   const view = mountReasoning('chat.reasoning_content', '推理内容', [initial], context)
@@ -36,7 +39,7 @@ export function mountChatBlock(block: ProtocolViewBlock, context: NativeBlockCon
 export function chatStateText(exchange: ProtocolViewExchange, presentation: NativeBlockContext['presentation'] = 'detail'): string {
   const state = exchange.nativeState
   if (state?.type !== 'chat.state') return ''
-  const toolCaption = presentation === 'compact' && state.finishReason === 'tool_calls' && exchange.blocks.some(block => block.type === 'chat.tool_call')
+  const toolCaption = presentation === 'compact' && hasToolCaption(exchange)
   const label = toolCaption ? '' : ({ stop: completionLabel(presentation), tool_calls: '模型已请求工具', length: '达到输出上限', content_filter: '内容被过滤' } as Record<string, string>)[state.finishReason ?? ''] ?? (state.finishReason ? `原生停止原因：${state.finishReason}` : '')
   return [state.diagnostic ? '诊断记录' : '', state.partial ? '部分内容' : '', label, state.errorCode].filter(Boolean).join(' · ')
 }

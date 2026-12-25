@@ -1,3 +1,4 @@
+import { messageKind, hasToolCaption } from '../../core/view/content.js'
 import type { AnthropicViewBlock, NativeToolRequest, ProtocolViewBlock, ProtocolViewExchange } from '../../core/view/types.js'
 import type { MountedNativeBlock, NativeBlockContext } from './view.js'
 import { parseToolArguments, type ToolSummary } from '../tool-call-view.js'
@@ -5,7 +6,14 @@ import { asNativeBlock, completionLabel, nativeElement, mountText, mountReasonin
 
 export function mountAnthropicText(initial: Extract<AnthropicViewBlock, { type: 'anthropic.text' }>, context: NativeBlockContext): MountedNativeBlock {
   const element = nativeElement(initial.type), text = mountText(initial, context.snapshotStatus === 'provisional'); element.append(text.element)
-  return asNativeBlock<typeof initial>({ element, update: (value, ctx) => text.update(value, ctx.snapshotStatus === 'provisional'), dispose() { text.dispose(); element.remove() } })
+  const update = (value: typeof initial, ctx: NativeBlockContext) => {
+    const kind = messageKind(value)
+    element.hidden = kind === 'hidden'; element.inert = element.hidden
+    text.update(value, ctx.snapshotStatus === 'provisional')
+  }
+  update(initial, context)
+  return asNativeBlock<typeof initial>({ element, update,
+    dispose() { text.dispose(); element.remove() } })
 }
 export function mountAnthropicThinking(initial: Extract<AnthropicViewBlock, { type: 'anthropic.thinking' }>, context: NativeBlockContext): MountedNativeBlock {
   const view = mountReasoning(initial.type, '思考内容', [initial], context)
@@ -71,7 +79,7 @@ export function mountAnthropicBlock(block: ProtocolViewBlock, context: NativeBlo
 export function anthropicStateText(exchange: ProtocolViewExchange, presentation: NativeBlockContext['presentation'] = 'detail'): string {
   const state = exchange.nativeState
   if (state?.type !== 'anthropic.state') return ''
-  const toolCaption = presentation === 'compact' && state.stopReason === 'tool_use' && exchange.blocks.some(block => block.type === 'anthropic.tool_use')
+  const toolCaption = presentation === 'compact' && hasToolCaption(exchange)
   const label = toolCaption ? '' : ({ end_turn: completionLabel(presentation), stop_sequence: '已遇到停止序列', tool_use: '模型已请求工具', pause_turn: '服务端工具正在续轮', max_tokens: '达到输出上限', model_context_window_exceeded: '超出上下文窗口', refusal: '请求被拒绝' } as Record<string, string>)[state.stopReason ?? ''] ?? (state.stopReason ? `原生停止原因：${state.stopReason}` : '')
   return [state.diagnostic ? '诊断记录' : '', state.partial ? '部分内容' : '', label, state.stopSequence, state.stopDetailsType === 'refusal' ? '请求被拒绝' : '', state.errorCode].filter(Boolean).join(' · ')
 }

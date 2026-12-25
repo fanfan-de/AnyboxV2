@@ -387,6 +387,7 @@ test('Chat hides empty native content between reasoning and tools without losing
   assert.equal(initial.exchanges[0].blocks[1].text, '', 'native empty content remains in the projection')
   const mounted = module.mount(initial, compactOptions([toolFact(), toolFact('call', {}, 'next')]))
   document.body.append(mounted.element)
+  mounted.element.querySelector('.native-activity-toggle').click()
   const blocks = mounted.element.querySelectorAll('[data-native-type="chat.content"]'), content = blocks[0]
   const text = content.querySelector('.native-text'), reasoning = mounted.element.querySelector('.native-reasoning')
   const tool = mounted.element.querySelector('.native-function-request')
@@ -412,6 +413,34 @@ test('Chat hides empty native content between reasoning and tools without losing
   assert.equal(mounted.element.querySelector('.native-reasoning'), reasoning)
   assert.equal(mounted.element.querySelector('.native-function-request'), tool)
   mounted.dispose()
+})
+
+test('blank message blocks across protocols join adjacent activities and recover in place on the next frame', t => {
+  const doc = withDocument(t)
+  for (const protocolId of Object.keys(content)) {
+    const module = getProtocolWebModule(protocolId), message = content[protocolId][0]
+    const view = (text, viewRevision) => {
+      const block = 'content' in message ? { ...message, content: message.content.map(part => ({ ...part, text })) } : { ...message, text }
+      return { ...snapshot(protocolId), viewRevision, exchanges: [
+        { id: 'left', blocks: reasoningBlocks('First')[protocolId] }, { id: 'middle', blocks: [block] },
+        { id: 'right', blocks: reasoningBlocks('Last')[protocolId] },
+      ] }
+    }
+    const turn = module.mount(view('  ', 1), compactOptions())
+    doc.body.append(turn.element)
+    turn.element.querySelector('.native-activity-toggle').click()
+    const selector = '[data-native-type="' + message.type + '"]'
+    const node = turn.element.querySelector(selector)
+    assert.equal(node.hidden, true, protocolId)
+    assert.equal(turn.element.querySelector('.native-activity-counts').textContent, '2 段推理')
+    turn.update(view('Visible text', 2), compactOptions())
+    assert.equal(turn.element.querySelector(selector), node)
+    assert.equal(node.hidden, false)
+    assert.equal(node.inert, false)
+    assert.match(node.textContent, /Visible text/)
+    assert.equal(turn.element.querySelector('.native-activity-counts'), null)
+    turn.dispose()
+  }
 })
 
 test('four protocols fold local tools and retain detail controls, raw arguments, focus and scroll during fact updates', t => {
@@ -472,6 +501,7 @@ test('tool groups remain within adjacent local blocks and each exchange while re
     ...[0, 1, 2, 3, 4, 5].map(occurrence => toolFact('call', { stdout: `E-${occurrence}` }, 'e', occurrence)),
     toolFact('call', { stdout: 'OTHER-0' }, 'other', 0), toolFact('call', { stdout: 'OTHER-1' }, 'other', 1),
   ]))
+  mounted.element.querySelector('.native-activity-toggle').click()
   assert.equal(mounted.element.querySelectorAll('.native-tool-group-toggle').filter(toggle => !toggle.hidden).length, 3)
   assert.deepEqual(mounted.element.querySelectorAll('.native-tool-group-body').filter(body => body.querySelectorAll('.native-tool-summary').length > 1)
     .map(body => body.querySelectorAll('.native-tool-summary').length), [2, 2, 2])
@@ -493,6 +523,218 @@ test('a closed growing group stays closed and unresolved facts never become exec
   mounted.update(toolSnapshot(protocolId, requests, 3), compactOptions([], 'failed'))
   assert.equal(body.hidden, true); assert.match(group.textContent, /需关注/); assert.match(mounted.element.querySelector('.native-tool-group-reason').textContent, /执行记录读取失败/)
   mounted.dispose()
+})
+
+function activityExchange(protocolId, id, ...moreTools) {
+  const nativeState = {
+    responses: returnedStates.responses,
+    'anthropic-messages': { type: 'anthropic.state', stopReason: 'tool_use' },
+    'chat-completions': { type: 'chat.state', finishReason: 'tool_calls' },
+    'gemini-interactions': { type: 'gemini.state', status: 'requires_action' },
+  }[protocolId]
+  const gap = protocolId === 'chat-completions' ? [{ id: 'blank', type: 'chat.content', text: ' \n ' }] : []
+  return { id, nativeState, blocks: [...reasoningBlocks('Inspect ' + id)[protocolId], ...gap, toolRequest(protocolId), ...moreTools] }
+}
+
+function shown(node) {
+  if (!node) return false
+  for (let current = node; current; current = current.parentElement) if (current.hidden || current.inert) return false
+  return true
+}
+
+test('compact activity folds alternating reasoning and tools across exchanges in all four protocols', t => {
+  withDocument(t)
+  for (const protocolId of Object.keys(requestTypes)) {
+    const module = getProtocolWebModule(protocolId)
+    const view = toolSnapshot(protocolId, [], 1, ['a', 'b'].map(id => activityExchange(protocolId, id)))
+    const turn = module.mount(view, compactOptions([], 'loading'))
+    const groups = turn.element.querySelectorAll('.native-activity')
+    assert.equal(groups.length, 1, protocolId)
+    const toggle = groups[0].querySelector('.native-activity-toggle'), body = groups[0].querySelector('.native-activity-body')
+    assert.ok(shown(toggle)); assert.equal(toggle.getAttribute('aria-expanded'), 'false')
+    assert.equal(body.hidden, true); assert.equal(body.inert, true)
+    assert.match(toggle.textContent, /待同步/); assert.doesNotMatch(toggle.textContent, /已完成/)
+    assert.equal(shown(groups[0].querySelector('.native-activity-issue')), false)
+    assert.equal(body.childNodes.length, 0)
+    toggle.click()
+    assert.equal(body.querySelectorAll('.native-reasoning').length, 2)
+    assert.deepEqual(body.querySelectorAll('.native-function-request').map(item => item.dataset.exchangeId), ['a', 'b'])
+    assert.equal(body.querySelectorAll('.tool-output').length, 0)
+    assert.equal(toggle.getAttribute('aria-expanded'), 'true'); assert.ok(shown(body))
+    assert.equal(body.querySelector('.native-tool-details').hidden, true, 'opening the activity does not open its tools')
+    const detail = module.mount(view, { presentation: 'detail' })
+    assert.equal(detail.element.querySelector('.native-activity'), null)
+    assert.equal(detail.element.querySelectorAll('.native-tool-details').filter(shown).length, 2)
+    detail.dispose(); turn.dispose()
+    toggle.click(); assert.equal(body.hidden, false, 'disposed activity controls are inactive')
+  }
+})
+
+test('compact activity keeps progress visible between live segments and folds it only after a successful final answer', t => {
+  withDocument(t)
+  const protocolId = 'responses', module = getProtocolWebModule(protocolId)
+  const step = id => activityExchange(protocolId, id)
+  const progress = { id: 'progress', blocks: [{ id: 'update', type: 'responses.message', phase: 'commentary',
+    content: [{ id: 'text', type: 'output_text', text: 'Checking the changes.' }] }] }
+  const final = { id: 'answer', blocks: [...reasoningBlocks('Final thought')[protocolId], { ...content[protocolId][0], id: 'reply' }] }
+  const exchanges = [step('a'), step('b'), progress, step('c'), step('d'), final]
+  const options = compactOptions(['a', 'b', 'c', 'd'].map(id => toolFact('call', {}, id)))
+  const turn = module.mount(toolSnapshot(protocolId, [], 1, exchanges), options)
+  const [update, answer] = turn.element.querySelectorAll('[data-native-type="responses.message"]')
+  assert.equal(turn.element.querySelectorAll('.native-activity').length, 2)
+  assert.ok(shown(update)); assert.ok(shown(answer))
+  const committed = { ...toolSnapshot(protocolId, [], 2, exchanges), status: 'committed' }
+  const failed = module.mount(committed, { ...options, toolContext: { ...options.toolContext, runStatus: 'failed' } })
+  assert.ok(shown(failed.element.querySelector('[data-native-type="responses.message"]')), 'failed runs keep the last progress report visible')
+  failed.dispose()
+  turn.update(committed, { ...options, toolContext: { ...options.toolContext, runStatus: 'completed' } })
+  assert.equal(turn.element.querySelectorAll('.native-activity').length, 1)
+  const body = turn.element.querySelector('.native-activity-body')
+  assert.ok(body.hidden); assert.equal(body.childNodes.length, 0)
+  assert.equal(turn.element.querySelectorAll('.native-function-request').length, 0)
+  assert.equal(turn.element.querySelector('.native-activity-toggle').textContent, '4 次工具调用 · 5 段推理')
+  assert.ok(turn.element.contains(answer) && shown(answer)); assert.equal(body.contains(answer), false)
+  turn.element.querySelector('.native-activity-toggle').click()
+  const progressText = body.querySelector('[data-native-type="responses.message"]')
+  assert.ok(shown(progressText)); assert.match(progressText.textContent, /Checking the changes/)
+  const children = body.querySelectorAll('.native-activity-toggle')
+  assert.deepEqual(children.map(child => child.textContent), ['2 次工具调用 · 2 段推理', '2 次工具调用 · 3 段推理'])
+  assert.equal(body.querySelectorAll('.native-function-request').length, 0)
+  children[1].click()
+  assert.equal(body.querySelectorAll('.native-function-request').length, 2)
+  assert.equal(body.querySelectorAll('.native-reasoning').at(-1).dataset.exchangeId, 'answer')
+  turn.dispose()
+})
+
+test('compact activity updates the current action in place and respects explicit folds while streaming', t => {
+  const doc = withDocument(t), protocolId = 'chat-completions'
+  const steps = ['a', 'b'].map(id => activityExchange(protocolId, id))
+  const live = { id: 'c', blocks: reasoningBlocks('Next')[protocolId] }
+  const facts = steps.map(({ id }) => toolFact('call', {}, id))
+  const turn = getProtocolWebModule(protocolId).mount(toolSnapshot(protocolId, [], 1, [...steps, live]), compactOptions(facts))
+  doc.body.append(turn.element)
+  const toggle = turn.element.querySelector('.native-activity-toggle')
+  assert.equal(toggle.querySelector('.native-disclosure-chevron').nextSibling, toggle.querySelector('.native-activity-counts'))
+  assert.match(toggle.textContent, /^2 次工具调用 · 3 段推理/)
+  assert.match(toggle.textContent, /推理中|正在推理/)
+  toggle.click(); toggle.focus()
+  const exchanges = [...steps, activityExchange(protocolId, 'c')]
+  const running = toolFact('call', { state: 'running', command: 'npm test', exitCode: undefined, stdout: undefined }, 'c')
+  turn.update(toolSnapshot(protocolId, [], 2, exchanges), compactOptions([...facts, running]))
+  assert.equal(turn.element.querySelector('.native-activity-toggle'), toggle)
+  assert.equal(doc.activeElement, toggle); assert.equal(toggle.getAttribute('aria-expanded'), 'true')
+  assert.match(toggle.textContent, /Bash/); assert.match(toggle.textContent, /npm test/)
+  toggle.click()
+  turn.update(toolSnapshot(protocolId, [], 3, exchanges), compactOptions([...facts, toolFact('call', {}, 'c')]))
+  assert.equal(toggle.getAttribute('aria-expanded'), 'false')
+  assert.equal(toggle.textContent, '3 次工具调用 · 3 段推理')
+  assert.equal(toggle.title, toggle.textContent)
+  assert.equal(toggle.querySelector('.native-activity-title').hidden, true)
+  assert.equal(toggle.querySelector('.native-tool-preview').hidden, true)
+  turn.dispose()
+})
+
+test('a long Chat turn merges progress and 25 calls without swallowing the answer or losing the focused issue', t => {
+  const doc = withDocument(t), id = 'chat-completions'
+  const rounds = Array.from({ length: 25 }, (_, i) => activityExchange(id, 'step-' + i))
+  const facts = rounds.map(({ id }, i) => toolFact('call', i === 22 ? { state: 'failed', exitCode: 1 } : {}, id))
+  const exchanges = [...rounds.slice(0, 5), { id: 'progress', blocks: [{ id: 'note', type: 'chat.content', text: 'Progress' }] },
+    ...rounds.slice(5), { id: 'end', blocks: [...reasoningBlocks('Last')[id], ...content[id]], nativeState: returnedStates[id] }]
+  const initial = toolSnapshot(id, [], 1, exchanges), options = compactOptions(facts)
+  const turn = getProtocolWebModule(id).mount(initial, options)
+  doc.body.append(turn.element)
+  const issues = () => turn.element.querySelectorAll('.native-activity-issue').filter(shown)
+  assert.equal(issues().length, 1)
+  issues()[0].focus()
+  const committed = { ...initial, status: 'committed', viewRevision: 2 }
+  turn.update(committed, { presentation: 'compact' })
+  assert.equal(turn.element.querySelectorAll('.native-activity').length, 2, 'a saved projection alone does not prove success')
+  turn.update(committed, options)
+  issues()[0].focus()
+  turn.update(committed, { ...options, toolContext: { ...options.toolContext, runStatus: 'completed', elapsedMs: 102000 } })
+  assert.equal(doc.activeElement, issues()[0])
+  const toggle = turn.element.querySelector('.native-activity-toggle')
+  assert.match(toggle.textContent, /已用时 1 min 42 s/)
+  assert.match(toggle.textContent, /^25 次工具调用 · 26 段推理/)
+  assert.equal(turn.element.querySelectorAll('.native-disclosure-toggle').filter(shown).length, 1)
+  assert.deepEqual(turn.element.querySelectorAll('.native-text').filter(shown).map(n => n.textContent), ['Answer'])
+  issues()[0].click()
+  assert.equal(doc.activeElement.parentElement.dataset.exchangeId, 'step-22')
+  assert.equal(turn.element.querySelectorAll('.native-tool-details').filter(shown).length, 1)
+  turn.dispose()
+})
+
+test('compact activity issue opens the first failed tool through a nested group without expanding siblings', t => {
+  const doc = withDocument(t), protocolId = 'chat-completions'
+  const exchanges = [activityExchange(protocolId, 'a'), activityExchange(protocolId, 'b', toolRequest(protocolId, 'second', 'bad')),
+    activityExchange(protocolId, 'c')]
+  const turn = getProtocolWebModule(protocolId).mount(toolSnapshot(protocolId, [], 1, exchanges), compactOptions([
+    toolFact('call', {}, 'a'), toolFact('call', {}, 'b'),
+    toolFact('bad', { state: 'failed', exitCode: 17, stderr: 'first failure' }, 'b'),
+    toolFact('call', { state: 'failed', exitCode: 42 }, 'c'),
+  ]))
+  doc.body.append(turn.element)
+  const issue = turn.element.querySelector('.native-activity-issue')
+  assert.ok(shown(issue)); assert.match(issue.textContent, /17/)
+  assert.equal(turn.element.querySelectorAll('.native-tool-details').length, 0)
+  issue.click()
+  const details = turn.element.querySelectorAll('.native-tool-details')
+  assert.deepEqual(details.map(shown), [false, false, true, false])
+  assert.match(details[2].textContent, /first failure/)
+  assert.ok(details[2].parentElement.contains(doc.activeElement), 'the affected tool receives focus')
+  turn.dispose()
+})
+
+test('compact activity preserves an open or focused singleton tool through growth and committed regrouping', t => {
+  const doc = withDocument(t), protocolId = 'chat-completions'
+  const steps = [{ id: 'a', blocks: [toolRequest(protocolId)] }, activityExchange(protocolId, 'b')]
+  const options = compactOptions(steps.map(({ id }) => toolFact('call', {}, id)))
+  for (const open of [true, false]) {
+    const turn = getProtocolWebModule(protocolId).mount(toolSnapshot(protocolId, [], 1, [steps[0]]), options)
+    doc.body.append(turn.element)
+    const first = turn.element.querySelector('.native-function-request').querySelector('.native-tool-summary')
+    assert.ok(shown(first))
+    if (open) first.click()
+    else first.focus()
+    turn.update(toolSnapshot(protocolId, [], 2, steps), options)
+    assert.ok(shown(first) && turn.element.querySelector('.native-activity-body').contains(first))
+    assert.equal(first.getAttribute('aria-expanded'), String(open))
+    if (!open) assert.equal(doc.activeElement, first)
+    first.focus()
+    const committed = { ...toolSnapshot(protocolId, [], 3, [...steps, { id: 'answer', blocks: content[protocolId] }]), status: 'committed' }
+    turn.update(committed, { ...options, toolContext: { ...options.toolContext, runStatus: 'completed' } })
+    assert.ok(shown(first)); assert.equal(doc.activeElement, first)
+    assert.equal(first.getAttribute('aria-expanded'), String(open))
+    const toggle = turn.element.querySelector('.native-activity-toggle')
+    toggle.click()
+    assert.equal(turn.element.querySelector('.native-function-request'), null)
+    assert.equal(doc.activeElement, toggle)
+    toggle.click()
+    const restored = turn.element.querySelector('.native-function-request').querySelector('.native-tool-summary')
+    assert.ok(shown(restored)); assert.equal(restored.getAttribute('aria-expanded'), String(open))
+    turn.dispose()
+  }
+})
+
+test('compact activity never hides diagnostics, refusals, clipping notices or questions', t => {
+  withDocument(t)
+  const protocolId = 'chat-completions', step = id => activityExchange(protocolId, id)
+  const boundaries = [
+    { id: 'diagnostic', blocks: [], nativeState: { type: 'chat.state', diagnostic: true, partial: true } },
+    { id: 'refusal', blocks: [{ id: 'refused', type: 'chat.refusal', text: 'Refused' }] },
+    { id: 'limit', blocks: [{ id: 'limit', type: 'harness.display_limit', text: 'Clipped' }] },
+    { id: 'question', blocks: [toolRequest(protocolId, 'question', 'ask', '{"question":"Continue?"}', 'ask_user')] },
+  ]
+  const options = compactOptions(['a', 'b', 'c', 'd'].map(id => toolFact('call', {}, id)))
+  options.toolContext.runStatus = 'completed'
+  for (const boundary of boundaries) {
+    const exchanges = [step('a'), step('b'), boundary, step('c'), step('d'), { id: 'answer', blocks: content[protocolId] }]
+    const turn = getProtocolWebModule(protocolId).mount({ ...toolSnapshot(protocolId, [], 1, exchanges), status: 'committed' }, options)
+    const row = boundary.id === 'diagnostic' ? turn.element.querySelector('.native-exchange-state') :
+      turn.element.querySelectorAll('.protocol-block').find(item => item.dataset.exchangeId === boundary.id)
+    assert.ok(shown(row) && row.textContent, boundary.id)
+    turn.dispose()
+  }
 })
 
 test('compact tool copy preserves raw text, reports failure and stops after disposal', async t => {
@@ -642,6 +884,7 @@ const historyAPI = async (protocolId, payload, more = false) => {
     assert.equal(id, run.id)
     assert.equal(signal.aborted, false)
     calls.push(params.toString())
+    if (params.has('activity')) throw new Error('view-unavailable')
     if (params.has('record')) return projectHistoryPart(run, record, Number(params.get('block')), Number(params.get('part')), Number(params.get('offset')))
     if (params.has('before')) return projectHistoryPage(run, [{ ...record, seq: 8, exchangeId: 'older', payload: { choices: [{ message: { content: '早期回复' } }] } }], false)
     return projectHistoryPage(run, [record], more)
@@ -670,6 +913,28 @@ test('a clipped answer, its saved prefix and expanded reasoning form one continu
   assert.ok(turn.element.textContent.indexOf('早期回复') < turn.element.textContent.indexOf('完整回答'))
   assert.doesNotMatch(turn.element.textContent, /查看更早|返回实时|读取完整|查看较新|下一段|上一段/)
   turn.dispose()
+})
+
+test('a blank prefix of a deferred message must not hide the continuation', async t => {
+  const doc = withDocument(t), text = ' '.repeat(65_536) + 'Visible continuation'
+  const samples = {
+    'gemini-interactions': { status: 'completed', steps: [{ type: 'model_output', content: [{ type: 'text', text }] }] },
+    'anthropic-messages': { stop_reason: 'end_turn', content: [{ type: 'text', text }] },
+    responses: { status: 'completed', output: [{ type: 'message', content: [{ type: 'output_text', text }] }] },
+    'chat-completions': { choices: [{ message: { reasoning_content: 'Thought', content: text,
+      tool_calls: [{ id: 'after', function: { name: 'bash', arguments: '{}' } }] } }] },
+  }
+  for (const [id, payload] of Object.entries(samples)) {
+    const { read, view } = await historyAPI(id, payload)
+    const turn = getProtocolWebModule(id).mount(view, { presentation: 'compact', history: read })
+    doc.body.append(turn.element)
+    await afterHistory()
+    const block = turn.element.querySelector('[data-native-type="' + content[id][0].type + '"]')
+    assert.equal(block.hidden, false, id)
+    assert.equal(block.inert, false, id)
+    assert.match(block.textContent, /Visible continuation/)
+    turn.dispose()
+  }
 })
 
 test('all protocols can expand a long saved thought even when its preview is whitespace', async t => {
@@ -1064,6 +1329,34 @@ test('long saved reasoning loads by visibility, validates surrogate offsets and 
   assert.equal(targets.size, 0)
 })
 
+test('compact activity preserves independent folds when an incomplete history page is released and reloaded', async t => {
+  const doc = withDocument(t), { report } = visibility(t), { view } = clippedRequest()
+  const protocolId = view.protocolId, step = id => activityExchange(protocolId, id)
+  const exchanges = [step('a'), step('b'), { id: 'progress', blocks: [{ id: 'text', type: 'chat.content', text: 'Progress' }] },
+    step('c'), step('d'), { id: 'answer', blocks: content[protocolId] }]
+  const options = compactOptions(['a', 'b', 'c', 'd'].map(id => toolFact('call', {}, id)))
+  options.toolContext.runStatus = 'completed'
+  const turn = getProtocolWebModule(protocolId).mount(view, { ...options, history: async (_, query) => {
+    if (query.has('activity')) throw new Error('view-unavailable')
+    return { snapshot: { ...view, exchanges }, fields: [], older: { before: 10 } }
+  } })
+  doc.body.append(turn.element)
+  await afterHistory()
+  const page = turn.element.querySelector('.native-history-page')
+  report(page, true)
+  await afterHistory()
+  const toggles = page.querySelectorAll('.native-activity-toggle')
+  assert.equal(toggles.length, 2, 'partial history cannot establish a single summary for the whole turn')
+  toggles[1].click()
+  report(page, false)
+  assert.equal(page.childNodes.length, 0)
+  report(page, true)
+  await afterHistory()
+  assert.deepEqual(page.querySelectorAll('.native-activity-toggle').map(toggle => toggle.getAttribute('aria-expanded')), ['false', 'true'])
+  assert.equal(page.querySelectorAll('.native-tool-details').filter(shown).length, 0)
+  turn.dispose()
+})
+
 test('a complete leading preview skips a redundant read, and re-opening an unloaded tool group only opens the group', async t => {
   const doc = withDocument(t), { report } = visibility(t)
   const args = JSON.stringify({ text: 'x'.repeat(7000) })
@@ -1093,5 +1386,478 @@ test('a complete leading preview skips a redundant read, and re-opening an unloa
   await afterHistory()
   assert.equal(page.querySelector('.native-tool-group-toggle').getAttribute('aria-expanded'), 'true')
   assert.equal(page.querySelector('.native-function-request').querySelector('.native-tool-summary').getAttribute('aria-expanded'), 'false')
+  turn.dispose()
+})
+
+async function activityHistoryFixture(t, protocolId, records, range, intercept) {
+  const doc = withDocument(t), queries = [], frame = { ...snapshot(protocolId), status: 'committed' }
+  const { createActivityHistory } = await import('../packages/app-harness/dist/web/protocols/history.js')
+  const { projectHistoryPage } = await import('../packages/app-harness/dist/core/protocol-agents/history.js')
+  const run = { id: 'r', sessionId: 's', revision: 1, status: 'completed', protocolBinding: { protocolId } }
+  const read = async (_, query, signal) => {
+    queries.push(query.toString())
+    const before = Number(query.get('before')), end = query.has('end') ? Number(query.get('end')) : undefined
+    const available = records.filter(record => record.seq < before || record.seq === before && end !== undefined).reverse()
+    const page = projectHistoryPage(run, available.slice(0, 8), available.length > 8, end, end === undefined ? undefined : Number(query.get('sub')))
+    return intercept ? intercept(page, signal) : page
+  }
+  const mount = element => ({
+    element,
+    render(model, options) {
+      element.fields = options.fields
+      element.replaceChildren(...model.exchanges.flatMap(exchange => exchange.blocks.map(block => {
+        const node = doc.createElement('section')
+        node.className = 'protocol-block'
+        node.dataset.exchangeId = exchange.id; node.dataset.blockId = block.id
+        node.block = block
+        return node
+      })))
+    },
+    dispose() { element.replaceChildren() },
+  })
+  const browser = createActivityHistory(doc.body, frame, range, read, mount, undefined, apply => apply())
+  const pages = () => doc.body.querySelectorAll('.native-history-page')
+  const blocks = () => doc.body.querySelectorAll('.protocol-block')
+  return { browser, pages, blocks, queries, doc }
+}
+
+test('activity history clips both ends and preserves deferred field addresses across a split reasoning block', async t => {
+  const { report, targets } = visibility(t)
+  const summary = Array.from({ length: 130 }, (_, index) => ({ text: String(index).padEnd(300, '.') }))
+  const message = { type: 'message', content: [{ type: 'output_text', text: 'outside' }] }
+  const records = [{ seq: 1, exchangeId: 'prior', kind: 'response', payload: { output: [message] } },
+    { seq: 2, exchangeId: 'step', kind: 'response', payload: { output: [message, { type: 'reasoning', summary }, message] } }]
+  const position = { record: 2, exchangeId: 'step', block: 1, blockId: 'item-1', sub: 129 }
+  const { pages, blocks, browser, queries } = await activityHistoryFixture(t, 'responses', records, { first: position, last: position })
+  report(pages()[0], true)
+  await afterHistory()
+  report(pages()[0], true)
+  await afterHistory()
+  assert.deepEqual(queries, ['history=1&before=2&end=1&sub=129', 'history=1&before=2&end=1&sub=1'])
+  assert.deepEqual(blocks().map(node => node.block.type), ['responses.reasoning', 'responses.reasoning'])
+  assert.deepEqual(blocks().flatMap(node => node.block.summary.map(part => parseInt(part.text))), summary.map((_, index) => index))
+  assert.deepEqual(pages()[0].fields.map(field => field.at), [[0, 0, 0], [0, 0, 1]])
+  assert.deepEqual(pages().flatMap(page => page.fields.map(field => [field.record, field.block, field.part])),
+    summary.map((_, index) => [2, 1, index]))
+  browser.dispose()
+  assert.equal(targets.size, 0)
+})
+
+const indexedTools = Array.from({ length: 32 }, (_, index) => ({
+  seq: index + 1, exchangeId: 'e' + (index + 1), kind: 'response', payload: { choices: [{ message: {
+    tool_calls: [{ id: 'call-' + index, function: { name: 'bash', arguments: '{}' } }],
+  } }] },
+}))
+const indexedToolAt = record => ({ record, exchangeId: 'e' + record, block: 0, blockId: 'choice-0:tool-0', sub: 0 })
+const toolRange = { first: indexedToolAt(3), last: indexedToolAt(30) }
+
+test('an issue jumps directly to a cold page and later paging fills the gap exactly once', async t => {
+  const { report, targets } = visibility(t)
+  const { browser, blocks, pages, queries } = await activityHistoryFixture(t, 'chat-completions', indexedTools, toolRange)
+  let target
+  const reveal = () => browser.reveal(indexedToolAt(8), element => { target = element })
+  reveal()
+  await afterHistory()
+  assert.deepEqual(queries, ['history=1&before=8&end=0&sub=0'])
+  assert.equal(target.dataset.exchangeId, 'e8')
+  const visited = new Set([pages()[0]])
+  for (let i = 0; i < 5; i++) {
+    const page = pages().find(page => !visited.has(page))
+    if (!page) break
+    visited.add(page)
+    report(page, true)
+    await afterHistory()
+  }
+  assert.deepEqual(blocks().map(node => node.dataset.exchangeId), indexedTools.slice(2, 30).map(record => record.exchangeId))
+  const before = queries.length
+  report(pages()[0], false)
+  target = undefined
+  reveal()
+  await afterHistory()
+  assert.equal(target.dataset.exchangeId, 'e8')
+  assert.equal(queries.length, before + 1)
+  browser.refresh()
+  assert.equal(queries.length, before + 1)
+  browser.dispose()
+  assert.equal(targets.size, 0)
+})
+
+test('closing an activity cancels its pending issue jump and discards the late page', async t => {
+  visibility(t)
+  let finish, signal, revealed = false
+  const { browser, doc } = await activityHistoryFixture(t, 'chat-completions', indexedTools, toolRange, (page, abort) => {
+    signal = abort
+    return new Promise(resolve => { finish = () => resolve(page) })
+  })
+  browser.reveal(indexedToolAt(8), () => { revealed = true })
+  assert.equal(signal.aborted, false)
+  browser.dispose()
+  assert.equal(signal.aborted, true)
+  finish()
+  await afterHistory()
+  assert.equal(revealed, false)
+  assert.equal(doc.body.childNodes.length, 0)
+})
+
+async function activityFixture({ completed = true, scoped = false, count = 9, broken = false, progress = false, interval = 0, failAt = -1 } = {}) {
+  const { projectRecordContent } = await import('../packages/app-harness/dist/core/protocol-agents/content-index.js')
+  const { projectActivityOverview } = await import('../packages/app-harness/dist/core/protocol-agents/activity-overview.js')
+  const { projectHistoryPage } = await import('../packages/app-harness/dist/core/protocol-agents/history.js')
+  const { mapResourceIds } = await import('../packages/app-harness/dist/web/harness-client.js')
+  const map = data => scoped ? mapResourceIds(data, id => 'h:aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa:' + id) : data
+  const protocolId = 'chat-completions', facts = [], queries = [], requests = []
+  const records = Array.from({ length: count }, (_, n) => {
+    const exchangeId = 'ex-' + n
+    const tools = Array.from({ length: !interval && n < 4 ? 2 : 1 }, (_, k) => {
+      const id = 'call-' + n + '-' + k
+      facts.push(toolFact(id, broken && n === 0 && k === 1 || n === failAt ? { state: 'failed', exitCode: 71 } : {}, exchangeId))
+      return { id, type: 'function', function: { name: 'bash', arguments: '{"command":"pwd"}' } }
+    })
+    return { seq: n + 1, exchangeId, kind: 'response', payload: { choices: [{ finish_reason: 'tool_calls',
+      message: { content: interval && n && !(n % interval) ? 'Progress-' + n : progress && n === 3 ? 'Intermediate update' : '', reasoning_content: 'Thought-' + n, tool_calls: tools } }] } }
+  })
+  if (completed) records.push({ seq: count + 1, exchangeId: 'answer', kind: 'response', payload: {
+    choices: [{ finish_reason: 'stop', message: { content: 'Final answer' } }] } })
+  const run = { id: 'r', sessionId: 's', revision: completed ? 3 : 2, status: completed ? 'completed' : 'running', protocolBinding: { protocolId } }
+  const limit = { id: 'display-limit', blocks: [{ id: 'limit', type: 'harness.display_limit', text: 'clipped' }] }
+  const view = map({ ...snapshot(protocolId), viewRevision: run.revision, status: completed ? 'committed' : 'provisional',
+    exchanges: [limit, ...projectProtocolRecords(protocolId, records.slice(-2))] })
+  const indexed = records.map(({ seq, exchangeId, payload }) =>
+    ({ seq, exchangeId, result: exchangeId === 'answer', content: projectRecordContent(protocolId, payload, false) }))
+  const summary = map(await projectActivityOverview(run, indexed, async seq =>
+    ({ records: records.filter(item => item.seq === seq), more: false }), new AbortController().signal))
+  const history = async (id, params, signal) => {
+    assert.equal(id, view.runId)
+    assert.equal(signal.aborted, false)
+    if (params.toString() === 'activity=1') {
+      requests.push({ id, signal })
+      return summary
+    }
+    queries.push(params.toString())
+    if (params.has('activity')) {
+      const query = Object.fromEntries([...params].map(([key, value]) => [key, key === 'stages' ? true : Number(value)]))
+      return map(await projectActivityOverview(run, indexed, async seq =>
+        ({ records: records.filter(item => item.seq === seq), more: false }), signal, query))
+    }
+    const before = Number(params.get('before') ?? Infinity)
+    const pending = records.filter(item => item.seq < before || params.has('end') && item.seq === before).reverse()
+    return map(projectHistoryPage(run, pending.slice(0,8), pending.length > 8,
+      params.has('end') ? Number(params.get('end')) : undefined, params.has('sub') ? Number(params.get('sub')) : undefined))
+  }
+  const options = { presentation: 'compact', history, toolContext: { runId: view.runId, readiness: 'ready', facts, runStatus: run.status } }
+  return { view, options, queries, requests, summary, module: getProtocolWebModule(protocolId) }
+}
+
+test('one indexed activity spans 13 calls and 9 thoughts, including on a scoped connection, and pages only when opened', async t => {
+  const doc = withDocument(t)
+  for (const scoped of [false, true]) {
+    const f = await activityFixture({ scoped })
+    const turn = f.module.mount(f.view, f.options)
+    doc.body.append(turn.element)
+    await afterHistory()
+    const toggles = () => turn.element.querySelectorAll('.native-activity-toggle')
+    assert.deepEqual(toggles().map(toggle => toggle.textContent), ['13 次工具调用 · 9 段推理'])
+    assert.equal(f.requests.length, 1)
+    assert.equal(f.queries.length, 0)
+    assert.equal(turn.element.querySelector('.native-function-request'), null)
+    assert.match(turn.element.textContent, /Final answer/)
+    toggles()[0].click()
+    await afterHistory()
+    assert.equal(f.queries.length, 2)
+    assert.equal(toggles().length, 1)
+    assert.equal(turn.element.querySelectorAll('.native-function-request').length, 13)
+    assert.equal(turn.element.querySelectorAll('.native-reasoning').length, 9)
+    assert.doesNotMatch(turn.element.querySelector('.native-activity-body').textContent, /Final answer/)
+    assert.doesNotMatch(turn.element.textContent, /读取失败|待同步|执行结果未记录/)
+    toggles()[0].click()
+    assert.equal(turn.element.querySelector('.native-history-page'), null)
+    assert.match(turn.element.textContent, /Final answer/)
+    turn.dispose()
+  }
+})
+
+test('a 1,000-response overview stays collapsed and jumps to a failed tool in a cold page', async t => {
+  const doc = withDocument(t), { targets } = visibility(t)
+  const f = await activityFixture({ count: 1000, broken: true, scoped: true })
+  const turn = f.module.mount(f.view, f.options)
+  doc.body.append(turn.element)
+  await afterHistory()
+  assert.equal(turn.element.querySelector('.native-activity-counts').textContent, '1004 次工具调用 · 1000 段推理')
+  assert.equal(f.queries.length, 0)
+  assert.equal(turn.element.querySelectorAll('.protocol-block').length, 1)
+  const issue = turn.element.querySelector('.native-activity-issue')
+  assert.match(issue.textContent, /1 项需关注.*退出码：71/)
+  issue.click()
+  await afterHistory()
+  assert.deepEqual(f.queries, ['history=1&before=1&end=3&sub=0'])
+  assert.equal(doc.activeElement.getAttribute('aria-expanded'), 'true')
+  assert.match(doc.activeElement.textContent, /非零退出/)
+  turn.dispose()
+  assert.equal(targets.size, 0)
+})
+
+test('the live suffix is counted once, then settlement merges progress and preserves the open selection', async t => {
+  const doc = withDocument(t)
+  const f = await activityFixture({ completed: false, count: 8, progress: true })
+  const live = { ...f.view, exchanges: [...f.view.exchanges, { id: 'ex-8', blocks: reasoningBlocks('thinking')['chat-completions'] }] }
+  const turn = f.module.mount(live, f.options)
+  doc.body.append(turn.element)
+  await afterHistory()
+  const toggles = () => turn.element.querySelectorAll('.native-activity-toggle')
+  assert.equal(toggles().length, 2)
+  assert.match(turn.element.textContent, /Intermediate update/)
+  assert.match(toggles()[1].textContent, /6 次工具调用 · 5 段推理.*正在推理/)
+  const following = await activityFixture({ completed: false, count: 9, progress: true })
+  turn.update({ ...following.view, viewRevision: 20 }, following.options)
+  await afterHistory()
+  assert.equal(following.requests.length, 0, 'a text delta in the current exchange does not reload the index')
+  assert.match(toggles()[1].textContent, /7 次工具调用 · 5 段推理/)
+  toggles()[1].click()
+  await afterHistory()
+  const final = await activityFixture({ progress: true })
+  turn.update(final.view, final.options)
+  await afterHistory()
+  assert.deepEqual(toggles().map(toggle => toggle.textContent),
+    ['13 次工具调用 · 9 段推理', '6 次工具调用 · 4 段推理', '7 次工具调用 · 5 段推理'])
+  assert.deepEqual(toggles().map(toggle => toggle.getAttribute('aria-expanded')), ['true', 'false', 'true'])
+  assert.match(turn.element.querySelector('.native-activity-body').textContent, /Intermediate update/)
+  assert.doesNotMatch(turn.element.querySelector('.native-activity-body').textContent, /Final answer/)
+  turn.dispose()
+})
+
+test('a stale or unavailable activity overview falls back to history and a closed Turn ignores a late result', async t => {
+  const doc = withDocument(t)
+  for (const invalid of [async () => { throw new Error('view-unavailable') }, async summary => ({ ...summary, revision: 111 })]) {
+    const f = await activityFixture()
+    const turn = f.module.mount(f.view, { ...f.options, history: (id, query, signal) =>
+      query.has('activity') ? invalid(f.summary) : f.options.history(id, query, signal) })
+    doc.body.append(turn.element)
+    await afterHistory()
+    assert.equal(f.queries[0], 'history=1')
+    assert.match(turn.element.textContent, /Final answer/)
+    turn.dispose()
+  }
+  let finish, signal
+  const f = await activityFixture()
+  const turn = f.module.mount(f.view, { ...f.options, history: (_, query, abort) => {
+    assert.equal(query.toString(), 'activity=1')
+    signal = abort
+    return new Promise(resolve => { finish = resolve })
+  } })
+  doc.body.append(turn.element)
+  turn.dispose()
+  assert.equal(signal.aborted, true)
+  finish(f.summary)
+  await afterHistory()
+  assert.equal(f.queries.length, 0)
+  assert.equal(doc.body.childNodes.length, 0)
+})
+
+test('an unchanged indexed prefix keeps its mounted tools, focus and requests across new exchanges', async t => {
+  const doc = withDocument(t)
+  const f = await activityFixture({ completed: false, progress: true, count: 8 })
+  const turn = f.module.mount(f.view, f.options)
+  doc.body.append(turn.element)
+  await afterHistory()
+  const header = turn.element.querySelector('.native-activity-toggle')
+  header.click()
+  await afterHistory()
+  const group = turn.element.querySelector('.native-tool-group-toggle')
+  group.click()
+  const button = turn.element.querySelector('.native-function-request').querySelector('.native-tool-summary')
+  button.click(); button.focus()
+  const next = await activityFixture({ completed: false, progress: true, count: 9 })
+  turn.update({ ...next.view, viewRevision: 6 }, next.options)
+  await afterHistory()
+  assert.equal(turn.element.querySelector('.native-activity-toggle'), header)
+  assert.equal(button.isConnected, true)
+  assert.equal(doc.activeElement, button)
+  assert.equal(button.getAttribute('aria-expanded'), 'true')
+  assert.equal(next.queries.length, 0)
+  header.click(); header.click()
+  await afterHistory()
+  assert.equal(turn.element.querySelector('.native-tool-group-toggle').getAttribute('aria-expanded'), 'true')
+  assert.equal(turn.element.querySelector('.native-function-request').querySelector('.native-tool-summary').getAttribute('aria-expanded'), 'true')
+  turn.dispose()
+})
+
+test('evicting the live overlap within one long exchange cannot leave stale text on screen', async t => {
+  const doc = withDocument(t)
+  const f = await activityFixture({ completed: false })
+  const live = text => ({ id: 'current', blocks: [{ type: 'chat.content', id: 'message', text }] })
+  const turn = f.module.mount({ ...f.view, exchanges: [...f.view.exchanges, live('initial')] }, f.options)
+  doc.body.append(turn.element)
+  await afterHistory()
+  assert.match(turn.element.textContent, /initial/)
+  turn.update({ ...f.view, viewRevision: 12, exchanges: [f.view.exchanges[0], live('newest fragment')] }, f.options)
+  await afterHistory()
+  assert.match(turn.element.textContent, /newest fragment/)
+  assert.doesNotMatch(turn.element.textContent, /initial/)
+  turn.dispose()
+})
+
+test('a settled turn keeps the same stage boundaries with and without clipping in all four protocols', async t => {
+  const doc = withDocument(t)
+  const { projectRecordContent } = await import('../packages/app-harness/dist/core/protocol-agents/content-index.js')
+  const { projectActivityOverview } = await import('../packages/app-harness/dist/core/protocol-agents/activity-overview.js')
+  const samples = {
+    'chat-completions': (text, id) => ({ choices: [{ finish_reason: id ? 'tool_calls' : 'stop', message: {
+      content: text, reasoning_content: 'Think', ...(id ? { tool_calls: [{ id, function: { name: 'bash', arguments: '{}' } }] } : {}),
+    } }] }),
+    responses: (text, id) => ({ status: 'completed', output: [
+      { type: 'reasoning', summary: [{ text: 'Think' }] },
+      { type: 'message', phase: id ? 'commentary' : 'final_answer', content: [{ type: 'output_text', text }] },
+      ...(id ? [{ type: 'function_call', call_id: id, name: 'bash', arguments: '{}' }] : []),
+    ] }),
+    'anthropic-messages': (text, id) => ({ stop_reason: id ? 'tool_use' : 'end_turn', content: [
+      { type: 'thinking', thinking: 'Think' }, { type: 'text', text }, ...(id ? [{ type: 'tool_use', id, name: 'bash', input: {} }] : []),
+    ] }),
+    'gemini-interactions': (text, id) => ({ status: id ? 'requires_action' : 'completed', steps: [
+      { type: 'thought', summary: [{ text: 'Think' }] }, { type: 'model_output', content: [{ type: 'text', text }] },
+      ...(id ? [{ type: 'function_call', id, name: 'bash', arguments: {} }] : []),
+    ] }),
+  }
+  for (const [protocolId, payload] of Object.entries(samples)) {
+    const rows = [payload('', 'a'), payload('Progress', 'b'), payload('Answer')].map((payload, i) =>
+      ({ seq: i + 1, exchangeId: 'e' + i, kind: 'response', payload }))
+    const indexed = rows.map(record => ({ ...record, result: record.seq === 3, content: projectRecordContent(protocolId, record.payload, false) }))
+    const run = { id: 'r', sessionId: 's', protocolBinding: { protocolId }, revision: 1, status: 'completed' }
+    const exchanges = projectProtocolRecords(protocolId, rows)
+    for (const clipped of [false, true]) {
+      const queries = []
+      const view = { ...snapshot(protocolId), status: 'committed', exchanges: clipped ? [
+        { id: 'display-limit', blocks: [{ id: 'clip', type: 'harness.display_limit', text: 'clipped' }] }, exchanges.at(-1),
+      ] : exchanges }
+      const options = compactOptions([toolFact('a', {}, 'e0'), toolFact('b', {}, 'e1')])
+      options.toolContext.runStatus = 'completed'
+      const turn = getProtocolWebModule(protocolId).mount(view, { ...options, history: async (_, params, signal) => {
+        queries.push(params.toString())
+        return projectActivityOverview(run, indexed, async seq => ({ records: [rows[seq - 1]], more: false }), signal,
+          params.has('stages') ? { stages: true } : {})
+      } })
+      doc.body.append(turn.element)
+      await afterHistory()
+      const toggles = () => turn.element.querySelectorAll('.native-activity-toggle')
+      assert.equal(toggles().length, 1, protocolId)
+      assert.match(turn.element.textContent, /Answer/)
+      assert.doesNotMatch(turn.element.textContent, /Progress/)
+      toggles()[0].click()
+      await afterHistory()
+      assert.deepEqual(toggles().map(button => button.textContent), ['2 次工具调用 · 3 段推理', '1 次工具调用 · 2 段推理', '1 次工具调用 · 1 段推理'], protocolId)
+      assert.match(turn.element.textContent, /Progress/)
+      assert.doesNotMatch(turn.element.querySelector('.native-activity-body').textContent, /Answer/)
+      assert.equal(turn.element.querySelector('.native-function-request'), null)
+      assert.equal(turn.element.querySelector('.native-reasoning'), null)
+      assert.deepEqual(queries, clipped ? ['activity=1', 'activity=1&stages=1'] : [])
+      turn.dispose()
+    }
+  }
+})
+
+test('a scoped stage page can be replaced and restored, and an issue opens only its distant stage', async t => {
+  const doc = withDocument(t)
+  const f = await activityFixture({ scoped: true, count: 1000, interval: 5, failAt: 998 })
+  const turn = f.module.mount(f.view, f.options)
+  doc.body.append(turn.element)
+  await afterHistory()
+  const headers = () => turn.element.querySelectorAll('.native-activity-toggle')
+  const nav = () => turn.element.querySelectorAll('.native-stage-page')
+  headers()[0].click()
+  await afterHistory()
+  assert.equal(headers().length, 13)
+  assert.deepEqual(f.queries, ['activity=1&stages=1'])
+  nav()[0].click()
+  await afterHistory()
+  assert.match(f.queries.at(-1), /offset=24/)
+  assert.match(turn.element.textContent, /Progress-65/)
+  assert.equal(turn.element.querySelector('.native-text').textContent, 'Progress-65')
+  nav()[0].click()
+  await afterHistory()
+  assert.match(f.queries.at(-1), /before=24/)
+  headers()[2].click()
+  await afterHistory()
+  assert.equal(turn.element.querySelectorAll('.native-function-request').length, 5)
+  headers()[0].click()
+  assert.equal(turn.element.querySelector('.native-function-request'), null)
+  headers()[0].click()
+  await afterHistory()
+  assert.deepEqual(headers().filter(b => b.getAttribute('aria-expanded') === 'true'), [headers()[0], headers()[2]])
+  headers()[0].click()
+  f.queries.length = 0
+  turn.element.querySelector('.native-activity-issue').click()
+  await afterHistory()
+  assert.equal(f.queries[0], 'activity=1&stages=1&call=998')
+  assert.ok(f.queries.length <= 3)
+  assert.match(doc.activeElement.parentElement.dataset.exchangeId, /:ex-998$/)
+  assert.equal(doc.activeElement.getAttribute('aria-expanded'), 'true')
+  assert.match(turn.element.textContent, /Final answer/)
+  turn.dispose()
+})
+
+test('closing an outer stage cancels its directory read and ignores late data, and a bad page retains history access', async t => {
+  const doc = withDocument(t), f = await activityFixture({ interval: 5, count: 25 })
+  let release, cancelled, requests = 0
+  const turn = f.module.mount(f.view, { ...f.options, history: (id, query, signal) => {
+    if (!query.has('stages')) return f.options.history(id, query, signal)
+    if (++requests > 1) return Promise.resolve({ invalid: true })
+    cancelled = signal
+    return new Promise(resolve => { release = resolve })
+  } })
+  doc.body.append(turn.element)
+  await afterHistory()
+  const outer = turn.element.querySelector('.native-activity-toggle')
+  outer.click()
+  await afterHistory()
+  outer.click()
+  assert.ok(cancelled.aborted)
+  release(f.summary)
+  await afterHistory()
+  assert.equal(turn.element.querySelector('.native-activity-body').childNodes.length, 0)
+  assert.deepEqual(f.queries, [])
+  outer.click()
+  await afterHistory()
+  assert.match(turn.element.textContent, /阶段摘要暂不可用/)
+  assert.match(f.queries[0], /history=1/)
+  assert.match(turn.element.textContent, /Final answer/)
+  turn.dispose()
+})
+
+test('older live stages stay reachable and settlement restores a late open stage outside the first page', async t => {
+  const doc = withDocument(t), live = await activityFixture({ completed: false, count: 200, interval: 5 })
+  const turn = live.module.mount(live.view, live.options)
+  doc.body.append(turn.element)
+  await afterHistory()
+  const headers = () => turn.element.querySelectorAll('.native-activity-toggle')
+  turn.element.querySelector('.native-stage-page').click()
+  await afterHistory()
+  assert.equal(headers().length, 40)
+  assert.equal(turn.element.querySelector('.native-text').textContent, 'Progress-5')
+  assert.match(live.queries[0], /activity=1&before=/)
+  headers()[37].click()
+  headers()[37].focus()
+  await afterHistory()
+  const done = await activityFixture({ count: 200, interval: 5 })
+  turn.update(done.view, done.options)
+  await afterHistory()
+  assert.match(done.queries[0], /offset=74/)
+  assert.equal(headers()[1].getAttribute('aria-expanded'), 'true')
+  assert.equal(doc.activeElement, headers()[1])
+  assert.match(turn.element.textContent, /Progress-190/)
+  assert.match(turn.element.textContent, /Final answer/)
+  turn.dispose()
+})
+
+test('an unavailable older window switches to history without concealing earlier records', async t => {
+  const doc = withDocument(t), f = await activityFixture({ completed: false, interval: 5, count: 200 })
+  const turn = f.module.mount(f.view, { ...f.options, history: async (id, query, signal) => {
+    if (query.has('activity') && query.has('before')) throw new Error('view-unavailable')
+    return f.options.history(id, query, signal)
+  } })
+  doc.body.append(turn.element)
+  await afterHistory()
+  turn.element.querySelector('.native-stage-page').click()
+  await afterHistory()
+  assert.equal(f.queries[0], 'history=1')
+  assert.ok(turn.element.querySelector('.native-history-page'))
   turn.dispose()
 })
