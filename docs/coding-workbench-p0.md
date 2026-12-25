@@ -1,6 +1,6 @@
 # 开发工作台 P0：原生探针
 
-日期：2026-12-06。状态：**实施中，P0 未通过；尚未进入 P1 正式应用接入。**
+初次验证 2026-12-06，Linux 复核 2026-12-25。**P0 仍在验证中，尚未进入 P1 正式应用接入。**
 
 [实施计划](coding-workbench-plan.md) · [旧能力与迁入对照](coding-workbench-capability-audit.md) · [P0 方向记录](../.agents/notes/proposed/architecture/2026-12-06-coding-workbench-p0.md) · [无认证验证记录](../.agents/notes/implemented/testing/2026-12-06-coding-workbench-protocol-probes.md)
 
@@ -59,6 +59,8 @@ Codex 的实验协议参考[官方 app-server 文档](https://developers.openai.
 
 ## 本机实际证据
 
+### macOS arm64 初次验证
+
 环境：macOS arm64，Node v24.22.3。真实运行使用新建空配置，没有复制现有登录或旧数据。以下结果不延伸为 Windows/Linux、远端或正式宿主角色验收。
 
 本轮执行 `node scripts/coding-workbench/run-probes.mjs --protocol --timeout-ms 15000`：Claude 2.1.301 控制握手通过，提交用户消息为 0；Codex 0.173.0-alpha.4.1 握手、两个线程创建/读取/已加载身份核对通过，turn 请求为 0。两边进程及已受理回调均已退出，自动临时目录清理完成，`scopeStatus: passed`、退出码 0；模型完成、续接和审批仍为 `not-tested / model-probe-required`，`p0Status: incomplete`。Codex 仍需要终止其独占进程组，不记为 graceful 或共享进程退出证明。
@@ -81,6 +83,21 @@ Codex 的实验协议参考[官方 app-server 文档](https://developers.openai.
 
 本轮 `npm run coding-workbench:test` 的 60 项测试全部通过；`npm run check` 完成类型检查、构建和浏览器资源图校验，2,592 项测试中 2,574 通过、18 按条件跳过、0 失败、0 取消。检查包含工作区已有标题栏改动，不将其作为本轮实现。
 
+### Linux x64 复核与分发约束
+
+2026-12-25 在 Linux x64、Node v24.23.0 上运行 `npm run coding-workbench:probe` 与 `npm run coding-workbench:test`。安装检查通过，60 项受控测试全部通过。随后仅保留 `PATH`、`HOME` 和 `LANG` 环境变量，在临时项目与空配置上执行 `node scripts/coding-workbench/run-probes.mjs --protocol --timeout-ms 15000`。
+
+| 实测路径 | 结果 | 尚未证明 |
+| --- | --- | --- |
+| Claude Agent SDK 0.3.301 与平台包中的 Claude 2.1.301 | 控制握手通过，提交消息 0，进程退出 | 登录、模型执行、审批、原生续接 |
+| PATH 中的 Codex 0.177.3 | 握手、两个独立线程的创建与读取、已加载身份核对均通过，发送轮次 0。清理结果为 `exited`、`forced: true` | 自然退出、真实任务互不干扰、后台工作退出 |
+
+本次范围 `scopeStatus: passed`，临时数据清理完成，`p0Status: incomplete`。这两项结果没有覆盖正式应用安装或执行角色。
+
+**分开发放 SDK 和原生程序的可行性。** 本机 `@anthropic-ai/claude-agent-sdk-linux-x64` 中的可执行文件为 267,955,384 字节（约 255.5 MiB），超过[应用目录单文件上限](../packages/host/src/package-management/directory-format.ts) 128 MiB。[产物脚本](../scripts/application-artifacts.mjs)会遍历与目标匹配的可选依赖，直接将该平台包随 SDK 打包会超限。
+
+复测时将探针与 SDK 复制到仓库外的临时目录，仅链接 SDK 声明的三个 peer 依赖，不在该目录安装原生平台包。用 `--provider claude --protocol --claude <绝对路径>` 指向原平台包的同一个程序。握手报告来源 `explicit`、原生版本 2.1.301、零消息、进程已退出。该结果只证明 SDK 可以显式调用外部路径，独立安装的其他 CLI 版本与最终产物仍需分别验证。
+
 ## P0 剩余门槛
 
 1. 专用已认证环境下，两引擎的真实完成、原生续接、审批拒绝与审批中取消通过；固定实际模型与协议版本证据。
@@ -88,4 +105,4 @@ Codex 的实验协议参考[官方 app-server 文档](https://developers.openai.
 3. 实际工具和原生后台任务的退出归属、可能脱离进程组的工作，以及同一原生 session 的唯一写入所有权。不能以 PID、超时或进程组实验取代这些证据。
 4. 固定 Provider 实例/配置隔离、同目录串行的应用契约及最低支持版本；共享 Codex 进程留在后续独立范围，不阻塞采用独占进程的首版，但独占路径也须满足以上门槛。
 
-这些证据成立后进入 P1：独立应用包、存储与线程历史、Claude Run/审批/附件、最小界面及正式本机角色通道。旧应用迁入、远端服务和旧入口退役仍在 P4，不混入本轮探针。
+证据齐全后按[实施顺序](coding-workbench-plan.md#13-实施顺序与阶段出口)进入 P1。旧 Claude Agent 已退役，是否导入旧数据见[旧应用退役与旧数据](coding-workbench-plan.md#12-旧应用退役与旧数据)。

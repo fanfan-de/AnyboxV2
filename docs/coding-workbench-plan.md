@@ -1,7 +1,7 @@
 # 开发工作台应用：第一版计划
 
-版本：v0.2<br>
-日期：2026-12-06<br>
+版本：v0.3<br>
+初稿 2026-12-06，源码复核 2026-12-25<br>
 状态：proposed，已开始 P0；探针与旧能力审计已落地，原生验收尚未完成
 
 [文档首页](README.md) · [已退役 Claude Agent 设计](https://github.com/fanfan-de/AnyboxV2/blob/5e3abcd7c980d8ed1d099e071c75a967e8120d16/docs/claude-agent-design.md) · [本轮方向记录](../.agents/notes/proposed/architecture/2026-12-06-coding-workbench-plan.md)
@@ -26,24 +26,44 @@
 
 首版成功标准是：用户可以在同一个应用中用 Claude 和 Codex 各自完成真实代码任务，查看历史与差异，安全停止任务，刷新或重开客户端后继续观察；任务的归属、完成状态及失败原因都可确认。首版不要求达到 T3 Code 的全部功能数量。
 
+**建议用“在 Anybox 里制作一个应用”验收实际体验。** 例如让 Codex 生成一个读书清单应用，用户在工作台检查清单文件、代码差异和测试结果，再通过现有[本地目录安装流程](application-development.md#agent-直接创建并安装应用文件夹)显式信任和安装。等任务退出且页面允许关闭后，由宿主应用更改。再次打开原线程，用户可以继续要求增加搜索。这个场景符合 [Anybox 的创作目标](anybox-product-design.md#产品定位)，无需工作台自己管理安装权限或替换正在使用的版本。
+
 旧应用已先行退役，不再设“替代完成”门槛；若之后提供旧数据导入，仍须保证导入可查、不与其他写入者并发写同一原生会话。
 
 ## 3. 从 T3 Code 借鉴什么
 
-T3 Code 的官方定位及当前源码表明，它通过适配层控制现成 Agent，并在服务端拥有线程、工作区和编排状态。下表是本项目的选择，不是对 T3 全部功能的承诺。参考基线固定为提交 `d7cdf038b012f3534a5fdb8c4f010c368a5f0a01`。
+本次按 T3 Code 上游提交 [ed9b2a2](https://github.com/pingdotgg/t3code/tree/ed9b2a2552fe947bd1ffccd9b949221d70169e1a) 复核。**工作台持有开发线程，引擎持有原生会话。** 用户刷新界面可以找回仍在等待审批的请求。即使原生会话丢失，工作台也能显示已保存的历史，但要单独判断原任务是否仍在执行、能否继续。
 
-| 参考要点 | 本稿采用方式 |
+### 3.1 一条消息如何变成一次开发任务
+
+T3 的 [Web](https://github.com/pingdotgg/t3code/blob/ed9b2a2552fe947bd1ffccd9b949221d70169e1a/apps/web/package.json) 使用 React，[桌面端](https://github.com/pingdotgg/t3code/blob/ed9b2a2552fe947bd1ffccd9b949221d70169e1a/apps/desktop/package.json) 使用 Electron，[移动端](https://github.com/pingdotgg/t3code/blob/ed9b2a2552fe947bd1ffccd9b949221d70169e1a/apps/mobile/package.json) 使用 React Native。三端共用连接逻辑，经认证后通过 WebSocket RPC 等接口访问执行设备上的 [TypeScript 服务](https://github.com/pingdotgg/t3code/blob/ed9b2a2552fe947bd1ffccd9b949221d70169e1a/docs/internals/02_effect-services.md)。后者用 Effect 管理服务与资源，持有 SQLite、项目文件、Git 和 Agent 进程。Anybox 已有自己的外壳和 Nya 生命周期，工作台只需实现应用内的业务部分。
+
+以“修复登录超时并运行测试”为例，以下追踪空闲线程上立即开始的一轮。左列是 T3 源码，右列是 Anybox 的拟议做法。
+
+| T3 的处理步骤 | 对工作台的意义 |
 | --- | --- |
-| 应用线程与原生会话分开 | 使用应用自己的 Thread/Run 身份，原生会话作为限定到执行环境及 Provider 实例的引用 |
-| 多 Agent 适配 | 首批用 Claude SDK 与 Codex app-server 验证契约；其他引擎按实际需求接入 |
-| 服务端拥有执行 | 文件、Git、凭据、进程及持久状态留在项目所在的执行设备，界面只提交命令和订阅状态 |
-| 能力声明 | 原生续接、追加输入、分叉、权限模式等按实际能力展示；不把缺失功能包装成已经支持 |
-| 耐久意图与异步执行 | 接受请求先落账，外部动作在事务外执行；未知结果不自动重放 |
-| 开发工作流 | 首期覆盖项目、线程、worktree、文件及差异；后续接 PR、委派和自动化 |
+| 1. [Orchestrator](https://github.com/pingdotgg/t3code/blob/ed9b2a2552fe947bd1ffccd9b949221d70169e1a/apps/server/src/orchestration-v2/Orchestrator.ts#L19513) 接收 `message.dispatch`，根据线程状态决定立即开始、干预当前轮或排队。 | 发送时固定执行设备、真实工作目录、引擎实例和请求键。运行中追加的内容要区分“已送达本轮”和“等待下一轮”。 |
+| 2. [EventSink](https://github.com/pingdotgg/t3code/blob/ed9b2a2552fe947bd1ffccd9b949221d70169e1a/apps/server/src/orchestration-v2/EventSink.ts#L1296-L1442) 将事件、查询所需的当前状态、命令回执及待执行动作写入同一事务，提交后通知订阅者。 | “已接受”只证明工作台记下了任务。丢失响应时按原请求键查回，不能再启动一轮。展示历史单独保存，有限的增量事件只用于补读。 |
+| 3. [EffectWorker](https://github.com/pingdotgg/t3code/blob/ed9b2a2552fe947bd1ffccd9b949221d70169e1a/apps/server/src/orchestration-v2/EffectWorker.ts#L280) 在事务外调用 [ProviderTurnStartService](https://github.com/pingdotgg/t3code/blob/ed9b2a2552fe947bd1ffccd9b949221d70169e1a/apps/server/src/orchestration-v2/ProviderTurnStartService.ts)，由实例对应的适配器建立或续接会话并开始一轮。 | 引擎在项目所在设备运行。即使启动卡住，用户仍能请求停止。还没拿到原生轮次 ID 时先记下取消，迟到的启动结果仍归原任务处理。 |
+| 4. [ProviderEventIngestor](https://github.com/pingdotgg/t3code/blob/ed9b2a2552fe947bd1ffccd9b949221d70169e1a/apps/server/src/orchestration-v2/ProviderEventIngestor.ts#L724-L902) 接收消息、工具活动、问题、审批和轮次终态。[ThreadStream](https://github.com/pingdotgg/t3code/blob/ed9b2a2552fe947bd1ffccd9b949221d70169e1a/apps/server/src/orchestration-v2/ThreadStream.ts) 向观察者提供有界快照和增量。 | 当写文件需要授权时，重开页面应看到同一张待答卡。两个客户端同时回答，仅首个有效决定能交给原生请求。子任务结束不能结束父任务。 |
+| 5. [轮次结束与检查点](https://github.com/pingdotgg/t3code/blob/ed9b2a2552fe947bd1ffccd9b949221d70169e1a/docs/internals/01_architecture.md#turn-completion-and-checkpoints) 分开处理。T3 可以在引擎回合结束时标记 Run 完成，稍后再捕获 Git 检查点。 | Anybox 还要确认所属工作实际退出。分别显示“已收到答复”“后台工作仍在运行”和“差异计算中”，按[退出规则](#11-停止关闭与资源归属)释放占用。 |
 
-参考：[架构](https://github.com/pingdotgg/t3code/blob/d7cdf038b012f3534a5fdb8c4f010c368a5f0a01/docs/internals/01_architecture.md)、[Provider 边界](https://github.com/pingdotgg/t3code/blob/d7cdf038b012f3534a5fdb8c4f010c368a5f0a01/docs/internals/03_providers.md)。
+### 3.2 接入一个新 Agent 需要什么
 
-本项目沿用 Nya、Anybox 应用包与角色生命周期，不引入一套平行的 T3 服务和 Electron 宿主。首期使用现有应用 HTTP/SSE 与同包角色通道；是否需要 WebSocket，应由实际交互需求决定。也不因参考 T3 而要求采用完整事件溯源框架。
+T3 的 [ProviderAdapter](https://github.com/pingdotgg/t3code/blob/ed9b2a2552fe947bd1ffccd9b949221d70169e1a/packages/provider-core/src/server/ProviderAdapter.ts#L896) 将建会话、开一轮、订阅事件、回答请求、打断和后台活动放在同一边界内。[Provider 规则](https://github.com/pingdotgg/t3code/blob/ed9b2a2552fe947bd1ffccd9b949221d70169e1a/docs/internals/03_providers.md)要求按配置实例路由。比如同一台机器上的个人 Codex 和工作 Codex 是两个实例，切换默认账号不能把已有线程的审批送给另一个进程。
+
+| 接入对象 | T3 使用的入口 | Anybox 的建议 |
+| --- | --- | --- |
+| Claude | [ClaudeAdapter](https://github.com/pingdotgg/t3code/blob/ed9b2a2552fe947bd1ffccd9b949221d70169e1a/apps/server/src/orchestration-v2/Adapters/ClaudeAdapter.ts) 通过 [Claude Agent SDK](https://code.claude.com/docs/en/agent-sdk/overview) 的 `query` 接收事件，以 `canUseTool` 处理工具请求。 | 首版验证 SDK 与指定原生程序的组合，确认审批、问答和中止后的收尾。 |
+| Codex | [CodexAdapter](https://github.com/pingdotgg/t3code/blob/ed9b2a2552fe947bd1ffccd9b949221d70169e1a/apps/server/src/orchestration-v2/Adapters/CodexAdapter.ts#L2188) 在一个实例内让多线程共享 app-server，按原生线程和请求路由。 | 使用 [app-server](https://developers.openai.com/codex/app-server/) 的 stdio JSON-RPC，先为每个活动线程独占进程。共享需要另证一轮停止不会影响其他线程。 |
+| 其他支持 ACP 的工具 | [通用 ACP 入口](https://github.com/pingdotgg/t3code/blob/ed9b2a2552fe947bd1ffccd9b949221d70169e1a/docs/user/providers-acp.md) 可对接本地命令或注册表中的 Agent。 | 双引擎稳定后，优先验证一个已安装的 [ACP](https://agentclientprotocol.com/protocol/v1/prompt-turn) 工具。按协商结果开放能力，缺少续接就只允许新会话，权限与退出无法保证时不开放执行。 |
+| OpenCode、GitHub Copilot | 分别有 [OpenCode 服务接入](https://github.com/pingdotgg/t3code/blob/ed9b2a2552fe947bd1ffccd9b949221d70169e1a/docs/user/providers-opencode.md) 和 [Copilot SDK 适配](https://github.com/pingdotgg/t3code/blob/ed9b2a2552fe947bd1ffccd9b949221d70169e1a/packages/provider-copilot/src/server/sdk.ts)。 | 当通用协议缺少用户确实需要的能力时，再按各自接口接入。连接已有服务与启动自有进程的关闭权限不同。 |
+
+**区分续接、交接和委派。** 同一引擎继续任务可以使用原生会话。换引擎接手需要[筛选历史](https://github.com/pingdotgg/t3code/blob/ed9b2a2552fe947bd1ffccd9b949221d70169e1a/docs/user/portable-handoffs.md)，重新建立会话。由一个 Agent 委派另一个 Agent 则涉及[独立子任务](https://github.com/pingdotgg/t3code/blob/ed9b2a2552fe947bd1ffccd9b949221d70169e1a/docs/user/subagents.md)、权限上限、工作区和父子取消关系。首版支持原生续接和用户手动创建的独立线程并行，跨引擎交接和委派留在后续范围。
+
+### 3.3 是否直接依赖 T3 Code
+
+[T3 的 MCP 接口](https://github.com/pingdotgg/t3code/blob/ed9b2a2552fe947bd1ffccd9b949221d70169e1a/docs/user/outside-agents.md)适合用户已经运行 T3、只希望从别处发起和跟踪原有任务的场景。此时线程、进程和权限仍归 T3，部分委派与预览工具仅供其内部线程使用。当前目标是让只装了原生 Agent 的用户也能在 Anybox 中开发，因此建议工作台直接管理这些引擎。ACP 处理工作台与 Agent 之间的会话交互，MCP 可以另行向 Agent 提供工具，两者职责分开。
 
 ## 4. 核心使用流程
 
@@ -63,7 +83,7 @@ Git 项目可使用原工作目录或创建独立 worktree。创建前说明来�
 
 同一引擎优先使用原生会话继续。首版允许不同线程使用不同引擎，每个线程固定自身引擎；首版完成不依赖跨引擎迁移。后续跨引擎接手建议先采用显式“交接为新线程”，展示带入的对话范围、目标设备/工作区和新的权限选择。
 
-这项后续能力应保留可查的源线程，并为目标建立独立原生会话。不承诺原生缓存或隐藏推理状态迁移；交接内容不足时明确说明，不把缺失上下文补写成已经发生的事实。T3 的可移植交接同样有内容和容量边界，见[交接说明](https://github.com/pingdotgg/t3code/blob/d7cdf038b012f3534a5fdb8c4f010c368a5f0a01/docs/user/portable-handoffs.md)。
+例如让 Claude 审查 Codex 的修改时，用户可以选择原始要求、最近结论、测试结果以及明确的提交或差异作为交接材料。新 worktree 不会自动带入原目录的未提交改动。没有可供审查的代码版本时，先提示用户选择差异或等待写入退出后使用原目录。保留源线程，单独选择新线程的权限，不迁移隐藏推理、原生缓存、未完成的工具调用或既有批准。
 
 ## 5. 交付范围
 
@@ -115,7 +135,14 @@ Run 接受后固定目标；切换 UI 当前设备或修改默认模型只影响
 | 远端连接、访问凭据、配对及转发白名单 | 新应用客户端及独立服务 |
 | 布局、草稿、活动视图、应用设置与展示语言 | 新应用 Web 界面 |
 
-正式本机接入复用 `ApplicationPackageRuntimeContext.channel` 的同包约束，由应用定义有界协议；本机目标不进入远端连接表，不额外发行本机业务 token。旧 distribution 默认组合与正式安装路径分别验收，不能用旧路径跑通代替受管角色验收。
+**本机数据路径。** Web 界面通过应用自己的 HTTP/SSE 与客户端通信。客户端使用 [`channel.request`](../packages/application-api/src/node.ts)，同包执行端在 `channel.handle` 中从本轮根取得工作台服务。已接受的 Run 由执行端持有，[活动保护](modules/products/activity.md)持续到所属工作实际退出。页面断开只取消当前观察请求。本机目标不进入远端连接表，不额外发行本机业务令牌。旧 distribution 组合与正式安装路径分别验收。
+
+[同包通道](modules/package-management/activation.md#同包角色私有通道)只接收有界 JSON，单次请求或返回值上限 1 MiB。建议将命令和观察分开处理。
+
+- **命令**携带请求键，提交后返回稳定回执。显式停止指向原 Run。审批回答还要匹配实例、会话代次、轮次和原生请求，过期时返回最新状态。
+- **观察**先取一页快照，再按游标等待一批增量，客户端转成 SSE。对序列化后的整包限制字节数，长文本和附件分块读取。参考 [T3 连接恢复](https://github.com/pingdotgg/t3code/blob/ed9b2a2552fe947bd1ffccd9b949221d70169e1a/docs/internals/09_connection-runtime.md)，游标同时标识事件流及序号，应用完一批后再推进。流已更换或序号过期时重取快照，重连绝不重发业务命令。
+
+**应用接入。** P1 需要分别提供 [Web 挂载](../packages/application-api/src/web.ts)、客户端和执行端纯注册工厂，通过 [`createApplicationRuntime`](../packages/application-api/src/nya.ts) 装配。生产构建还要更新[工作区构建顺序](../scripts/build-workspaces.mjs)、[浏览器资源校验](../scripts/verify-web-assets.mjs)、[应用依赖及资源映射](../scripts/application-artifacts.mjs)和[发行清单与信任示例](../scripts/build-application-artifacts.mjs)。验收从空宿主安装、应用更改、显式打开开始。
 
 按真实资源所有权安排 Nya 组件：持久化、Run 准入与编排、两种 Provider 的进程资源、Git 操作，以及客户端连接/HTTP/通道观察。具体工厂、服务与 inject 在各阶段实现时确定；纯状态转换、投影、校验和配置数据不建立组件。每个实际新增组件同步增加模块手册。
 
@@ -129,13 +156,17 @@ Run 接受后固定目标；切换 UI 当前设备或修改默认模型只影响
 
 最小契约覆盖：读取已知状态和能力、打开/恢复原生会话、开始执行、订阅事件、回答审批、取消并等待本次工作退出、读取原生历史及关闭所属资源。各方法的确认含义必须区分“应用已接受”“原生已接受”“结果已产生”和“实际退出”。
 
-Claude 继续使用用户已有安装和认证环境，不覆盖 `HOME`。Codex 通过 app-server 使用自己的原生配置和认证。模型清单及参数以对应引擎为准，本应用不通过 Models 包另行实现模型调用或工具循环。首次实现固定并记录验证过的 SDK/协议版本及最低原生版本。
+首版建议使用执行设备上明确选定的原生程序，固定并核验实际版本。Claude SDK 的平台依赖在 Linux x64 上超过当前应用包单文件上限，见[P0 分离验证](coding-workbench-p0.md#linux-x64-复核与分发约束)。打包时仅为工作台排除无需随包交付的原生可选依赖，保留 SDK 运行依赖，在产物说明中列出外部程序。缺失或不兼容时只禁用对应引擎，仍能读历史。正式安装需在没有仓库 `node_modules` 的设备上单独验证。
+
+Codex 通过 app-server 使用自身认证。Claude 使用当前实例选定的原生配置，不覆盖 `HOME`。接入 SDK 时按 [Anthropic 的认证说明](https://code.claude.com/docs/en/agent-sdk/overview#get-started)选择支持的方式，未经批准不能向第三方用户提供 claude.ai 登录或订阅额度。若应用管理 API 密钥，密钥只进入系统 Vault。原生程序可运行、账号可用和对外发行允许的认证方式分别核对。
+
+模型清单、参数、工具执行及权限由引擎负责，不把引擎接入 [Harness 的模型协议循环](../packages/app-harness/src/core/protocol-agents/registry.ts)，也不假设 [Anybox 的工具授权](agent-execution-environments-design.md)能约束第三方进程。
 
 权限、计划模式、原生续接、排队/steer、附件、分叉、回滚、子任务等分别声明能力。统一界面只统一语义可兼容的部分，保留原生选项与限制；权限模式必须由原生引擎执行，不通过自动回答审批模拟。切换引擎或账号不继承上一引擎的批准规则。
 
 被动状态读取不得隐式启动 Agent、MCP、hooks 或登录流程。需要打开真实原生会话的能力发现由用户显式触发，纳入取消、超时和退出跟踪；“未探测”与“不支持”分开。
 
-Claude 可先保留当前每 Run 一个进程的方式。Codex 若复用一个 app-server 承载多个线程，单个 Run 的 `done` 表示该轮及其所属工具/后台工作已结束，不要求杀死共享服务；关闭 Provider 组件时才等待所属共享进程实际退出。某一线程停止不得取消其他线程。
+Claude 先按每 Run 一个 Query 和原生进程验证。两种引擎都按[独占进程方案](coding-workbench-p0.md#已落地的范围)先验证单线程控制与后台工作退出。日后若引入共享服务，单个 Run 的 `done` 仍须等待该轮及其所属工具、后台工作全部结束。共享进程由 Provider 组件关闭并等待退出，停止一轮不得取消其他线程。
 
 ## 9. 持久化、并发与恢复
 
@@ -199,12 +230,12 @@ Nya 组件 `apply` 完成初始化后返回，长期工作不阻塞启动。Effe
 | --- | --- | --- |
 | P0：范围与原生验证 | 冻结身份、MVP 与旧能力对照；用隔离数据验证两种原生接口、版本、审批、取消、续接和所有权；明确共享 Codex 进程策略 | 记录真实能力/限制及测试证据；无法满足取消与退出契约的路径不进入正式接入 |
 | P1：Claude 纵向闭环 | 新应用注册、存储、线程历史、Claude 适配、Run/审批/附件、最小界面、本机角色通道 | 从新装默认关闭到显式打开、完成/取消一轮、重启查看历史全部通过；不导入其他应用业务 |
-| P2：Codex 与通用契约 | Codex 适配、Provider 实例隔离、能力驱动 UI、原生续接、同线程准入及共享进程清理 | 两引擎通过相同行为用例；不同线程/实例互不误路由，停止一轮不影响另一轮 |
+| P2：Codex 与通用契约 | Codex 适配、Provider 实例隔离、能力驱动 UI、原生续接、同线程准入及独占进程清理 | 两引擎通过相同行为用例，不同线程/实例互不误路由，停止一轮不影响另一轮 |
 | P3：可日常使用的工作台 | 项目/线程导航、worktree、文件/差异、可靠重连与草稿、主流程语言和窄窗口 | 两个独立 worktree 的真实任务并行完成；多客户端及首期故障矩阵通过，首个可用版本可发布试用 |
 | P4：完整能力 | 旧能力对照补齐、应用自有远端部署/连接、打包与生命周期验收；如用户确认，再加旧数据只读导入 | 能力验收有证据；本机和远端运行/取消/断线可靠；若有导入，不双写原生会话且导入数据可查 |
 | P5：按需求扩展 | 跨引擎上下文交接、应用级委派、跨设备任务、PR/CI、终端/浏览器、自动化、ACP | 每项另立范围、资源所有权与验收，不反向阻塞 MVP |
 
-依赖顺序为 P0 → P1 → P2 → P3 → P4；P5 不属于本次承诺。每阶段落地时建立对应独立变更记录，更新本计划的实际状态和组件手册，避免一直保留未实现的目录或兼容层。
+依赖顺序为 P0 → P1 → P2 → P3 → P4。P5 不属于首版承诺。各阶段同步维护本计划、对应组件手册及[需要保留的决策](../.agents/notes/README.md)，按实际需求创建目录与契约。
 
 ## 14. 验收与风险
 
@@ -216,7 +247,7 @@ Nya 组件 `apply` 完成初始化后返回，长期工作不阻塞启动。Effe
 | 原生返回结果后工具/后台工作仍在运行 | 结果可见，但退出与 guard 保持真实；完成时不遗留所属工作 |
 | 启动中取消、审批中取消、退出失败 | 无迟到执行或批准；取消不只改 UI；未知退出保留待核对 |
 | 页面断线、关闭界面、后台角色重启 | 观察断开不取消任务；重启不重放；历史、审批终态和输入账本一致 |
-| 同线程竞争、共享 Codex 进程、双账号实例 | 请求固定原线程/实例；无串话、串凭据或连带取消 |
+| 同线程竞争、独立 Codex 进程、双账号实例 | 请求固定原线程/实例，无串话、串凭据或连带取消。若日后共享进程，须重跑隔离与故障用例 |
 | 同目录任务、外部文件修改、脏 worktree 删除 | 应用内写入准入符合规则；差异说明真实基线；不清除用户改动 |
 | 缺失原生会话、交接超限、附件不可用 | 保留可查历史及来源，说明限制，不假装原生无损续接 |
 | （可选）旧数据导入部分失败 | 不双写原生会话，幂等恢复原导入；旧数据和未导入项可查 |
@@ -231,15 +262,15 @@ Nya 组件 `apply` 完成初始化后返回，长期工作不阻塞启动。Effe
 
 ## 15. 当前状态与下一步
 
-当前完成：实施技术身份、旧能力/数据格式对照、默认静态检查、显式无模型协议与 live 探针、受控进程/回调生命周期测试。本机 `--protocol` 实测确认 Claude 0.3.301 SDK / 2.1.301 native 控制握手、Codex 0.173.0-alpha.4.1 握手和两个独立线程创建/读取，以及本次所有进程退出；两边均未发送模型输入。初期 Codex 采用每活动线程独占进程，不建设共享池。
+已完成技术身份选择、旧能力与数据格式盘点、安装检查、原生协议探针及受控故障测试。macOS arm64 与 Linux x64 上的零模型握手和退出证据按平台记录在 [P0 验证记录](coding-workbench-p0.md#本机实际证据)。
 
 P0 仍未通过：空测试配置没有可用认证，未完成真实模型、续接及审批验收；审批允许/问答、后台任务退出及唯一原生会话写入权等门槛仍需实现和证明。详细缺口与可复现命令见 [P0 文档](coding-workbench-p0.md)。P1–P4 尚未开始，没有新应用安装包。Claude Agent 已于 2026-12-16 退役，当前没有可用的 Claude 应用。
 
-用户已确认暂无专用已登录配置，先完成探针与可运行验证；无认证协议模式提供独立通过状态，不据此推进 P1。后续在专用已认证原生配置中完成模型探针，并补齐 P0 剩余退出/权限证据；通过后进入 P1 的 Claude 纵向闭环。正式品牌、高级能力优先级和旧会话接管仍按能力对照逐项确认。
+**下一项建议验收同一个真实文件任务。** 在隔离目录中请求写入一个指定文件，分别允许、拒绝、等待审批时取消。检查实际文件内容或缺失、回执次数、迟到回答和全部所属工作退出。随后在新进程中续接同一会话，并验证第二个写入者无法同时接管。两种引擎使用同一组行为预期，各自保留原生证据。尚无专用认证时可先用受控进程补齐乱序、取消和崩溃测试，不能据此跳过[真实验收](coding-workbench-p0.md#p0-剩余门槛)。
 
 ## 16. 现状与参考入口
 
 - 已退役实现（提交 `5e3abcd`）：[应用定义](https://github.com/fanfan-de/AnyboxV2/blob/5e3abcd7c980d8ed1d099e071c75a967e8120d16/packages/app-claude-agent/src/definition.ts)、[SDK 端口](https://github.com/fanfan-de/AnyboxV2/blob/5e3abcd7c980d8ed1d099e071c75a967e8120d16/packages/app-claude-agent/src/core/sdk/port.ts)、[业务装配](https://github.com/fanfan-de/AnyboxV2/blob/5e3abcd7c980d8ed1d099e071c75a967e8120d16/packages/app-claude-agent/src/server-runtime.ts)、[存储与实际迁移](https://github.com/fanfan-de/AnyboxV2/blob/5e3abcd7c980d8ed1d099e071c75a967e8120d16/packages/app-claude-agent/src/core/store/component.ts)。存储当前含 v1–v6，不能只按早期设计中的 v4 表述规划迁移。
 - 已退役行为：[Claude Agent 设计](https://github.com/fanfan-de/AnyboxV2/blob/5e3abcd7c980d8ed1d099e071c75a967e8120d16/docs/claude-agent-design.md)、[组件手册](https://github.com/fanfan-de/AnyboxV2/blob/5e3abcd7c980d8ed1d099e071c75a967e8120d16/docs/modules/claude-agent/README.md)、[本机角色通道](https://github.com/fanfan-de/AnyboxV2/blob/5e3abcd7c980d8ed1d099e071c75a967e8120d16/docs/modules/claude-agent/local-execution.md)、[原生能力审计](https://github.com/fanfan-de/AnyboxV2/blob/5e3abcd7c980d8ed1d099e071c75a967e8120d16/docs/claude-agent-sdk-api-audit-2026-10-18.md)。审计用于盘点，能力和版本实施前再以源码及实际原生版本核对。
 - 宿主约束：[应用开发](application-development.md)、[应用包与生命周期](application-packages-design.md)、[独立业务服务](application-standalone-services.md)、[应用私有连接](application-client-isolation.md)、[命名](naming.md)。
-- T3 源码基线：[Claude 适配器](https://github.com/pingdotgg/t3code/blob/d7cdf038b012f3534a5fdb8c4f010c368a5f0a01/apps/server/src/orchestration-v2/Adapters/ClaudeAdapterV2.ts)、[Codex 适配器](https://github.com/pingdotgg/t3code/blob/d7cdf038b012f3534a5fdb8c4f010c368a5f0a01/apps/server/src/orchestration-v2/Adapters/CodexAdapterV2.ts)、[领域词汇](https://github.com/pingdotgg/t3code/blob/d7cdf038b012f3534a5fdb8c4f010c368a5f0a01/docs/internals/00_glossary.md)。本文为适配 Anybox 的建议，未复制其业务实现。
+- T3 参考入口见[第 3 节](#3-从-t3-code-借鉴什么)及[领域词汇](https://github.com/pingdotgg/t3code/blob/ed9b2a2552fe947bd1ffccd9b949221d70169e1a/docs/internals/00_glossary.md)。本文为适配 Anybox 的建议，未复制其业务实现。
