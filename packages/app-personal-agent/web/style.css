@@ -21,7 +21,7 @@
 .sidebar-close .icon { width: 16px; height: 16px; }
 .agent-navigation { display: flex; flex: 1; flex-direction: column; min-height: 0; }
 .main-agent-slot { display: grid; justify-items: center; flex-shrink: 0; padding: 12px 16px 24px; }
-.other-agent-list { display: flex; flex: 1; flex-direction: column; min-height: 0; gap: 4px; padding: 0 8px 12px; overflow: auto; overscroll-behavior: contain; scrollbar-width: thin; scrollbar-color: #d9d9d9 transparent; }
+.other-agent-list { display: flex; flex: 1; flex-direction: column; min-height: 0; gap: 4px; padding: 0 8px 12px; overflow: auto; overscroll-behavior: contain; }
 .agent-navigation [hidden] { display: none; }
 .agent-nav-button { display: flex; align-items: center; gap: 13px; flex-shrink: 0; width: 100%; min-width: 0; min-height: 74px; padding: 12px; border: 0; border-radius: 17px; background: transparent; color: var(--text); text-align: left; font: inherit; cursor: pointer; }
 .main-agent-slot .agent-nav-button { flex-direction: column; justify-content: center; gap: 12px; width: 100%; min-height: 128px; padding: 12px; text-align: center; }
@@ -109,7 +109,7 @@
 .conversation-tree-legend { display: flex; flex-shrink: 0; align-items: center; justify-content: space-between; gap: 8px; margin: 0; padding: 0 14px 10px; border-bottom: 1px solid var(--line); color: var(--muted); font-size: 9px; line-height: 1.5; }
 .conversation-tree-legend span { display: inline-flex; align-items: center; gap: 5px; }
 .conversation-tree-legend i { display: inline-block; width: 5px; height: 5px; border-radius: 50%; background: var(--secondary); }
-.conversation-tree-viewport { flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain; scrollbar-width: thin; padding: 8px 8px 12px; }
+.conversation-tree-viewport { flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain; padding: 8px 8px 12px; }
 .conversation-tree-list { list-style: none; margin: 0; padding: 0; }
 .conversation-tree-item { position: relative; display: flex; align-items: center; min-width: 0; min-height: 34px; padding-left: calc(var(--conversation-tree-depth) * 14px); }
 .conversation-tree-guides { position: absolute; inset: 0 auto 0 9px; pointer-events: none; }
@@ -221,7 +221,7 @@
 .trajectory-progress { margin: 0; padding: 4px 12px; flex-shrink: 0; min-width: 0; color: var(--muted); font-size: 10px; line-height: 16px; border-bottom: 1px solid var(--line); }
 .trajectory-body { display: grid; flex: 1; min-height: 0; min-width: 0; grid-template-columns: minmax(0, 1fr); overflow: hidden; }
 .trajectory-body.has-inspector { grid-template-columns: minmax(0, 1fr) minmax(240px, 36%); }
-.trajectory-scroll { min-height: 0; min-width: 0; overflow: auto; overscroll-behavior: contain; scrollbar-width: thin; }
+.trajectory-scroll { min-height: 0; min-width: 0; overflow: auto; overscroll-behavior: contain; }
 .trajectory-ledger { min-width: 0; padding-bottom: 16px; }
 .trajectory-group { min-width: 0; }
 .trajectory-group-heading { display: flex; align-items: center; gap: 10px; width: 100%; min-width: 0; min-height: 28px; padding: 4px 12px; border: 0; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); background: #00000004; color: var(--muted); text-align: left; font: inherit; font-size: 10px; }
@@ -611,7 +611,7 @@
 .native-tool-group[data-singleton=true] { margin: 0; }
 .native-tool-group-body { min-width: 0; }
 .native-tool-group[data-singleton=false]>.native-tool-group-body { margin-left: 16px; padding-left: 8px; border-left: 1px solid var(--line); }
-.native-tool-compact>.native-tool-details { box-sizing: border-box; max-height: 320px; overflow: auto; overscroll-behavior: contain; scrollbar-width: thin; border-left: 1px solid var(--line); padding: 8px 12px; margin: 4px 0 8px 10px; background: #00000002; }
+.native-tool-compact>.native-tool-details { box-sizing: border-box; max-height: 320px; overflow: auto; overscroll-behavior: contain; border-left: 1px solid var(--line); padding: 8px 12px; margin: 4px 0 8px 10px; background: #00000002; }
 .native-tool-details .native-tool-observation { margin: 0; border: 0; padding: 0; }
 .native-tool-details .tool-call { background: transparent; }
 .native-tool-details pre, .native-tool-details .tool-output { max-height: none; overflow: visible; white-space: pre-wrap; overflow-wrap: anywhere; }
@@ -750,7 +750,7 @@
 .file-tree-filter:focus-within { border-color: var(--focus); }
 .file-tree-filter input { display: block; width: 100%; min-width: 0; height: 26px; padding: 0; border: 0; border-radius: 0; outline: 0; background: transparent; color: var(--text); font: inherit; font-size: 12px; }
 .file-tree-filter input::placeholder { color: var(--muted); }
-.file-tree-list { flex: 1; min-width: 0; min-height: 0; overflow: auto; overscroll-behavior: contain; padding: 6px 0 10px; scrollbar-width: thin; }
+.file-tree-list { flex: 1; min-width: 0; min-height: 0; overflow: auto; overscroll-behavior: contain; padding: 6px 0 10px; }
 .file-tree-entry { display: flex; align-items: center; gap: 4px; width: 100%; min-height: 24px; padding: 2px 8px 2px calc(8px + var(--file-tree-level, 0) * 14px); border: 0; border-radius: 0; color: var(--text); background: transparent; text-align: left; font-size: 12px; line-height: 20px; white-space: nowrap; overflow: hidden; }
 .file-tree-entry:hover, .file-tree-entry:focus-visible { background: var(--hover); }
 .file-tree-entry[aria-selected="true"] { background: var(--selected); color: var(--text); }
@@ -782,7 +782,7 @@
 .file-preview-range { display: flex; flex-shrink: 0; flex-wrap: wrap; align-items: center; gap: 8px; padding: 0 12px; }
 .file-preview-range label { display: flex; align-items: center; gap: 5px; font-size: 11px; color: var(--secondary); }
 .file-preview-range input { width: 68px; min-width: 0; padding: 5px; border: 1px solid var(--line); border-radius: 4px; color: var(--text); background: var(--canvas); font-size: 12px; }
-.file-preview-text { flex: 1; min-width: 0; min-height: 0; margin: 0; padding: 14px 16px 24px; border: 0; border-radius: 0; border-top: 1px solid var(--line); background: var(--canvas); color: var(--text); font-size: 12px; line-height: 1.75; white-space: pre; overflow: auto; overscroll-behavior: contain; scrollbar-width: thin; tab-size: 2; }
+.file-preview-text { flex: 1; min-width: 0; min-height: 0; margin: 0; padding: 14px 16px 24px; border: 0; border-radius: 0; border-top: 1px solid var(--line); background: var(--canvas); color: var(--text); font-size: 12px; line-height: 1.75; white-space: pre; overflow: auto; overscroll-behavior: contain; tab-size: 2; }
 .file-preview-actions { display: flex; flex-shrink: 0; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 6px; margin: 0; }
 .file-preview-actions button, .file-preview-range button { padding: 5px 8px; border: 1px solid var(--line); border-radius: 4px; color: var(--text); background: var(--canvas); font-size: 11px; }
 .file-preview-actions button:hover:not(:disabled), .file-preview-range button:hover:not(:disabled) { background: var(--hover); }
@@ -800,6 +800,32 @@
 }
 .attach-files { font-size: 12px; white-space: nowrap; }
 .composer-files[hidden], .file-picker[hidden] { display: none; }
+
+/* Keep a 10px drag target around the 6px thumb. Leave touch and high-contrast scrollbars to the system. */
+@media (any-hover: hover) and (forced-colors: none) and (prefers-contrast: no-preference) {
+  /* Keep scrollbars clear of the 4px resize handles at pane edges and center the transcript. */
+  .transcript { border-inline: 4px solid transparent; }
+  .trajectory-scroll, .trajectory-inspector, .file-preview-text { border-inline-end: 4px solid transparent; }
+
+  .other-agent-list, .conversation-tree-viewport, .transcript,
+  .trajectory-scroll, .trajectory-inspector, .native-tool-details, .tool-output, .file-tree-list, .file-preview-text {
+    @supports selector(::-webkit-scrollbar) {
+      &::-webkit-scrollbar { width: 10px; height: 10px; }
+      &::-webkit-scrollbar-corner { background: transparent; }
+      &::-webkit-scrollbar-thumb {
+        min-height: 24px; min-width: 24px; border: 2px solid transparent; border-radius: 10px;
+        background: rgb(0 0 0 / 12%) padding-box;
+      }
+      &::-webkit-scrollbar-thumb:hover, &:focus-visible::-webkit-scrollbar-thumb { background-color: rgb(0 0 0 / 25%); }
+      &::-webkit-scrollbar-thumb:active { background-color: rgb(0 0 0 / 35%); }
+    }
+    @supports not selector(::-webkit-scrollbar) {
+      scrollbar-width: thin;
+      scrollbar-color: rgb(0 0 0 / 12%) transparent;
+      &:is(:hover, :focus-visible) { scrollbar-color: rgb(0 0 0 / 25%) transparent; }
+    }
+  }
+}
 
 /* Session archival lives in workspace settings. */
 .archive-list { display: flex; flex-direction: column; gap: 12px; }

@@ -160,7 +160,8 @@ function fixture(t, { runs = [run('first')], position = {}, initialScroll = { di
     readHistory,
     snapshot: () => ({ ...state, run: state.runs.find(item => item.id === state.position.focusedRunId) }),
     setViewMode(mode) { calls.push(['mode', mode]); state.position = { ...state.position, viewMode: mode }; changed() },
-    navigate(id) { calls.push(['navigate', id]); state.position = { viewNodeId: id, viewMode: 'dialogue' }; changed(); return Promise.resolve() },
+    navigate(id, ...draft) { calls.push(['navigate', id, ...draft]); state.position = { viewNodeId: id, viewMode: 'dialogue' }; changed(); return Promise.resolve() },
+    regenerate(node) { calls.push(['regenerate', node]); return Promise.resolve() },
     focusRun(id) { calls.push(['focus', id]); state.position = { ...state.position, focusedRunId: id, follow: undefined }; state.expanded.add(id); changed() },
     toggleTrace(id) { calls.push(['trace', id]); if (state.expanded.has(id)) state.expanded.delete(id); else state.expanded.add(id); changed() },
     setTraceViewport(ids) { calls.push(['viewport', ids]) }, setTraceSearch(query) { calls.push(['search', query]); changed() }, retryTrace(id) { calls.push(['retry', id]) },
@@ -608,13 +609,33 @@ test('branch folds and scrolling survive refresh and mode changes, and locating 
   f.panel.render(); assert.equal(f.document.activeElement, selected)
 })
 
+test('turn icons name and dispatch continuation, editing the original input and regeneration separately', async t => {
+  const f = branchingFixture(t), node = f.state.path[1]
+  const tools = f.find('[data-edit-node="node-second"]').parentElement
+  const buttons = tools.querySelectorAll('button')
+  assert.deepEqual(buttons.map(button => button.title), ['从这里继续聊', '编辑提问', '重新回答'])
+  for (const button of buttons) assert.equal(button.getAttribute('aria-label'), button.title)
+  assert.equal(tools.textContent, '')
+  assert.equal(tools.querySelectorAll('button > svg[aria-hidden="true"]').length, 3)
+  tools.querySelector('[data-view-node]').click()
+  tools.querySelector('[data-edit-node]').click()
+  await Promise.resolve()
+  assert.equal(f.document.activeElement, f.find('.composer textarea'))
+  tools.querySelector('[data-regenerate-node]').click()
+  assert.deepEqual(f.calls.filter(([kind]) => ['navigate', 'regenerate', 'submit'].includes(kind)), [
+    ['navigate', node.id], ['navigate', node.parentId, node.input, node.images, node.files], ['regenerate', node],
+  ])
+})
+
 test('round branch controls switch siblings and remain available in archived history while writes stay disabled', t => {
   const f = branchingFixture(t), versions = f.find('.node-versions')
   assert.equal(versions.querySelector('.node-version-label').textContent, '1 / 2')
   const previous = versions.querySelector('[aria-label="查看此轮的上一个分支"]'), next = versions.querySelector('[aria-label="查看此轮的下一个分支"]')
   assert.equal(previous.disabled, true); assert.equal(next.disabled, false)
   f.state.session = { ...f.state.session, archivedAt: '2026-10-04T00:00:00.000Z' }; f.panel.render()
+  assert.equal(f.find('[data-view-node="node-second"][aria-label="查看此处"]').disabled, false)
   assert.equal(f.find('[data-edit-node="node-second"]').disabled, true)
+  assert.equal(f.find('[data-regenerate-node="node-second"]').disabled, true)
   assert.equal(f.find('.node-versions [aria-label="查看此轮的下一个分支"]').disabled, false)
   f.find('.node-version-label').click()
   assert.equal(f.find('.conversation-tree-panel').hidden, false)
@@ -1438,7 +1459,29 @@ test('the shortcut distinguishes live activity from layout changes and resets af
   assert.equal(jump.classList.contains('has-activity'), false)
 })
 
-test('an expanded clipped reasoning block retains the reading frame until either way of returning to the bottom', t => {
+test('following the reasoning tail never moves a transcript anchored inside the block', t => {
+  const f = fixture(t, { runs: [run('live', 'running')], path: [], position: { viewNodeId: null }, initialScroll: { dialogue: 350 } })
+  const frame = revision => {
+    const view = projection('live', '', 'provisional', revision)
+    view.exchanges[0].blocks = [{ id: 'thinking', type: 'chat.reasoning_content', text: 'Reasoning ' + revision }]
+    f.state.views.set('live', view)
+    f.panel.render()
+  }
+  frame(1)
+  const transcript = f.find('.transcript'), body = f.find('.native-reasoning-body')
+  body.clientHeight = 240
+  body.scrollHeight = 700
+  f.find('.native-reasoning-toggle').click()
+  const text = body.querySelector('.native-text')
+  f.document.elementFromPoint = () => text
+  text.getBoundingClientRect = () => ({ top: 400 - transcript.scrollTop - body.scrollTop })
+  body.scrollHeight += 120
+  frame(2)
+  assert.equal(body.scrollTop, body.scrollHeight)
+  assert.equal(transcript.scrollTop, 350)
+})
+
+test('opening live reasoning keeps clipped frames streaming until the transcript itself is scrolled up', t => {
   const f = fixture(t, { runs: [run('live', 'running')], path: [], position: { viewNodeId: null } })
   const frame = revision => {
     const view = projection('live', '', 'provisional', revision)
@@ -1449,16 +1492,22 @@ test('an expanded clipped reasoning block retains the reading frame until either
   }
   frame(1)
   const transcript = f.find('.transcript'), fold = f.find('.native-reasoning-toggle'), body = f.find('.native-reasoning-body')
+  transcript.scrollTop = transcript.scrollHeight - transcript.clientHeight
+  transcript.dispatch('scroll')
+  transcript.measureScroll = () => body.hidden ? 1800 : 2040
   fold.click()
+  frame(2)
+  assert.equal(body.textContent, 'Reasoning 2')
+  assert.equal(f.find('.follow-latest').hidden, true)
   transcript.scrollTop = 300; transcript.dispatch('scroll')
-  frame(2); frame(3)
-  assert.equal(body.textContent, 'Reasoning 1')
+  frame(3)
+  assert.equal(body.textContent, 'Reasoning 2')
   f.find('.follow-latest').click()
   assert.equal(body.textContent, 'Reasoning 3')
   transcript.scrollTop = 400; transcript.dispatch('scroll')
   frame(4)
   assert.equal(body.textContent, 'Reasoning 3')
-  transcript.scrollTop = 1400; transcript.dispatch('scroll')
+  transcript.scrollTop = transcript.scrollHeight - transcript.clientHeight; transcript.dispatch('scroll')
   assert.equal(body.textContent, 'Reasoning 4')
   assert.equal(fold.getAttribute('aria-expanded'), 'true')
 })

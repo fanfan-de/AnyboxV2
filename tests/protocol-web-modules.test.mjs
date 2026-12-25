@@ -215,6 +215,46 @@ test('native reasoning titles, default folds and focus survive active updates an
   }
 })
 
+test('expanded reasoning follows the live tail, respects scrolling back and opens saved text at the start', t => {
+  const doc = withDocument(t)
+  for (const protocolId of Object.keys(returnedStates)) {
+    const frame = (viewRevision, done = false) => ({
+      ...snapshot(protocolId), viewRevision, status: done ? 'committed' : 'provisional',
+      exchanges: [{ id: 'e', blocks: reasoningBlocks('x'.repeat(300 * viewRevision))[protocolId] }],
+    })
+    const turn = getProtocolWebModule(protocolId).mount(frame(1))
+    doc.body.append(turn.element)
+    const toggle = turn.element.querySelector('.native-reasoning-toggle')
+    const body = turn.element.querySelector('.native-reasoning-body')
+    let top = 0
+    body.clientHeight = 240
+    Object.defineProperties(body, {
+      scrollHeight: { get: () => Math.max(body.clientHeight, body.textContent.length) },
+      scrollTop: { get: () => top, set: value => { top = Math.min(value, body.scrollHeight - body.clientHeight) } },
+    })
+    toggle.click()
+    assert.equal(body.scrollTop, 60)
+    assert.equal(body.tabIndex, 0)
+    turn.update(frame(2))
+    assert.equal(body.scrollTop, 360)
+    body.scrollTop = 100
+    body.dispatchEvent({ type: 'scroll' })
+    turn.update(frame(3))
+    assert.equal(body.scrollTop, 100)
+    assert.equal(body.textContent.length, 900, 'streaming continues while reading')
+    body.scrollTop = body.scrollHeight - body.clientHeight - 0.5
+    body.dispatchEvent({ type: 'scroll' })
+    turn.update(frame(4))
+    assert.equal(body.scrollTop, 960)
+    turn.update(frame(5, true))
+    assert.equal(body.scrollTop, 1260, 'the final frame follows, too')
+    toggle.click(); toggle.click()
+    assert.equal(body.scrollTop, 0)
+    assert.equal(body.textContent.length, 1500)
+    turn.dispose()
+  }
+})
+
 test('Gemini hides ended empty or whitespace-only thoughts in both presentations, including signature-only history', t => {
   withDocument(t)
   const module = getProtocolWebModule('gemini-interactions')

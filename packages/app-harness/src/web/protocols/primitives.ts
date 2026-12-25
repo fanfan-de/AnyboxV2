@@ -115,7 +115,8 @@ export function createDisclosureChevron(): HTMLImageElement {
   return chevron
 }
 
-/** Only the folding mechanism is shared. The caller owns the native meaning and text. */
+let disclosureId = 0
+/** The disclosure owns its scroll position independently of the surrounding transcript. */
 export function mountReasoning(type: string, title: string, parts: readonly TextPart[], context: NativeBlockContext) {
   const element = nativeElement(type, 'native-reasoning'), toggle = document.createElement('button')
   const label = document.createElement('span'), state = document.createElement('span'), body = document.createElement('div')
@@ -123,20 +124,36 @@ export function mountReasoning(type: string, title: string, parts: readonly Text
   label.className = 'native-reasoning-title'; label.textContent = title; state.className = 'native-content-state'
   toggle.append(createDisclosureChevron(), label, state)
   body.className = 'native-reasoning-body'; body.hidden = true; body.inert = true
+  body.id = `agent--reasoning-${++disclosureId}`; toggle.setAttribute('aria-controls', body.id)
+  body.tabIndex = 0; body.setAttribute('role', 'region'); body.setAttribute('aria-label', title)
   element.append(toggle, body)
   const children = mountParts(body), listeners = new AbortController()
-  let latest = parts, live = false
+  let latest = parts, live = false, following = true
+  body.addEventListener('scroll', () => {
+    if (!body.hidden && body.clientHeight) following = body.scrollHeight - body.clientHeight - body.scrollTop <= 2
+  }, { passive: true, signal: listeners.signal })
   toggle.addEventListener('click', () => {
     body.hidden = !body.hidden; body.inert = body.hidden; toggle.setAttribute('aria-expanded', String(!body.hidden))
     if (body.hidden) children.dispose()
-    else children.update(latest, live)
+    else {
+      following = live
+      children.update(latest, live)
+      body.scrollTop = live ? body.scrollHeight : 0
+    }
   }, { signal: listeners.signal })
   const update = (next: readonly TextPart[], ctx: NativeBlockContext) => {
     const status = generationLabel(ctx.exchange.nativeState, ctx.snapshotStatus)
-    if (state.textContent !== ' · ' + status) state.textContent = ' · ' + status
+    const wasLive = live
     latest = next
     live = status === '生成中'
-    if (!body.hidden) children.update(next, live)
+    if (state.textContent !== ' · ' + status) {
+      state.textContent = ' · ' + status
+      body.setAttribute('aria-busy', String(live))
+    }
+    if (body.hidden) return
+    children.update(next, live)
+    // The last frame may replace streaming plain text with Markdown of a different height.
+    if (following && (live || wasLive)) body.scrollTop = body.scrollHeight
   }
   update(parts, context)
   return { element, update, dispose() { listeners.abort(); children.dispose(); element.remove() } }
@@ -158,7 +175,6 @@ export function mountLiteralField(tag: 'span' | 'pre') {
   return { element, update }
 }
 
-let disclosureId = 0
 /** Stable disclosure UI. Protocol adapters own the meaning of its summary. */
 export function mountToolDisclosure(type: string, initial: ToolSummary, context: NativeBlockContext, className = '') {
   const element = nativeElement(type, className), toggle = document.createElement('button'), body = document.createElement('div')

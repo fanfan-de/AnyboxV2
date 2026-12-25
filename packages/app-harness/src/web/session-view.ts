@@ -39,6 +39,26 @@ export interface SessionPanel {
 const unchanged = (previous: readonly unknown[], next: readonly unknown[]): boolean =>
   previous.length === next.length && next.every((value, index) => value === previous[index])
 
+const nodeActions = {
+  branch: { key: 'viewNode', label: '从这里继续聊', icon: '<path d="M21 11.5a9 8.5 0 0 1-9 8.5 10 10 0 0 1-4-.9L3 21l1.5-4.8A8.5 8.5 0 0 1 3 11.5a9 8.5 0 0 1 18 0Z"/><path d="M8 11.5h.1m3.9 0h.1m3.9 0h.1" stroke-width="2.4"/>' },
+  view: { key: 'viewNode', label: '查看此处', icon: '<path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/>' },
+  edit: { key: 'editNode', label: '编辑提问', icon: '<path d="M11 4H6a3 3 0 0 0-3 3v11a3 3 0 0 0 3 3h11a3 3 0 0 0 3-3v-5M17.5 3.5a2.12 2.12 0 0 1 3 3L12 15l-4 1 1-4Z"/>' },
+  regenerate: { key: 'regenerateNode', label: '重新回答', icon: '<path d="M20 8a9 9 0 1 0 .6 7M20 3v5h-5"/><path d="M12 8q.4 3.6 4 4-3.6.4-4 4-.4-3.6-4-4 3.6-.4 4-4Z" fill="currentColor" stroke-width="1"/>' },
+}
+
+function nodeAction(name: keyof typeof nodeActions, id: string, disabled: boolean): HTMLButtonElement {
+  const { key, label, icon } = nodeActions[name]
+  const button = document.createElement('button')
+  button.type = 'button'
+  button.className = 'icon-button'
+  button.dataset[key] = id
+  button.disabled = disabled
+  button.title = label
+  button.setAttribute('aria-label', label)
+  button.innerHTML = `<svg class="icon" viewBox="0 0 24 24" aria-hidden="true">${icon}</svg>`
+  return button
+}
+
 function elementAnchor(transcript: HTMLElement, element: Element) {
   const offset = element.getBoundingClientRect().top - transcript.getBoundingClientRect().top
   return () => transcript.contains(element)
@@ -56,6 +76,9 @@ function readingAnchor(transcript: HTMLElement): (() => number | undefined) | un
   // The first probe can land in the gap between turns.
   if (hit === transcript) hit = document.elementFromPoint?.(x, top + height / 2)
   if (!hit || hit === transcript || !transcript.contains(hit)) return
+  // Lines inside the reasoning viewport move independently of the transcript.
+  const reasoning = hit.closest('.native-reasoning-body')
+  if (reasoning) return elementAnchor(transcript, reasoning)
   // Branch controls and the earlier-page button are rebuilt as turns arrive.
   // The message immediately below them belongs to an immutable path node.
   const following = hit.closest('.node-actions, [data-more-path]')?.nextElementSibling
@@ -429,11 +452,14 @@ export function createSessionPanel(pane: Pane, projectName: string, controller: 
     const button = (event.target as HTMLElement).closest<HTMLButtonElement>('button')
     if (!button) return
     if (button.classList.contains('native-disclosure-toggle')) {
-      // The target handler has now changed the layout. Keep the clicked header at its old screen position.
-      const position = beforeDisclosure?.()
+      const expanded = button.getAttribute('aria-expanded') === 'true'
+      // Opening a live thought at the bottom must not put long, clipped streams into history mode.
+      const followLive = dialogueAtBottom && expanded && button.classList.contains('native-reasoning-toggle') &&
+        button.nextElementSibling?.getAttribute('aria-busy') === 'true'
+      const position = followLive ? transcript.scrollHeight : beforeDisclosure?.()
       beforeDisclosure = undefined
       if (position !== undefined) transcript.scrollTop = position
-      expandedControl = button.getAttribute('aria-expanded') === 'true' ? button : undefined
+      expandedControl = expanded && !followLive ? button : undefined
       captureDialogue(true)
       return
     }
@@ -812,11 +838,12 @@ function messageElement(role: 'user' | 'assistant', content: string, isPending =
           next.disabled = siblingIndex === siblings.length - 1 || state.loading
           versions.append(previous, label, next); actions.append(versions)
         }
-        actions.append(action(readOnly ? '查看此处' : '从这里继续', 'viewNode', node.id), action('编辑重发', 'editNode', node.id), action('重新生成', 'regenerateNode', node.id))
-        for (const button of actions.querySelectorAll<HTMLButtonElement>('button')) {
-          if (button.closest('.node-versions')) continue
-          button.disabled = Boolean(readOnly && !button.dataset.viewNode) || state.busy || Boolean(state.pending)
-        }
+        const tools = document.createElement('div')
+        tools.className = 'node-tools'
+        const busy = state.busy || Boolean(state.pending)
+        tools.append(nodeAction(readOnly ? 'view' : 'branch', node.id, busy),
+          nodeAction('edit', node.id, readOnly || busy), nodeAction('regenerate', node.id, readOnly || busy))
+        actions.append(tools)
         renderNodes.push(actions)
       }
       for (const run of progressRuns) {
