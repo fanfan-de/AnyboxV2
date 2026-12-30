@@ -181,3 +181,15 @@ test('the distributed install entry dispatches online before it can open an offl
   input[input.indexOf('--endpoint') + 1] = 'http://example.com:3000'
   await assert.rejects(execute(process.execPath, ['--no-warnings', fileURLToPath(new URL('../dist/main.js', import.meta.url)), ...input]), failure => failure.code === 1 && JSON.parse(failure.stderr).error.code === 'invalid-endpoint')
 })
+
+test('a prior catalog download cannot satisfy a local upload request even with the same archive name and digest', async t => {
+  const { archive } = await files(t)
+  const bytes = Buffer.from('signed zip bytes')
+  const prior = job({ requestId: 'request-one', filename: 'calculator.anybox-app', sourceFormat: 'archive', localTrust: false,
+    archiveSize: bytes.length, archiveDigest: createHash('sha256').update(bytes).digest('hex') }, 'installed', { fromCatalog: true })
+  const result = await run(args(archive), { fetch: async (_url, init) => {
+    assert.equal(init.method, 'GET')
+    return Response.json({ operations: [prior] })
+  } })
+  assert.equal(result.error.code, 'request-conflict')
+})

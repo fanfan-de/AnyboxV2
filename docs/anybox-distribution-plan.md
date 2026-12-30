@@ -22,9 +22,11 @@
 
   **进展**　[Linux 部署步骤](harness-server-deployment.md#用空宿主部署到无桌面的-linux)和[执行端所有权](modules/package-management/registry.md#无界面执行端)已接入。跨机连接和服务进程重启后的原会话续聊已通过离线模型验证。整机重启、无人登录时使用系统凭据调用真实模型仍待验收，见[本轮记录](../.agents/notes/proposed/architecture/2026-12-30-headless-installed-execution.md#验证)。
 
-- [ ] **2 · 让桌面和服务器都能从应用中心安装。** 接入 D2 官方签名目录、平台选择、下载与重试，复用本地包校验和生效流程。
+- [x] **2 · 让桌面和服务器都能从应用中心安装。** 接入 D2 官方签名目录、平台选择、下载与重试，复用本地包校验和生效流程。
 
   **验收**　空宿主可分别通过界面和命令行安装应用，新装默认关闭。只安装 Personal Agent 也能使用。下载中断或验签失败不影响已安装版本。
+
+  **验收记录（2026-12-30，Linux x64）**　[应用中心](modules/package-management/installation.md#应用中心)与[签名目录构建](modules/package-management/archives.md#发布应用目录)已接入。临时 HTTPS 目录使用独立的目录和包签名密钥。在本机隔离目录中，服务器 CLI、空宿主管理接口和未打包 Electron 桌面均安装了真实 Personal Agent 0.2.7。界面确认生效后只列该应用，默认关闭。断网后可打开应用并读取连接列表，错误签名和中断下载均未覆盖原安装。桌面使用独立 Node 和沙箱窗口，未上线正式分发站点。范围与复验方法见[本轮记录](../.agents/notes/implemented/architecture/2026-12-30-application-catalog.md#验证)。
 
 - [ ] **3 · 简化 Harness 首次使用。** 用户选择本机后，Harness 自动启动本机服务并配对。选择远程时复用[设备授权](harness-server-deployment.md#令牌管理与恢复)，远端访问本机文件需另行授权。
 

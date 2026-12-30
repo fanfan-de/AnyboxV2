@@ -5,7 +5,7 @@ import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { startManagedApplicationHost } from '../package-management/managed-process.js'
 import type { ManagedApplicationHost } from '../package-management/managed-process.js'
-import { adaptManagedDesktopUtility } from './managed-utility.js'
+import { adaptManagedDesktopUtility, createDesktopNodeLauncher } from './managed-utility.js'
 import { createDesktopProtocolBridge, desktopOrigin, isDesktopUrl } from './protocol.js'
 import { installDesktopSessionProtocol } from './session-protocol.js'
 import { desktopBeforeUnloadProbe, prepareDesktopQuit } from './quit.js'
@@ -90,10 +90,14 @@ else {
     await mkdir(directory, { recursive: true })
     if (shutdownCommitted) return
     const transportSecret = randomBytes(32).toString('base64url')
+    // Unpacked Unix builds can use the same standalone Node as CLI hosts for package preparation.
+    const developmentNode = !app.isPackaged && process.platform !== 'win32' ? process.env.ANYBOX_DEVELOPMENT_NODE_EXECUTABLE : undefined
+    const launchNode = developmentNode === undefined ? undefined : createDesktopNodeLauncher(developmentNode, directory)
     managedStartup = startManagedApplicationHost({ path: join(directory, 'client.sqlite'), packageDirectory: join(userData, 'applications'), port: 0,
       trustPolicyPath: process.env.ANYBOX_APPLICATION_TRUST, roleConfigPath: process.env.ANYBOX_APPLICATION_CONFIG,
       roles: ['client', 'execution'], incomingTransportSecret: transportSecret,
-      createChild(_entry, role) {
+      createChild(entry, role) {
+        if (launchNode) return launchNode(entry)
         const child = utilityProcess.fork(fileURLToPath(new URL('./managed-role-entry.js', import.meta.url)), [], {
           cwd: directory, serviceName: `Anybox ${role}`, stdio: 'pipe',
         })

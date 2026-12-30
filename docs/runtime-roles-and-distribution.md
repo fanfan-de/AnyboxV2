@@ -4,9 +4,9 @@
 
 状态：运行角色原则于 2026-10-15 确定；2026-10-17 发行方向调整为轻量宿主与应用按需安装，替代此前完整单包目标。下载、安装、打开运行、关闭与卸载的完整状态图见[宿主目标生命周期](products-v1.md)，能力差距、应用包技术设计与实施顺序见[模块化分发与按需安装](application-packages-design.md)。当前实现及待补齐事项见第 6 节，不表示三平台应用包安装、卸载、发行或独立服务管理已完成。Anybox Harness 的 Windows 原生 Computer 状态单列于[原生平台支持](native-platform-support.md)。
 
-D0a 源码拆包后先推进 [D0a.1 应用业务服务独立运行](application-standalone-services.md)：两个应用自己提供 HTTP、认证与服务入口，Anybox 复用相同业务装配。独立运行不要求每应用新建进程；现有同进程组合仍使用唯一根，原默认命令和数据布局保持，D0b 已完成按消费者装配和通用生命周期接入，下载安装继续按 D1/D2 推进。
+D0a 源码拆包后先推进 [D0a.1 应用业务服务独立运行](application-standalone-services.md)：两个应用自己提供 HTTP、认证与服务入口，Anybox 复用相同业务装配。独立运行不要求每应用新建进程；现有同进程组合仍使用唯一根，原默认命令和数据布局保持，D0b 已完成按消费者装配和通用生命周期接入，安装与下载见[应用中心](modules/package-management/installation.md#应用中心)。
 
-D1.2 已增加[空宿主与完整签名应用包](modules/package-management/archives.md)：可以在仓库外使用已准备的 Node/Electron 运行时启动空宿主、离线验证应用闭包。默认完整组合及独立服务入口继续保留；包安装和正式角色版本切换尚未接入，不能将准备工厂通过等同于应用运行或业务就绪。
+最小宿主的本地安装与生效见[包管理手册](modules/package-management/README.md)。[Linux 无界面部署](harness-server-deployment.md#用空宿主部署到无桌面的-linux)允许管理已安装的单个执行端，不加载客户端。宿主仍需外部 Node，在线分发、旧版迁移和正式平台包按[发行计划](anybox-distribution-plan.md)推进。
 
 [Personal Agent](modules/personal-agent/README.md) 以 Anybox Harness 的当前工作区和执行能力为起点。默认客户端和执行端目录均登记 Personal Agent。`npm run personal-agent` 启动仅含该应用的本机组合。`npm run web:local` 在同一进程和 Nya 根装配完整组合，执行端共享宿主监听器及实例身份。Personal Agent 自有的业务数据库、Models、图片及 worker 按应用目标装配，客户端使用独立设备连接。
 
@@ -84,14 +84,16 @@ Linux systemd、macOS launchd 与 Windows 服务的配置分别验收独立启�
 
 ## 6. 当前实现与差距
 
+下表区分静态组合与独立最小宿主。Linux 最小宿主的用户级服务只覆盖执行端，仍需单独验证目标平台的凭据解锁和模型调用。
+
 | 边界 | 当前证据 | 待补齐 |
 | --- | --- | --- |
 | 桌面与后台分进程 | [desktop-main.ts](../packages/distribution/src/entrypoints/desktop-main.ts) 默认仅创建客户端；连接管理或原生菜单启动本机服务，`--local` 显式组合；Computer 另有进程 | 独立常驻服务管理与完整角色配置 |
 | 服务独立入口 | [anybox-main.ts](../packages/distribution/src/entrypoints/anybox-main.ts) 按角色动态分派到 [client-main.ts](../packages/distribution/src/entrypoints/client-main.ts)、[harness-server-main.ts](../packages/distribution/src/entrypoints/harness-server-main.ts)、[computer-worker-main.ts](../packages/distribution/src/entrypoints/computer-worker-main.ts)；Node 发行同步提供入口 | 桌面成品包内的独立无头运行时及平台服务管理 |
 | 单应用业务服务 | Harness 的 `anybox-harness-server` 由应用包提供；应用自己拥有 HTTP、认证、业务装配与关闭；无需安装 host、distribution 或另一应用，原默认组合命令保留 | 自包含应用发行与正式平台服务管理仍由后续阶段完成；独立服务能力不等于独立桌面或下载安装 |
 | 角色按需加载 | 客户端注册与服务端注册分离，桌面分别使用 [desktop-client.ts](../packages/distribution/src/entrypoints/desktop-client.ts)、[desktop-execution.ts](../packages/distribution/src/entrypoints/desktop-execution.ts)；纯客户端子进程测试禁止执行端导入及子进程启动；2026-10-17 在真实 Electron utility process 复验纯客户端资源归属及独立执行端启停 | 系统 Vault、完整桌面 smoke 和三平台成品包验收 |
-| 最小核心与可选模块 | D0a 已拆分 host、application-api、两个应用和共享库；API 不强制后台/HTTP/SQL/设备，distribution 保留默认静态组合；两个应用各自管理连接与凭据 | D0b 已完成基础提供方按需装配与版本门禁；待完成 D1 host-only、本地安装与卸载和 D2 在线下载 |
-| 应用完整生命周期 | 现有目录接口为 list/get/open/stop/retry；运行时组件装配、界面关闭与后台停止已有各自边界；没有包下载、安装、卸载或卸载恢复 | 按[目标状态图](products-v1.md)补齐包状态、版本使用证明、关闭/卸载协调和失败恢复；实施依赖统一见[路线图](application-packages-design.md) |
+| 最小核心与可选模块 | D0a 已拆分 host、application-api、两个应用和共享库；API 不强制后台/HTTP/SQL/设备，distribution 保留默认静态组合；两个应用各自管理连接与凭据 | D0b 已完成基础提供方按需装配与版本门禁；最小宿主已接入[本机包管理](modules/package-management/README.md)和[应用中心](modules/package-management/installation.md#应用中心) |
+| 应用完整生命周期 | 现有目录接口为 list/get/open/stop/retry；运行时组件装配、界面关闭与后台停止已有各自边界；旧静态组合仍待迁入 | 按[目标状态图](products-v1.md)实施，交付顺序见[发行计划](anybox-distribution-plan.md) |
 | Computer 独立控制 | [独立管理](computer-worker-management.md)提供客户端本机入口与 CLI；附着、权限、状态与撤销直接访问 worker，读取状态不启动 | 真实平台、系统服务与成品包验收 |
 | 模块化发行 | [桌面打包](desktop-packaging.md)当前限定 macOS arm64且仍捆绑应用；[Node 发行](harness-server-deployment.md)仍依赖目标机器安装 Node/npm 依赖 | 三平台宿主与独立应用包、在线及本地安装、无桌面环境安装与按角色启动 |
 | 平台支持 | Harness 0.1.2 worker 使用应用私有的 Windows Job/Unix 进程组适配；Windows 通用命令为 PowerShell 7，Bash 契约仍为 Bash | 宿主 Windows prepare/独立角色限制、三平台独立服务、系统凭据和成品包仍分别验收，见[原生平台支持](native-platform-support.md) |

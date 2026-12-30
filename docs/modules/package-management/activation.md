@@ -56,7 +56,14 @@ D1.4 将 `host-package-registry` 原地升级至 v3，新增 `package_registry_a
 
 [startManagedApplicationHost](../../../packages/host/src/package-management/managed-process.ts) 是不创建 Nya 根、不打开注册库/业务库、不导入应用包的父进程辅助函数。客户端子进程独占包管理写锁；execution 子进程通过私有 RPC 查询同一账本，不成为第二写入者。固定 bootstrap 只消费已登记角色及确切凭证。父进程先持交接锚，旧角色关闭并实际退出后才启动新客户端；新管理者取得写锁、登记新 reservation 并获父确认，再交给相应新角色。原路径、身份和后台目标保留，不恢复整份业务 SQLite 备份。
 
-父进程保持固定回环 HTTP 代理 origin。子进程换端口时，浏览器继续向原 origin 查询原操作；交接期间返回 503，不重试已接受的 mutation。最小 Electron 主进程复用同一监督器，通过固定 `utilityProcess` 入口和私有端口传递角色启动；不使用 RunAsNode，不让渲染器获得内部传输秘密。桌面协议继续使用 `anybox-app://app`，外部回环调用必须通过额外 transport secret。退出检查使用全部受管角色的 Activity/Products 保护；仅在用户明确退出并同意取消时执行根关闭。
+父进程保持固定回环 HTTP 代理 origin。子进程换端口时，浏览器继续向原 origin 查询原操作；交接期间返回 503，不重试已接受的 mutation。最小 Electron 主进程复用同一监督器，默认通过固定 `utilityProcess` 入口和私有端口传递角色启动；不使用 RunAsNode，不让渲染器获得内部传输秘密。桌面协议继续使用 `anybox-app://app`，外部回环调用必须通过额外 transport secret。退出检查使用全部受管角色的 Activity/Products 保护；仅在用户明确退出并同意取消时执行根关闭。
+
+在未打包的 Unix 桌面中，启动器可显式指定 `ANYBOX_DEVELOPMENT_NODE_EXECUTABLE` 为独立 Node ≥22.15 的绝对路径，例如在发行目录运行下列命令。桌面主进程固定可执行文件和受信角色入口，客户端与执行端均按需使用该 Node，通过私有 JSON IPC 通信，避免不同 V8 版本的二进制序列化不兼容。安装器可沿用 Node 的独立准备进程和监护进程。未指定时继续使用 Electron utility process，只有纯界面应用可以跳过后台准备需求。该开发入口不解决 Windows 或打包后 ASAR 内代码的运行时限制。
+
+```sh
+ANYBOX_APPLICATION_TRUST="$PWD/publisher-policy.example.json" \
+ANYBOX_DEVELOPMENT_NODE_EXECUTABLE="$(command -v node)" electron ./host
+```
 
 GET/HEAD 的响应观察断开会关闭代理的上游请求与流，使旧页面 SSE 登记实际退出；完整 body 已被接受的 mutation 可以继续执行并保留原操作事实。代理不重试变更，也不会把已断开的 GET 订阅留在后台持续读取。
 
@@ -120,4 +127,4 @@ GET/HEAD 的响应观察断开会关闭代理的上游请求与流，使旧页�
 
 回归覆盖普通关闭/首次激活/挂载中关闭的清理失败保留、gate 前断流与凭据重连后的草稿拒绝、显式页面退出和协调器重建、Electron 重连头转发、启动前失败释放父锚及 resume 超时只释放临时保护。锚物理身份和旧格式兼容边界见[安装账本](registry.md)。
 
-当前实际平台范围为 macOS arm64 Node，以及隔离 userData、隐藏窗口的最小 Electron 空宿主与纯界面包生效验证。Electron 44.5.1 / Node 24.21.0 下，纯界面包 1.0.0 首次生效后保持未打开且无 execution 进程；挂载后安装 2.0.0，草稿拒绝返回 409 并保留 selected 1.0.0/pending 2.0.0，放行后等待实际 dispose 退出，再完成新角色 ready、稳定 origin 的安全 reload 和原工作区位置恢复，最终 selected/actual 为 2.0.0、pending 为空，父与 utility 正常关闭。Node 注册准备、独立 worker、真实凭据及其他平台分别保留其既有边界。D1.5 已接入用户卸载及受控代码回收，实际平台验收单列；D2 在线目录下载、D3 旧完整默认发行迁入仍为后续阶段；旧全量默认桌面不能宣称已经迁入最小按需发行。最终检查与实际实验范围见[阶段记录](../../harness-server-plan.md)。
+D1.4 实际平台范围为 macOS arm64 Node，以及隔离 userData、隐藏窗口的最小 Electron 空宿主与纯界面包生效验证。Electron 44.5.1 / Node 24.21.0 下，纯界面包 1.0.0 首次生效后保持未打开且无 execution 进程；挂载后安装 2.0.0，草稿拒绝返回 409 并保留 selected 1.0.0/pending 2.0.0，放行后等待实际 dispose 退出，再完成新角色 ready、稳定 origin 的安全 reload 和原工作区位置恢复，最终 selected/actual 为 2.0.0、pending 为空，父与 utility 正常关闭。Node 注册准备、独立 worker、真实凭据及其他平台分别保留其既有边界。D1.5 已接入用户卸载及受控代码回收，实际平台验收单列；D2 [在线下载](installation.md#应用中心)复用现有生效流程，[第二轮验收](../../anybox-distribution-plan.md#五轮交付)覆盖 Linux x64 独立 Node 和未打包桌面。D3 旧完整默认发行迁入仍为后续阶段；旧全量默认桌面不能宣称已经迁入最小按需发行。最终检查与实际实验范围见[阶段记录](../../harness-server-plan.md)。

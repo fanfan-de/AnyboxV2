@@ -617,3 +617,174 @@ test('active work, recovery controls and the latest failure stay outside folded 
     assert.equal(activity.find(node => node.dataset.operationId === id), undefined)
   }
 })
+
+const catalogEntry = {
+  appId: identity.appId, version: identity.version, displayName: 'Sample Editor', target: identity.target,
+  archiveDigest: 'c'.repeat(64), archiveSize: 2 * 1024 * 1024, applicationApi: '^0.1.0', compatible: true,
+  releaseNotes: '<b>Save drafts</b>',
+}
+const catalog = { revision: 7, cachedAt: '2026-12-30T13:00:00.000Z', stale: false, entries: [catalogEntry] }
+const catalogState = (...args) => ({ ...state(...args), catalogAvailable: true })
+const catalogJob = (phase, extra = {}) => job(phase, { filename: 'sample.anybox-app', fromCatalog: true, archiveDigest: catalogEntry.archiveDigest,
+  catalog: { appId: identity.appId, displayName: catalogEntry.displayName, version: identity.version }, ...extra })
+const catalogButton = f => f.find(node => node.className === 'package-catalog-app').find(node => node.tagName === 'button')
+const click = node => node.dispatchEvent(new Event('click'))
+const toggleInstall = f => click(f.find(node => node.className === 'package-install-toggle'))
+const refreshCatalog = f => click(f.find(node => node.textContent === '刷新目录'))
+
+test('the application center loads on demand and submits a pinned release to the host without uploading, activating or opening it', async t => {
+  let current = catalogState()
+  const f = fixture(t, async (url, init) => {
+    if (url.endsWith('/catalog')) return Response.json({ ...catalog, entries: [{ ...catalogEntry, url: 'https://private.example/package' }] })
+    if (init.method === 'POST') {
+      current = catalogState([catalogJob('receiving')])
+      return Response.json(current.operations[0], { status: 202 })
+    }
+    return Response.json(current)
+  })
+  await f.view.refresh()
+  assert.equal(f.calls.filter(call => call.url.endsWith('/catalog')).length, 0)
+  toggleInstall(f); await flush()
+  const center = f.find(node => node.className === 'package-catalog')
+  assert.equal(center.hidden, false)
+  assert.match(center.textContent, /sample · darwin\/arm64 · 2\.0 MiB/)
+  assert.match(center.textContent, /<b>Save drafts<\/b>/)
+  assert.doesNotMatch(center.textContent, /private\.example/)
+  const install = catalogButton(f)
+  assert.equal(install.attributes['aria-label'], '安装 Sample Editor 1.0.0')
+  click(install); click(install); await flush()
+  const requests = f.calls.filter(call => call.init.method !== 'GET')
+  assert.equal(requests.length, 1)
+  assert.equal(requests[0].url, '/api/client/v1/app-packages/catalog/install')
+  assert.deepEqual(JSON.parse(requests[0].init.body), { requestId: 'request-1', appId: identity.appId, version: identity.version, archiveDigest: catalogEntry.archiveDigest })
+  assert.equal(catalogButton(f).disabled, true)
+  assert.match(f.container.textContent, /Sample Editor 1\.0\.0 · 正在下载应用包/)
+  current = catalogState([catalogJob('installed', { identity })], [{ appId: identity.appId, installed: [{ identity, state: 'installed' }], selected: null, pending: identity }])
+  await f.view.refresh()
+  assert.equal(catalogButton(f).textContent, '待生效')
+  assert.equal(f.find(node => node.className === 'package-pending-banner').hidden, false)
+  toggleInstall(f); toggleInstall(f); await f.view.refresh()
+  assert.equal(f.calls.filter(call => call.url.endsWith('/catalog')).length, 1)
+  assert.equal(f.calls.filter(call => call.init.method !== 'GET').length, 1)
+})
+
+test('a rejected or stale catalog cannot authorize an install, cached entries remain readable and local import stays enabled', async t => {
+  let response = { ...catalog, stale: true, error: { code: 'catalog-signature-invalid', message: 'private error detail' } }
+  const f = fixture(t, async url => Response.json(url.endsWith('/catalog') ? response : catalogState()))
+  toggleInstall(f); await flush() // Open before the initial status has returned.
+  assert.match(f.container.textContent, /目录签名验证失败.*缓存/)
+  assert.doesNotMatch(f.container.textContent, /private error/)
+  assert.equal(catalogButton(f).disabled, true); click(catalogButton(f))
+  assert.equal(f.find(node => node.textContent === '选择应用包').disabled, false)
+  response = { ...catalog, entries: [{ ...catalogEntry, compatible: false }] }
+  refreshCatalog(f); await flush()
+  assert.equal(catalogButton(f).disabled, true)
+  assert.match(f.container.textContent, /不兼容/)
+  assert.match(f.container.textContent, /请先更新 Anybox/)
+  response = { ...catalog, entries: [{ ...catalogEntry, archiveDigest: 'invalid' }] }
+  refreshCatalog(f); await flush()
+  assert.match(f.container.textContent, /目录内容无效/)
+  response = catalog
+  refreshCatalog(f); await flush()
+  assert.equal(catalogButton(f).disabled, false)
+  assert.ok(f.calls.every(call => call.init.method === 'GET'))
+})
+
+test('a lost online install response disables the matching release until the ledger confirms it and never replays the request', async t => {
+  let current = catalogState()
+  const f = fixture(t, async (url, init) => {
+    if (init.method === 'POST') throw new TypeError('lost')
+    return Response.json(url.endsWith('/catalog') ? catalog : current)
+  })
+  await f.view.refresh(); toggleInstall(f); await flush()
+  click(catalogButton(f)); await flush(); refreshCatalog(f); await flush()
+  assert.deepEqual(f.view.snapshot().uncertainRequestIds, ['request-1'])
+  assert.equal(catalogButton(f).disabled, true); click(catalogButton(f))
+  current = catalogState([catalogJob('accepted')]); await f.view.refresh()
+  assert.deepEqual(f.view.snapshot().uncertainRequestIds, [])
+  assert.match(f.container.textContent, /正在下载应用包/)
+  assert.equal(f.calls.filter(call => call.init.method === 'POST').length, 1)
+})
+
+test('a failed download can be retried explicitly, with a fresh request, and cancelled through the shared installer', async t => {
+  let current = catalogState([catalogJob('failed', { error: { code: 'catalog-download-failed' } })])
+  const attempt = phase => catalogJob(phase, { requestId: 'request-2', id: 'operation-2' })
+  const f = fixture(t, async (url, init) => {
+    if (url.endsWith('/catalog')) return Response.json(catalog)
+    if (init.method === 'POST') {
+      current = catalogState([current.operations[0], attempt(url.endsWith('/cancel') ? 'cancelled' : 'receiving')])
+      return Response.json(current.operations[1])
+    }
+    return Response.json(current)
+  }, { requestId: () => 'request-2' })
+  await f.view.refresh(); toggleInstall(f); await flush()
+  assert.match(f.container.textContent, /应用包下载中断/)
+  assert.equal(catalogButton(f).textContent, '重试')
+  assert.equal(f.calls.filter(call => call.init.method === 'POST').length, 0)
+  click(catalogButton(f)); await flush()
+  assert.equal(catalogButton(f).disabled, true)
+  click(f.find(node => node.textContent === '取消安装')); await flush()
+  const mutations = f.calls.filter(call => call.init.method === 'POST')
+  assert.equal(mutations.length, 2)
+  assert.equal(JSON.parse(mutations[0].init.body).requestId, 'request-2')
+  assert.match(mutations[1].url, /operations\/operation-2\/cancel$/)
+  assert.equal(f.view.snapshot().operations.find(item => item.id === 'operation-2').phase, 'cancelled')
+  assert.equal(catalogButton(f).disabled, false)
+})
+
+test('closing application management aborts and joins catalog discovery without publishing late entries', async t => {
+  const read = deferred()
+  const f = fixture(t, async url => url.endsWith('/catalog') ? read.promise : Response.json(catalogState()))
+  await f.view.refresh(); toggleInstall(f); await flush()
+  const request = f.calls.find(call => call.url.endsWith('/catalog'))
+  let closed = false
+  const closing = f.view.dispose().then(() => { closed = true })
+  await flush(); assert.equal(request.init.signal.aborted, true); assert.equal(closed, false)
+  read.resolve(Response.json(catalog)); await closing
+  assert.equal(f.container.children.length, 0)
+  assert.equal(closed, true)
+})
+
+test('a changed catalog requires a fresh user choice and a failed refresh keeps the last view read-only', async t => {
+  let offline = false
+  const f = fixture(t, async (url, init) => {
+    if (url.endsWith('/catalog')) {
+      if (offline) throw new TypeError('private network failure')
+      return Response.json(catalog)
+    }
+    if (init.method === 'POST') return Response.json({ error: { code: 'catalog-stale' } }, { status: 409 })
+    return Response.json(catalogState())
+  })
+  await f.view.refresh(); toggleInstall(f); await flush()
+  const previous = catalogButton(f)
+  click(previous); await flush()
+  assert.deepEqual(f.view.snapshot().uncertainRequestIds, [])
+  assert.equal(previous.disabled, true)
+  assert.match(f.container.textContent, /目录已变化/)
+  offline = true; refreshCatalog(f); await flush()
+  assert.match(f.container.textContent, /暂时无法连接应用中心.*缓存/)
+  assert.doesNotMatch(f.container.textContent, /private network failure/)
+  offline = false; refreshCatalog(f); await flush()
+  assert.equal(catalogButton(f).disabled, false)
+  click(previous); await flush()
+  assert.equal(f.calls.filter(call => call.init.method === 'POST').length, 1)
+})
+
+test('closing while an online install is being accepted joins its response without aborting the host job', async t => {
+  const accepting = deferred()
+  const f = fixture(t, async (url, init) => {
+    if (init.method === 'POST') return accepting.promise
+    return Response.json(url.endsWith('/catalog') ? catalog : catalogState())
+  })
+  await f.view.refresh(); toggleInstall(f); await flush()
+  click(catalogButton(f))
+  let closed = false
+  const closing = f.view.dispose().then(() => { closed = true })
+  await flush()
+  assert.equal(closed, false); assert.equal(f.container.children.length, 0)
+  accepting.resolve(Response.json(catalogJob('accepted'), { status: 202 }))
+  await closing
+  assert.equal(f.calls.filter(call => call.init.method !== 'GET').length, 1)
+  assert.equal(f.calls.find(call => call.init.method === 'POST').init.signal, undefined)
+  assert.equal(f.container.children.length, 0)
+})

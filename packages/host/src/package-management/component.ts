@@ -406,7 +406,8 @@ export function createPackageRegistryComponent(config: { directory: string; now?
         const accepted = fileInstallIntent(input), duplicate = [...state.fileInstalls.values()].find(item => item.requestId === accepted.requestId)
         const expectedAppRevision = accepted.expectedAppRevision < 0 ? null : accepted.expectedAppRevision
         if (duplicate) {
-          if (duplicate.filename !== accepted.filename || duplicate.archiveDigest !== accepted.archiveDigest || duplicate.archiveSize !== accepted.archiveSize || duplicate.expectedAppRevision !== expectedAppRevision || (duplicate.sourceFormat ?? 'archive') !== accepted.sourceFormat || (duplicate.localTrust ?? false) !== accepted.localTrust) throw fail('request-conflict')
+          if (duplicate.filename !== accepted.filename || duplicate.archiveDigest !== accepted.archiveDigest || duplicate.archiveSize !== accepted.archiveSize || duplicate.expectedAppRevision !== expectedAppRevision || (duplicate.sourceFormat ?? 'archive') !== accepted.sourceFormat || (duplicate.localTrust ?? false) !== accepted.localTrust ||
+              JSON.stringify(duplicate.catalog) !== JSON.stringify(accepted.catalog)) throw fail('request-conflict')
           return duplicate
         }
         const id = nextId(); if (state.fileInstalls.has(id)) throw fail('identity-conflict')

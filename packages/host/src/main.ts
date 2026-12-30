@@ -21,6 +21,8 @@ export function createMinimumHost(options: MinimumHostOptions) {
 
 const usage = `Usage: anybox-host [serve]
        anybox-host verify <folder|file> [--trust <policy>] [--trust-local]
+       anybox-host catalog --directory <root> --trust <policy>
+       anybox-host install --from-catalog <appId> [--version <version>] --directory <root> --trust <policy> --request-id <id>
        anybox-host install <folder|file> --directory <root> [--trust <policy>] [--trust-local] --request-id <id>
        anybox-host install <folder> --endpoint <loopback-origin> --trust-local --request-id <id>
        anybox-host installations|operations --directory <root>
@@ -38,7 +40,9 @@ serve   Start the managed lifecycle host. Configure ANYBOX_CLIENT_DATABASE,
         ANYBOX_HOST_ROLES selects client,execution; ANYBOX_APPLICATION_CONFIG
         passes application-owned role configuration from a local JSON file.
 verify  Check a signed package or explicitly trusted local directory without installation.
-install Snapshot a folder or optional ZIP; installation remains pending until apply.
+catalog List signed releases for this platform. Cached offline results are marked stale.
+install Install a folder, ZIP or signed catalog release. Installation remains pending.
+        --from-catalog chooses the latest compatible release unless --version is given.
         --trust-local explicitly trusts a local folder without publisher signing.
         --endpoint installs through the running manager; --directory requires an idle root.
 recover Resume retains stored local trust; signed package recovery requires --trust.
@@ -65,7 +69,7 @@ export async function main(args: readonly string[] = process.argv.slice(2)): Pro
     process.exitCode = await runPackageActivationCommand(args)
     return
   }
-  if (args[0] && ['install', 'installations', 'operations', 'cancel', 'recover'].includes(args[0])) {
+  if (args[0] && ['catalog', 'install', 'installations', 'operations', 'cancel', 'recover'].includes(args[0])) {
     const { runPackageManagementCommand } = await import('./package-management/install-command.js')
     process.exitCode = await runPackageManagementCommand(args)
     return

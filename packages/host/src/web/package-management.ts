@@ -8,10 +8,36 @@ const api = '/api/client/v1/app-packages'
 interface Identity { readonly appId: string; readonly version: string; readonly digest: string; readonly target: { readonly os: string; readonly arch: string } }
 interface InstallationFacts { readonly appId: string; readonly installed: readonly { readonly identity: Identity; readonly state: string }[]; readonly selected: Identity | null; readonly pending: Identity | null }
 type ControlAction = 'cancel' | 'recover' | 'discard'
-interface Operation { readonly filename?: string; readonly createdAt?: string; readonly updatedAt?: string; readonly revision?: number; readonly id: string; readonly requestId: string; readonly phase: string; readonly identity: Identity | null; readonly receipt?: unknown; readonly error?: unknown }
+interface Operation {
+  readonly filename?: string
+  readonly fromCatalog?: boolean
+  readonly catalog?: Pick<CatalogEntry, 'appId' | 'version' | 'displayName'>
+  readonly archiveDigest?: string
+  readonly createdAt?: string
+  readonly updatedAt?: string
+  readonly revision?: number
+  readonly id: string
+  readonly requestId: string
+  readonly phase: string
+  readonly identity: Identity | null
+  readonly receipt?: unknown
+  readonly error?: unknown
+}
+interface CatalogEntry {
+  readonly appId: string
+  readonly displayName: string
+  readonly version: string
+  readonly target: Identity['target']
+  readonly applicationApi: string
+  readonly archiveDigest: string
+  readonly archiveSize: number
+  readonly releaseNotes?: string
+  readonly compatible: boolean
+}
+interface Catalog { readonly revision: number; readonly cachedAt: string; readonly stale: boolean; readonly error?: unknown; readonly entries: readonly CatalogEntry[] }
 interface Activation { readonly kind?: 'activate' | 'remove'; readonly protected?: boolean; readonly id: string; readonly requestId: string; readonly revision: number; readonly phase: string; readonly targets?: readonly { readonly identity: Identity }[]; readonly roles?: readonly { readonly role: string; readonly ready: boolean }[]; readonly error?: unknown }
 interface ActualCatalog { readonly role: string; readonly generation: string; readonly state: string; readonly entries: readonly { readonly identity: Identity; readonly entry: string }[] }
-interface Status { readonly registryRevision?: number; readonly lifecycleAvailable?: boolean; readonly actual?: readonly ActualCatalog[]; readonly activations?: readonly Activation[]; readonly available: boolean; readonly trustedPublisherCount?: number; readonly installations: readonly InstallationFacts[]; readonly operations: readonly Operation[] }
+interface Status { readonly registryRevision?: number; readonly lifecycleAvailable?: boolean; readonly actual?: readonly ActualCatalog[]; readonly activations?: readonly Activation[]; readonly available: boolean; readonly catalogAvailable?: boolean; readonly trustedPublisherCount?: number; readonly installations: readonly InstallationFacts[]; readonly operations: readonly Operation[] }
 interface Options {
   readonly fetch?: typeof fetch
   readonly hash?: (file: File) => Promise<string>
@@ -38,16 +64,32 @@ function activation(value: unknown): value is Activation { return object(value) 
 function status(value: unknown): value is Status {
   return object(value) && typeof value.available === 'boolean' && Array.isArray(value.installations) && Array.isArray(value.operations) && value.operations.every(operation)
 }
+function catalogResponse(value: unknown): value is Catalog {
+  return object(value) && Number.isSafeInteger(value.revision) && typeof value.cachedAt === 'string' && Number.isFinite(Date.parse(value.cachedAt)) &&
+    typeof value.stale === 'boolean' && Array.isArray(value.entries) && value.entries.every(entry => object(entry) &&
+      typeof entry.appId === 'string' && typeof entry.displayName === 'string' && typeof entry.version === 'string' &&
+      object(entry.target) && typeof entry.target.os === 'string' && typeof entry.target.arch === 'string' &&
+      typeof entry.applicationApi === 'string' && typeof entry.archiveDigest === 'string' && /^[a-f0-9]{64}$/.test(entry.archiveDigest) &&
+      typeof entry.archiveSize === 'number' && Number.isSafeInteger(entry.archiveSize) && entry.archiveSize > 0 &&
+      (entry.releaseNotes === undefined || typeof entry.releaseNotes === 'string') && typeof entry.compatible === 'boolean')
+}
 function code(value: unknown): string | undefined { return object(value) && typeof value.code === 'string' ? value.code : undefined }
 function failureMessage(error: unknown): string {
   switch (code(error)) {
+    case 'catalog-unavailable': return '暂时无法连接应用中心，请稍后刷新目录。'
+    case 'catalog-signature-invalid': return '应用目录签名验证失败，请稍后刷新目录。'
+    case 'catalog-invalid': return '应用目录内容无效，请稍后刷新目录。'
+    case 'catalog-stale': return '应用目录已变化，请刷新目录后重新选择版本。'
+    case 'catalog-incompatible': return '此版本与当前宿主不兼容，请先更新 Anybox。'
+    case 'catalog-download-failed': return '应用包下载中断，请检查网络后重试。'
+    case 'catalog-archive-mismatch': return '下载的应用包与目录记录不符，未安装。请刷新目录后重试。'
     case 'archive-size-limit': case 'archive-too-large': case 'file-too-large': return '应用包超过 256 MiB，请选择较小的应用包。'
     case 'directory-root-required': case 'directory-layout-invalid': case 'directory-metadata-required': return '请选择包含 manifest.json 和 payload/ 的单个应用文件夹。'
     case 'directory-file-limit': return '应用文件夹的文件数量或文件大小超过限制，请检查后重新选择。'
     case 'unsafe-path': case 'duplicate-path': case 'path-kind-conflict': return '应用文件夹包含不安全或冲突的文件名，请修正后重新选择。'
     case 'directory-file-changed': case 'invalid-file-index': return '应用文件夹的内容或文件清单不完整，请检查后重新选择。'
     case 'installation-local-trust-required': return '请先确认信任此本地应用，再安装所选文件夹。'
-    case 'publisher-not-authorized': case 'archive-signature-invalid': case 'signature-invalid': case 'publisher-untrusted': case 'archive-untrusted': return '应用包签名或发布者未获信任，未安装。'
+    case 'publisher-not-authorized': case 'archive-signature-invalid': case 'signature-invalid': case 'invalid-signature': case 'publisher-untrusted': case 'archive-untrusted': return '应用包签名或发布者未获信任，未安装。'
     case 'installation-upload-integrity-mismatch': case 'archive-digest-mismatch': case 'digest-mismatch': return '应用包内容校验失败，请重新取得完整应用包。'
     case 'installation-upload-size-mismatch': return '接收到的应用包不完整，请重新取得完整应用包后安装。'
     case 'installation-preparation-unavailable': return '当前运行环境无法完成应用包准备，请检查宿主运行环境。'
@@ -71,6 +113,20 @@ function receiptError(value: Operation): unknown {
   if (object(value.receipt) && value.receipt.error) return value.receipt.error
   return value.error
 }
+function operationKey(value: Operation) {
+  return value.fromCatalog && value.archiveDigest ? `catalog:${value.archiveDigest}` : value.identity?.appId ?? value.filename ?? value.requestId
+}
+function catalogEntryState(entry: CatalogEntry, facts: InstallationFacts | undefined, active: Operation | undefined, uncertain: boolean) {
+  const installed = facts?.installed.find(item => item.state !== 'removed' && item.identity.version === entry.version &&
+    item.identity.target.os === entry.target.os && item.identity.target.arch === entry.target.arch)
+  if (installed?.state === 'installed') return facts?.pending?.version === entry.version ? '待生效' : '已安装'
+  if (installed?.state === 'quarantined') return '已隔离'
+  if (installed?.state === 'reclaiming') return '正在回收'
+  if (!entry.compatible) return '不兼容'
+  if (uncertain) return '待核对'
+  if (active) return active.phase === 'recovery-required' ? '待恢复' : '安装中'
+  return ''
+}
 function sameIdentity(left: Identity | null, right: Identity): boolean { return !!left && left.appId === right.appId && left.version === right.version && left.digest === right.digest && left.target?.os === right.target?.os && left.target?.arch === right.target?.arch }
 function installationLabel(identity: Identity, installations: readonly InstallationFacts[], actual: readonly ActualCatalog[], activations: readonly Activation[]): string {
   const facts = installations.find(value => value.appId === identity.appId)
@@ -89,6 +145,7 @@ function installationLabel(identity: Identity, installations: readonly Installat
   return installed ? '已安装，备用版本' : '安装已完成'
 }
 function operationLabel(value: Operation, installations: readonly InstallationFacts[], actual: readonly ActualCatalog[], activations: readonly Activation[]): string {
+  if (value.fromCatalog && (value.phase === 'accepted' || value.phase === 'receiving')) return '正在下载应用包'
   return ['installed', 'awaiting-activation', 'completed'].includes(value.phase) && value.identity ? installationLabel(value.identity, installations, actual, activations) : phaseNames[value.phase] ?? '正在核对状态'
 }
 function operationMessage(value: Operation, installations: readonly InstallationFacts[], actual: readonly ActualCatalog[], activations: readonly Activation[]): string {
@@ -111,12 +168,19 @@ async function archiveDigest(file: File): Promise<string> {
 /** Disposal stops observations, clears local file references immediately and joins accepted browser work. */
 export function setupPackageManagement(container: HTMLElement, options: Options = {}) {
   const fetcher = options.fetch ?? fetch, hash = options.hash ?? archiveDigest, nextRequestId = options.requestId ?? (() => crypto.randomUUID())
-  const root = document.createElement('section'); root.className = 'package-management'; root.setAttribute('lang', 'zh-CN'); root.setAttribute('aria-label', '本地应用包安装')
+  const root = document.createElement('section'); root.className = 'package-management'; root.setAttribute('lang', 'zh-CN'); root.setAttribute('aria-label', '应用安装与版本管理')
   const installPanel = document.createElement('div'); installPanel.className = 'package-install-panel'; installPanel.id = `package-install-panel-${++installationPanelSequence}`
   const installEntry = document.createElement('div'); installEntry.className = 'package-install-entry'
   const installToggle = makeButton('安装应用', () => { toggleInstallation() }); installToggle.className = 'package-install-toggle'; installToggle.setAttribute('aria-controls', installPanel.id); installEntry.append(installToggle)
-  const heading = document.createElement('h3'); heading.textContent = '安装应用'
-  const help = document.createElement('p'); help.textContent = '选择一种安装来源。安装后应用更改，即可在工作区打开应用。'
+  const center = document.createElement('section'); center.className = 'package-catalog'; center.setAttribute('aria-label', '应用中心')
+  const catalogHeader = document.createElement('div'); catalogHeader.className = 'package-catalog-header'
+  const catalogHeading = document.createElement('h3'); catalogHeading.textContent = '应用中心'
+  const catalogRefresh = makeButton('刷新目录', () => { void loadCatalog(true) }); catalogRefresh.className = 'package-refresh'
+  const catalogStatus = document.createElement('p'); catalogStatus.setAttribute('role', 'status')
+  const catalogList = document.createElement('div'); catalogList.className = 'package-catalog-list'
+  catalogHeader.append(catalogHeading, catalogRefresh); center.append(catalogHeader, catalogStatus, catalogList)
+  const heading = document.createElement('h3')
+  const help = document.createElement('p'); help.textContent = '选择文件夹或应用包。安装完成后，点击「应用更改」即可在工作区打开应用。'
   const sectionHeading = document.createElement('div'); sectionHeading.className = 'package-section-heading'; sectionHeading.append(heading, help)
   const sources = document.createElement('div'); sources.className = 'package-source-options'
   const directoryLabel = document.createElement('div'); directoryLabel.className = 'package-source-option'
@@ -143,7 +207,7 @@ export function setupPackageManagement(container: HTMLElement, options: Options 
   installButton.className = 'primary'; refreshButton.className = 'package-refresh'; applyButton.className = 'primary'
   controls.append(installButton)
   const sourceNotice = document.createElement('p'); sourceNotice.className = 'package-source-notice'
-  installPanel.append(sectionHeading, sources, selection, controls, sourceNotice)
+  installPanel.append(center, sectionHeading, sources, selection, controls, sourceNotice)
   const notice = document.createElement('p'); notice.className = 'package-notice'; notice.setAttribute('role', 'status'); notice.setAttribute('aria-live', 'polite')
   const pendingBanner = document.createElement('div'); pendingBanner.className = 'package-pending-banner'
   const pendingCopy = document.createElement('p'); pendingBanner.append(pendingCopy, applyButton)
@@ -160,15 +224,69 @@ export function setupPackageManagement(container: HTMLElement, options: Options 
   let registryRevision: number | undefined, lifecycleAvailable = false, actual: readonly ActualCatalog[] = [], activations: readonly Activation[] = [], preparingActivation = false
   let activationAttempt: { requestId: string; lease: ApplicationInterfaceLease; id?: string; commitSent: boolean; driving: boolean; recovery?: boolean; recoveryRequested?: boolean; aborted?: boolean } | undefined, activationRead: Promise<void> | undefined
   let installations: readonly InstallationFacts[] = [], operations: readonly Operation[] = [], read: Promise<void> | undefined, disposal: Promise<void> | undefined
+  let catalogAvailable = false, loadingCatalog = false, catalogError = '', catalog: Catalog | undefined
+  const catalogButtons = new Map<CatalogEntry, HTMLButtonElement>(), catalogRequests = new Map<string, string>()
   const observations = new AbortController(), work = new Set<Promise<unknown>>(), uncertain = new Set<string>(), controlling = new Map<string, Set<ControlAction>>()
   function makeButton(text: string, action: () => void) { const element = document.createElement('button'); element.type = 'button'; element.textContent = text; element.addEventListener('click', action); return element }
   function track<T>(task: Promise<T>): Promise<T> { work.add(task); void task.then(() => work.delete(task), () => work.delete(task)); return task }
+  function showCatalog(value?: Catalog) {
+    catalog = value; catalogButtons.clear(); catalogList.replaceChildren()
+    for (const entry of value?.entries ?? []) {
+      const row = document.createElement('article'); row.className = 'package-catalog-app'
+      const details = document.createElement('div')
+      const name = document.createElement('strong'); name.textContent = entry.displayName
+      const version = document.createElement('span'); version.textContent = entry.version
+      const meta = document.createElement('p')
+      const size = entry.archiveSize < 1024 * 1024 ? `${Math.ceil(entry.archiveSize / 1024)} KiB` : `${(entry.archiveSize / (1024 * 1024)).toFixed(1)} MiB`
+      meta.textContent = `${entry.appId} · ${entry.target.os}/${entry.target.arch} · ${size}`
+      details.append(name, version, meta)
+      if (entry.releaseNotes) {
+        const notes = document.createElement('details'), summary = document.createElement('summary'), text = document.createElement('p')
+        summary.textContent = '版本说明'; text.textContent = entry.releaseNotes
+        notes.append(summary, text); details.append(notes)
+      }
+      if (!entry.compatible) {
+        const hint = document.createElement('p'); hint.className = 'package-catalog-warning'
+        hint.textContent = `需要应用 API ${entry.applicationApi}，请先更新 Anybox。`; details.append(hint)
+      }
+      const button = makeButton('安装', () => { void installFromCatalog(entry) })
+      catalogButtons.set(entry, button); row.append(details, button); catalogList.append(row)
+    }
+  }
+  function renderCatalog(blocked: boolean) {
+    center.hidden = !catalogAvailable
+    heading.textContent = catalogAvailable ? '从本地安装' : '安装应用'
+    if (!catalogAvailable) return
+    catalogRefresh.disabled = blocked || loadingCatalog
+    catalogList.setAttribute('aria-busy', String(loadingCatalog))
+    catalogStatus.className = catalogError ? 'package-catalog-warning' : ''
+    const time = catalog ? new Date(catalog.cachedAt).toLocaleString('zh-CN') : ''
+    catalogStatus.textContent = loadingCatalog ? '正在获取应用目录…' : catalogError
+      ? catalogError + (catalog ? ` 当前仅可查看 ${time} 的缓存。` : ' 仍可从本地安装。')
+      : catalog?.entries.length ? `更新于 ${time} · 安装后请点击「应用更改」，新应用默认关闭。` : '暂无适用于此平台的应用。'
+    const installedApps = new Map(installations.map(item => [item.appId, item]))
+    const lastJobs = new Map<string, Operation>(), activeJobs = new Map<string, Operation>()
+    for (const job of operations) {
+      if (!job.fromCatalog || !job.archiveDigest) continue
+      lastJobs.set(job.archiveDigest, job)
+      if (!finished(job.phase) || job.phase === 'recovery-required') activeJobs.set(job.archiveDigest, job)
+    }
+    for (const [entry, button] of catalogButtons) {
+      const requestId = catalogRequests.get(entry.archiveDigest)
+      const state = catalogEntryState(entry, installedApps.get(entry.appId), activeJobs.get(entry.archiveDigest), !!requestId && uncertain.has(requestId))
+      button.disabled = blocked || loadingCatalog || !!catalogError || !!state
+      button.className = state ? '' : 'primary'
+      button.textContent = state || (lastJobs.get(entry.archiveDigest)?.phase === 'failed' ? '重试' : '安装')
+      button.setAttribute('aria-label', `${button.textContent} ${entry.displayName} ${entry.version}`)
+    }
+  }
   function render() {
     if (closed) return
     const changing = preparingActivation || !!activationAttempt
     installPanel.hidden = !installationExpanded
     installToggle.textContent = installationExpanded ? '收起安装' : '安装应用'
     installToggle.setAttribute('aria-expanded', String(installationExpanded)); installToggle.disabled = changing || busy
+    renderCatalog(changing || busy || available !== true)
     input.disabled = changing || busy || available !== true || trustedPublisherCount === 0
     directoryInput.disabled = changing || busy || available !== true
     archiveButton.disabled = input.disabled; directoryButton.disabled = directoryInput.disabled
@@ -228,18 +346,19 @@ export function setupPackageManagement(container: HTMLElement, options: Options 
     }
     const latestByApplication = new Map<string, Operation>()
     for (const item of operations) {
-      const key = item.identity?.appId ?? item.filename ?? item.requestId, previous = latestByApplication.get(key)
+      const key = operationKey(item), previous = latestByApplication.get(key)
       if (!previous || !previous.updatedAt || !item.updatedAt || item.updatedAt >= previous.updatedAt) latestByApplication.set(key, item)
     }
     for (const item of operations) {
       const row = document.createElement('article'); row.className = 'package-operation'; row.dataset.operationId = item.id; row.dataset.phase = item.phase
-      const text = document.createElement('p'); text.textContent = `${item.identity ? `${item.identity.appId} ${item.identity.version} · ` : ''}${operationLabel(item, installations, actual, activations)}`; row.append(text)
+      const source = item.catalog ? `${item.catalog.displayName} ${item.catalog.version}` : item.identity ? `${item.identity.appId} ${item.identity.version}` : undefined
+      const text = document.createElement('p'); text.textContent = `${source ? `${source} · ` : ''}${operationLabel(item, installations, actual, activations)}`; row.append(text)
       if (item.phase === 'failed' || item.phase === 'recovery-required') { const reason = document.createElement('p'); reason.className = 'package-operation-reason'; reason.textContent = failureMessage(receiptError(item)); row.append(reason) }
       if (!finished(item.phase)) { const cancelButton = makeButton('取消安装', () => { void control(item.id, 'cancel') }); cancelButton.disabled = controlling.get(item.id)?.has('cancel') ?? false; row.append(cancelButton) }
       if (item.phase === 'recovery-required') { const recoverButton = makeButton('核对并恢复安装', () => { void control(item.id, 'recover') }); recoverButton.disabled = controlling.has(item.id); row.append(recoverButton)
         const discardButton = makeButton('清理本次暂存', () => { void control(item.id, 'discard') }); discardButton.disabled = controlling.has(item.id); row.append(discardButton) }
       if (controlling.has(item.id)) { const waiting = document.createElement('p'); waiting.textContent = controlling.get(item.id)?.has('cancel') ? '正在等待宿主确认操作已退出…' : '正在核对安装事实…'; row.append(waiting) }
-      const key = item.identity?.appId ?? item.filename ?? item.requestId
+      const key = operationKey(item)
       const needsAttention = !finished(item.phase) || item.phase === 'recovery-required' || controlling.has(item.id) || item.phase === 'failed' && latestByApplication.get(key)?.id === item.id
       ;(needsAttention ? operationsList : historyContent).append(row)
     }
@@ -252,6 +371,55 @@ export function setupPackageManagement(container: HTMLElement, options: Options 
     const value: unknown = await response.json()
     if (!response.ok) throw object(value) && value.error ? value.error : { code: 'request-failed' }
     return value
+  }
+  function loadCatalog(force = false): Promise<void> {
+    if (closed || !catalogAvailable || !installationExpanded || loadingCatalog || !force && (catalog || catalogError)) return Promise.resolve()
+    loadingCatalog = true; render()
+    return track((async () => {
+      try {
+        const value = await request(`${api}/catalog`, { signal: observations.signal, cache: 'no-store' })
+        if (closed || !catalogAvailable) return
+        if (!catalogResponse(value)) throw { code: 'catalog-invalid' }
+        showCatalog(value)
+        catalogError = value.stale ? catalogFailure(value.error) : ''
+      } catch (error) {
+        if (!closed && catalogAvailable) catalogError = catalogFailure(error)
+      } finally { loadingCatalog = false; render() }
+    })())
+  }
+  function catalogFailure(error: unknown) {
+    return failureMessage(code(error)?.startsWith('catalog-') ? error : { code: 'catalog-unavailable' })
+  }
+  function installFromCatalog(entry: CatalogEntry): Promise<void> {
+    if (closed || !installationExpanded || !catalogAvailable || catalogButtons.get(entry)?.disabled !== false) return Promise.resolve()
+    const requestId = nextRequestId(), { appId, version, archiveDigest } = entry
+    catalogRequests.set(archiveDigest, requestId)
+    busy = true; revision++; message = '正在提交安装请求…'; render()
+    return track((async () => {
+      try {
+        const value = await request(`${api}/catalog/install`, { method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ requestId, appId, version, archiveDigest }) })
+        if (closed) return
+        if (!operation(value) || value.requestId !== requestId || value.archiveDigest !== archiveDigest || !value.fromCatalog) throw { code: 'invalid-response' }
+        remember(value); message = ''
+      } catch (error) {
+        if (closed) return
+        const reason = code(error)
+        if (reason === 'catalog-stale') {
+          catalogError = failureMessage(error); message = ''
+        } else if (reason?.startsWith('catalog-') || reason === 'request-conflict' || reason === 'operation-conflict' || reason === 'service-closing' || reason === 'archive-size-limit') {
+          message = failureMessage(error)
+        } else {
+          // A dropped response may follow durable acceptance. Only observe the
+          // original request, even when the directory is refreshed or folded.
+          if (!operations.some(job => job.requestId === requestId)) uncertain.add(requestId)
+          message = ''
+        }
+      } finally {
+        busy = false
+        if (!closed) { render(); void refresh(true) }
+      }
+    })())
   }
   function latestOperation(value: Operation): Operation {
     const previous = operations.find(item => item.id === value.id)
@@ -267,7 +435,7 @@ export function setupPackageManagement(container: HTMLElement, options: Options 
     if (closed || busy || preparingActivation || activationAttempt) return
     installationExpanded = !installationExpanded
     if (!installationExpanded) { selected = null; trustedDirectory = false; input.value = ''; directoryInput.value = '' }
-    render()
+    render(); void loadCatalog()
   }
   function select(file: File | null) {
     if (closed || busy) return
@@ -299,6 +467,9 @@ export function setupPackageManagement(container: HTMLElement, options: Options 
         if (!status(value)) throw { code: 'invalid-response' }
         registryRevision = value.registryRevision; lifecycleAvailable = value.lifecycleAvailable === true; actual = value.actual ?? []; activations = (value.activations ?? []).filter(activation)
         available = value.available; trustedPublisherCount = value.trustedPublisherCount; installations = value.installations
+        catalogAvailable = value.catalogAvailable === true
+        if (!catalogAvailable && (catalog || catalogError)) { showCatalog(); catalogError = '' }
+        if (catalogAvailable && installationExpanded) void loadCatalog()
         const seen = new Set(value.operations.map(item => item.id))
         // File jobs remain durable in the ledger. A delayed list cannot remove
         // a newly accepted job or replace its newer mutation receipt.

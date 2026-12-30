@@ -64,7 +64,23 @@ D1.4 增加可选 `lifecycleVersion: 1` 声明；其他值拒绝。声明 `compu
 
 使用 `nya-runtime-1` 的托管入口将 `@nya/core`、`@anybox/application-api` 和 `@anybox/storage-sqlite` 的公共导入固定到宿主认可的模块。归档内的独立进程依赖副本仍完整保留；准备时不能通过相对路径、私有路径或归档外解析绕过固定运行时。宿主自身的可信依赖正常解析。该绑定保证模块身份和闭包，不构成对受信代码的操作系统沙箱。
 
-准备端支持显式取消、超时及输出上限。成功、失败和取消均等待子进程实际退出，再终止并核对所属进程组；进程组探测或发信号遇到 `EPERM` 时仍视为退出未确认，继续核对；包括初始探测在内的清理观察失败或超时，均保留临时目录并报告清理失败，不伪造成功清理。调用者取消不允许提前返回并删除仍被使用的载荷。Node 准备当前要求独立 Node >=22.15，实际进程组适配为 Unix；Windows 和 Electron 中缺少合适准备进程时报告 unsupported，纯界面静态验证不依赖它们。Electron 不以 `RunAsNode` 绕过现有 fuse。
+准备端支持显式取消、超时及输出上限。成功、失败和取消均等待子进程实际退出，再终止并核对所属进程组；进程组探测或发信号遇到 `EPERM` 时仍视为退出未确认，继续核对；包括初始探测在内的清理观察失败或超时，均保留临时目录并报告清理失败，不伪造成功清理。调用者取消不允许提前返回并删除仍被使用的载荷。Node 准备当前要求独立 Node >=22.15，实际进程组适配为 Unix；Windows 和 Electron 中缺少合适准备进程时报告 unsupported，纯界面静态验证不依赖它们。未打包的 Unix 桌面可以通过[独立 Node 角色启动器](activation.md#进程所有者与稳定连接)完成准备。Electron 不以 `RunAsNode` 绕过现有 fuse。
+
+## 发布应用目录
+
+在目标平台的[构建命令](#构建与使用)中同时提供 `--archive`、`--signing-key`、`--key-id` 和以下两个参数。示例地址需替换为实际的 HTTPS 发布地址。
+
+```sh
+npm run artifacts:build -- --out /absolute/empty-output \
+  --archive --signing-key /absolute/release-private.pem --key-id anybox-release-1 \
+  --catalog-url https://downloads.example.com/apps/catalog.json --catalog-revision 1
+```
+
+构建器只输出本平台产物，不上传。跨平台共用目录时，下一台构建机可以增加 `--catalog-base /absolute/previous.json` 并提高修订号。构建器使用固定的目录公钥验证上一份目录，沿用其他平台的条目，替换本平台的列表。已有同版本、同目标的归档摘要发生变化时须先提升应用版本。先将 `artifacts.json` 列出的带 SHA-256 文件名的归档发布到同一 HTTPS 目录，最后发布签名目录，内容变化时递增修订。保留旧归档的内容和地址。示例信任文件需经独立核对后随宿主配置，不能从分发站点自动授信。使用方法见[应用中心](installation.md#应用中心)。
+
+[目录格式](../../../packages/host/src/package-management/distribution-catalog.ts)为 `{ schemaVersion: 1, keyId, catalog, signature }`，签名对象含 `schemaVersion`、`keyId` 和 `catalog`，使用独立用途前缀 `Anybox Application Catalog v1` 和 NUL 分隔。生成时以 Ed25519 签名，验证时保留字段顺序并用相同 JSON 序列化规则。目录含正整数修订和最多 4096 条发行记录，允许多个目标平台。同一应用、版本与目标只能出现一次。每条记录限定归档长度、SHA-256、同目录不可变文件名、应用身份、展示名、目标及 `applicationApi`，可附 `releaseNotes`。
+
+信任文件新增可选 `catalog: { url, keyId, publicKey }`，其中公钥为 Ed25519 SPKI PEM。构建命令默认复用发布密钥，宿主独立校验目录和包的授权，允许分别固定两把公钥。目录不能增加可信发布者、引入任意下载地址或替代归档签名。
 
 ## 构建与使用
 

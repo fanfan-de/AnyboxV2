@@ -1,6 +1,6 @@
 # Anybox CLI 与 Harness 终端客户端
 
-`anybox` 是 distribution 的统一命令入口。它显式组合受信的应用 CLI 注册，仅在执行具体命令时导入该应用的执行模块。当前组合注册了 Anybox Harness；Personal Agent 和未来应用未注册 CLI，因此不会出现在应用命令列表中。静态组合不扫描安装目录。最小宿主的[server 命令](harness-server-deployment.md#用空宿主部署到无桌面的-linux)按指定应用 ID 从已安装的执行入口发现配置向导，未开放任意应用命令。
+`anybox` 是 distribution 的统一命令入口。它显式组合受信的应用 CLI 注册，仅在执行具体命令时导入该应用的执行模块。当前组合注册了 Anybox Harness；Personal Agent 和未来应用未注册 CLI，因此不会出现在应用命令列表中。静态组合不扫描安装目录。最小宿主可通过[应用中心命令](modules/package-management/installation.md#本机管理入口与-cli)发现和安装签名应用。[server 命令](harness-server-deployment.md#用空宿主部署到无桌面的-linux)按指定应用 ID 从已安装的执行入口发现配置向导，未开放任意应用命令。
 
 通用契约和解析器位于 `@anybox/application-api/cli`，Node 标准输入输出和进程信号适配位于 `/cli-node`。它们不导入 host、应用实现、Nya、Models 或业务存储。distribution 负责选择目录；Harness 自己负责目标、认证、HTTP/SSE 和业务命令。这里没有新增 Nya 组件或业务 Context。
 

@@ -38,8 +38,16 @@ export interface PackageOperation {
   readonly createdAt: string
   readonly updatedAt: string
 }
+/** Signed listing to match again before binding and on recovery. No URL or downloaded code. */
+export interface CatalogExpectation {
+  readonly appId: string
+  readonly version: string
+  readonly displayName: string
+  readonly applicationApi: string
+}
 /** Accepted file intent precedes all managed byte reads and has no trusted app identity yet. */
 export interface PackageFileInstallIntent {
+  readonly catalog?: CatalogExpectation
   readonly requestId: string
   readonly filename: string
   /** Missing in old file intents; normalized to archive at the registry boundary. */
@@ -52,6 +60,7 @@ export interface PackageFileInstallIntent {
 }
 export type PackageFileInstallPhase = 'accepted' | 'receiving' | 'verifying' | 'prepared' | 'committing' | 'installed' | 'failed' | 'cancelled' | 'recovery-required'
 export interface PackageFileInstall {
+  readonly catalog?: CatalogExpectation
   readonly id: string
   readonly requestId: string
   readonly filename: string

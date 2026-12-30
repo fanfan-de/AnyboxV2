@@ -3,39 +3,50 @@ import { lstat, open } from 'node:fs/promises'
 import { basename, join, resolve } from 'node:path'
 import { createHash } from 'node:crypto'
 import { Readable } from 'node:stream'
+import { valid } from 'semver'
 import { Context } from '@nya/core'
 import { createLocalSqliteComponent } from '@anybox/storage-sqlite/sqlite'
 import { createPackageRegistryComponent } from './component.js'
 import { createPackageInstallerComponent, packageInstallerServiceKey, type PackageInstallerPort } from './installer.js'
 import { packageRegistryServiceKey, packageRegistryStorageServiceKey, type PackageFileInstall, type PackageRegistryPort } from './port.js'
+import { identifier } from './domain.js'
+import { installerFailure } from './installer-files.js'
 import { defaultApplicationArchiveLimits } from './archive.js'
 import { readApplicationDirectory } from './directory.js'
 import { readApplicationTrustPolicy, currentApplicationRuntimeProfile } from './policy.js'
 
-const usage = 'Usage: anybox-host install <application-folder|application.anybox-app> --directory <root> (--trust <policy.json> | --trust-local) --request-id <id> | installations|operations --directory <root> | recover <id> --action inspect|resume|discard --directory <root> [--trust <policy.json>] | cancel <id> --directory <root>'
+const usage = 'Usage: anybox-host catalog --directory <root> --trust <policy> | install --from-catalog <appId> [--version <version>] --directory <root> --trust <policy> --request-id <id> | install <application-folder|application.anybox-app> --directory <root> (--trust <policy.json> | --trust-local) --request-id <id> | installations|operations --directory <root> | recover <id> --action inspect|resume|discard --directory <root> [--trust <policy.json>] | cancel <id> --directory <root>'
 function invalid(): never { throw Object.assign(new Error(usage), { code: 'invalid-input' }) }
 function parse(args: readonly string[]) {
-  const command = args[0]
-  if (!command || !['install', 'installations', 'operations', 'recover', 'cancel'].includes(command)) invalid()
-  const positional = ['install', 'recover', 'cancel'].includes(command)
-  const value = positional ? args[1] : undefined, offset = positional ? 2 : 1
+  if (!args[0] || !['catalog', 'install', 'installations', 'operations', 'recover', 'cancel'].includes(args[0])) invalid()
+  const command = args[0] === 'install' && args[1] === '--from-catalog' ? 'catalog-install' : args[0]
+  const positional = ['catalog-install', 'install', 'recover', 'cancel'].includes(command)
+  const offset = command === 'catalog-install' ? 3 : positional ? 2 : 1
+  const value = positional ? args[offset - 1] : undefined
   if (positional && (!value || value.startsWith('--'))) invalid()
   const options: Record<string, string> = {}
   for (let index = offset; index < args.length; index++) {
     const name = args[index], item = args[index + 1]
     if (name === '--trust-local' && options[name] === undefined) { options[name] = 'true'; continue }
-    if (!name || !['--directory', '--trust', '--request-id', '--action'].includes(name) || options[name] !== undefined || !item || item.startsWith('--')) invalid()
+    if (!name || !['--directory', '--trust', '--request-id', '--action', '--version'].includes(name) || options[name] !== undefined || !item || item.startsWith('--')) invalid()
     options[name] = item; index++
   }
-  const allowed = command === 'install' ? ['--directory', '--trust', '--trust-local', '--request-id'] : command === 'recover' ? ['--directory', '--trust', '--action'] : ['--directory']
+  const allowed = ['--directory']
+  if (command === 'catalog') allowed.push('--trust')
+  if (command === 'catalog-install') allowed.push('--trust', '--request-id', '--version')
+  if (command === 'install') allowed.push('--trust', '--trust-local', '--request-id')
+  if (command === 'recover') allowed.push('--trust', '--action')
   if (!options['--directory'] || Object.keys(options).some(key => !allowed.includes(key))) invalid()
   if (command === 'install' && ((!options['--trust'] && !options['--trust-local']) || !options['--request-id'])) invalid()
+  if ((command === 'catalog' || command === 'catalog-install') && !options['--trust']) invalid()
+  if (command === 'catalog-install' && (!options['--request-id'] || !/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/.test(value!) ||
+    options['--version'] !== undefined && valid(options['--version']) !== options['--version'])) invalid()
   const action = options['--action']
   if (command === 'recover' && (!action || !['inspect', 'resume', 'discard'].includes(action))) invalid()
   return { command, value, options, directory: resolve(options['--directory']) }
 }
 function installView(job: PackageFileInstall) {
-  return { id: job.id, requestId: job.requestId, filename: job.filename, sourceFormat: job.sourceFormat ?? 'archive', localTrust: job.localTrust ?? false, archiveDigest: job.archiveDigest, archiveSize: job.archiveSize,
+  return { id: job.id, requestId: job.requestId, ...(job.catalog ? { fromCatalog: true } : {}), filename: job.filename, sourceFormat: job.sourceFormat ?? 'archive', localTrust: job.localTrust ?? false, archiveDigest: job.archiveDigest, archiveSize: job.archiveSize,
     revision: job.revision, phase: job.phase, identity: job.identity, operationId: job.operationId, existingInstallation: job.existingInstallation,
     errorCode: job.errorCode, recovery: job.recovery, createdAt: job.createdAt, updatedAt: job.updatedAt }
 }
@@ -63,7 +74,7 @@ async function preflight(path: string, signal: AbortSignal) {
 }
 const codeFor = (error: unknown) => error && typeof error === 'object' && 'code' in error && typeof error.code === 'string' && /^[a-z][a-z0-9-]{0,63}$/.test(error.code) ? error.code : 'package-command-failed'
 
-/** Offline one-writer lifecycle CLI. It creates no HTTP listener or application business component. */
+/** Local one-writer lifecycle CLI. It creates no HTTP listener or application business component. */
 export async function runPackageManagementCommand(args: readonly string[]): Promise<number> {
   if (args.includes('--endpoint')) {
     const { runOnlinePackageInstallCommand } = await import('./online-install-command.js')
@@ -82,12 +93,32 @@ export async function runPackageManagementCommand(args: readonly string[]): Prom
     await root.installComponent(createLocalSqliteComponent(join(parsed.directory, 'registry.sqlite'), { serviceKey: packageRegistryStorageServiceKey }))
     await root.installComponent(createPackageRegistryComponent({ directory: parsed.directory }))
     const profile = currentApplicationRuntimeProfile()
-    await root.installComponent(createPackageInstallerComponent({ directory: parsed.directory,
+    await root.installComponent(createPackageInstallerComponent({ directory: parsed.directory, catalog: policy?.catalog,
       verification: { target: { os: process.platform, arch: process.arch }, applicationApiVersion: '0.1.0', trustedPublishers: policy?.trustedPublishers ?? [], runtimeProfiles: { client: profile, execution: profile, computerWorker: profile } },
       preparation: { ...(policy?.trustedAliases ? { trustedAliases: policy.trustedAliases } : {}) } }))
     registry = root.get(packageRegistryServiceKey)!; installer = root.get(packageInstallerServiceKey)!
     let output: unknown
     switch (parsed.command) {
+      case 'catalog': output = await installer.refreshCatalog(controller.signal); break
+      case 'catalog-install': {
+        const appId = parsed.value!, requestId = identifier(parsed.options['--request-id']), version = parsed.options['--version']
+        // Repeating an ambiguous request only observes the accepted intent, even offline or after a newer release.
+        let job = await registry.findFileInstall(requestId)
+        if (job) {
+          if (job.catalog?.appId !== appId || version && version !== job.catalog.version) throw installerFailure('request-conflict')
+        } else {
+          const view = await installer.refreshCatalog(controller.signal)
+          if (view.stale) throw installerFailure(view.error?.code ?? 'catalog-stale')
+          const releases = view.entries.filter(entry => entry.appId === appId && (!version || version === entry.version))
+          const selected = releases.find(entry => entry.compatible)
+          if (!selected) throw installerFailure(releases.length ? 'catalog-incompatible' : 'not-found')
+          const install = await installer.installFromCatalog({ appId, requestId, version: selected.version, archiveDigest: selected.archiveDigest }, controller.signal)
+          activeInstallId = install.job.id
+          job = await install.done
+        }
+        output = installView(job); exitCode = job.phase === 'installed' ? 0 : controller.signal.aborted ? 130 : 1
+        break
+      }
       case 'install': {
         const path = resolve(parsed.value!)
         const isDirectory = (await lstat(path)).isDirectory()

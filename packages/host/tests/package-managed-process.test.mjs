@@ -12,6 +12,7 @@ import { DatabaseSync } from 'node:sqlite'
 import { createClientHost } from '../dist/client.js'
 import { createApplicationArchive } from '../dist/package-management/archive.js'
 import { runOnlinePackageInstallCommand } from '../dist/package-management/online-install-command.js'
+import { createDesktopNodeLauncher } from '../dist/desktop/managed-utility.js'
 import { startManagedApplicationHost } from '../dist/package-management/managed-process.js'
 import { acquirePackageUsageLock, tryAcquirePackageUsageExitLock } from '../dist/package-management/usage-locks.js'
 
@@ -432,4 +433,24 @@ test('an Agent-created unsigned folder installs online, activates, survives sour
   const removed = await change('remove')
   assert.equal(removed.installations[0].installed[0].state, 'removed')
   await assert.rejects(access(join(packageDirectory, 'packages', 'notes', '1.0.0', installed.identity.digest)), error => error.code === 'ENOENT')
+})
+
+test('a desktop launcher can pin a standalone Node for fixed roles while preserving transport authentication', async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'anybox-desktop-node-'))
+  let host
+  t.after(async () => { await host?.close(); await rm(directory, { recursive: true, force: true }) })
+  assert.throws(() => createDesktopNodeLauncher('node', directory))
+  assert.throws(() => createDesktopNodeLauncher(directory, directory))
+  const launch = createDesktopNodeLauncher(process.execPath, directory), roles = []
+  const incomingTransportSecret = randomUUID()
+  host = await startManagedApplicationHost({ path: join(directory, 'data.sqlite'), packageDirectory: join(directory, 'apps'), port: 0,
+    roles: ['client', 'execution'], incomingTransportSecret,
+    createChild(entry, role) { roles.push(role); return launch(entry) } })
+  const endpoint = host.url + '/api/client/v1/app-packages'
+  assert.equal((await fetch(endpoint)).status, 403)
+  const result = await fetch(endpoint, { headers: { 'x-anybox-desktop-transport': incomingTransportSecret } })
+  assert.equal(result.status, 200)
+  assert.equal((await result.json()).available, true)
+  assert.ok(roles.includes('client'))
+  assert.deepEqual(await host.inspectForQuit(), { busy: false })
 })

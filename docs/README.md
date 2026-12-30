@@ -7,9 +7,9 @@ Anybox 是 NyaCore 应用的宿主产品，Anybox Harness 是其中的 Agent 产
 - [Anybox 产品设计草案](./anybox-product-design.md)：产品定位、跨领域应用、用户创作流程、首期范围与待决定事项；区分已明确方向、建议方案和当前实现。
 - [通用应用宿主与目标生命周期](products-v1.md)：包与运行两层状态图、宿主只管生命周期的职责边界、应用通用接入和界面承载；标明当前启停状态与目标的区别。
 - [Anybox 发行与服务器部署计划](anybox-distribution-plan.md)列出本机使用、连接已有服务器和自建服务器的目标体验，以及五轮交付与验收标准。
-- [应用模块化分发与按需安装](application-packages-design.md)：源码证据与能力缺口、D0b 按消费者装配、D1 本地安装至卸载闭环的分步依赖、D2 在线下载及后续升级/平台验收；D0a、D0a.1、客户端业务独立归属、D0b、D1.1 账本、D1.2 独立产物与归档验证、D1.3 本地文件安装及恢复和 D1.4 正式角色加载及生效、D1.5 本机卸载及代码回收已接入；在线下载及旧默认发行迁入继续按序推进。
+- [应用模块化分发与按需安装](application-packages-design.md)：源码证据与能力缺口、D0b 按消费者装配、D1 本地安装至卸载闭环的分步依赖、D2 在线下载及后续升级/平台验收；D0a、D0a.1、客户端业务独立归属、D0b、D1.1 账本、D1.2 独立产物与归档验证、D1.3 本地文件安装及恢复和 D1.4 正式角色加载及生效、D1.5 本机卸载及代码回收已接入；D2 [应用中心](modules/package-management/installation.md#应用中心)已接入，旧默认发行迁入仍待完成。
 - [应用归档、准备验证与独立产物（D1.2）](modules/package-management/archives.md)：最小宿主、完整应用包、发布者信任、受限 ZIP、静态资源和独立准备进程；不包含安装或卸载入口。
-- [本地文件安装与中断恢复（D1.3）](modules/package-management/installation.md)：预身份接收、独立暂存、不可变提交、工作退出证明、取消和显式恢复；成功仅登记已安装待生效，不自动打开或卸载。
+- [本地与在线安装、中断恢复（D1.3、D2）](modules/package-management/installation.md)：预身份接收、独立暂存、不可变提交、工作退出证明、取消和显式恢复；成功仅登记已安装待生效，不自动打开或卸载。
 - [正式加载、生效与卸载（D1.4/D1.5）](modules/package-management/activation.md)：精确快照、连续使用锁、受控角色重启、全部页面 guard/dispose、安全 reload 与显式恢复；默认保留数据的本机卸载、排他文件回收与原批次恢复；宿主不介入业务，新装生效保持关闭。
 - [应用业务服务独立运行（D0a.1）](application-standalone-services.md)：应用自己的业务装配、HTTP、认证和服务入口；Anybox 复用相同实现，保持数据、命令、进程与清理兼容，先于 D0b 按消费者装配实施。
 - [应用客户端业务独立归属](application-client-isolation.md)：取消应用间共享连接业务层；各应用拥有连接、凭据、配对、转发和管理 UI，含旧共享数据迁入及生命周期边界。

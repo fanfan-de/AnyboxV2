@@ -10,12 +10,17 @@ import { createInstallationFiles, installerFailure, type InstallationFiles } fro
 import { acquirePackageUsageLock, prepareUsageLock, tryAcquirePackageUsageExitLock, type PackageUsageLock } from './usage-locks.js'
 import { packageRegistryServiceKey, type PackageFileInstall, type PackageFileInstallIntent, type PackageReceiptValue, type PackageRegistryPort } from './port.js'
 import { packageSourceFilename } from './package-source.js'
+import { parseDistributionCatalogPolicy, type DistributionCatalogPolicy } from './distribution-catalog.js'
+import { createCatalogSource, downloadCatalogArchive, type CatalogSelection, type CatalogView } from './catalog-source.js'
 
 export const packageInstallerServiceKey = 'host.package-installer'
 export type PackageInstallerBoundary = 'accepted' | 'receiving' | 'received' | 'verified' | 'prepared' | 'materialized' | 'before-rename' | 'after-rename' | 'before-ledger' | 'after-ledger'
 /** cancel must stop the producer; done confirms its resource exit, including an outstanding next(). */
 export interface PackageInstallSource { readonly chunks: AsyncIterable<Uint8Array>; readonly cancel: (reason?: unknown) => void; readonly done: Promise<void> }
 export interface PackageInstallerPort {
+  readonly catalogAvailable: boolean
+  refreshCatalog(signal?: AbortSignal): Promise<CatalogView>
+  installFromCatalog(input: CatalogSelection & { readonly requestId: string }, signal?: AbortSignal): Promise<{ job: PackageFileInstall; done: Promise<PackageFileInstall> }>
   accept(input: PackageFileInstallIntent): Promise<PackageFileInstall>
   receive(installId: string, source: Readable | PackageInstallSource, options?: { signal?: AbortSignal }): Promise<PackageFileInstall>
   get(installId: string): Promise<PackageFileInstall | undefined>
@@ -27,6 +32,7 @@ export interface PackageInstallerPort {
   awaitIdle(): Promise<void>
 }
 export interface PackageInstallerConfig {
+  readonly catalog?: DistributionCatalogPolicy
   readonly directory: string
   readonly verification: Omit<VerifyApplicationArchiveOptions, 'signal'>
   readonly preparation?: Omit<ApplicationPreparationOptions, 'signal' | 'lifetime' | 'temporaryRoot'>
@@ -70,12 +76,15 @@ export function createPackageInstallerComponent(config: PackageInstallerConfig):
   if (typeof config.directory !== 'string' || !config.directory.trim() || config.directory.includes('\0')) fail('installation-config-invalid')
   const directoryInput = resolve(config.directory), verification = captureVerification(config.verification), preparation = capturePreparation(config.preparation), onBoundary = config.onBoundary
   if (onBoundary !== undefined && typeof onBoundary !== 'function') fail('installation-config-invalid')
+  const catalogPolicy = config.catalog ? parseDistributionCatalogPolicy(config.catalog) : undefined
   const maximum = verification.limits?.archiveBytes ?? defaultApplicationArchiveLimits.archiveBytes
   return { name: 'host-package-installer', inject: [packageRegistryServiceKey], async apply(ctx, _config, deps) {
     const registry = deps[packageRegistryServiceKey], files = await createInstallationFiles(directoryInput)
+    const catalog = catalogPolicy && createCatalogSource(files, catalogPolicy, verification.target, verification.applicationApiVersion)
+    const lifetime = new AbortController()
     let accepting = true
     const pending = new Set<Promise<unknown>>(), active = new Map<string, Attempt>(), cleanupErrors = new Set<unknown>()
-    const fence = (error: unknown) => { cleanupErrors.add(error); accepting = false; for (const attempt of active.values()) attempt.controller.abort(error) }
+    const fence = (error: unknown) => { cleanupErrors.add(error); accepting = false; lifetime.abort(error); for (const attempt of active.values()) attempt.controller.abort(error) }
     const track = <T>(work: () => Promise<T>): Promise<T> => {
       if (!accepting) return Promise.reject(installerFailure('service-closing'))
       const promise = Promise.resolve().then(work); pending.add(promise)
@@ -117,6 +126,9 @@ export function createPackageInstallerComponent(config: PackageInstallerConfig):
       if (bytes.length !== job.archiveSize || hash(bytes) !== job.archiveDigest) fail('installation-archive-changed')
       if (isApplicationDirectorySnapshot(bytes) !== (job.sourceFormat === 'directory')) fail('installation-source-format-mismatch')
       const archive = verifyApplicationPackage(bytes, { ...verification, signal, allowUnsignedLocal: job.sourceFormat === 'directory' && job.localTrust === true })
+      const expected = job.catalog
+      if (expected && (expected.appId !== archive.manifest.appId || expected.version !== archive.manifest.version ||
+        expected.displayName !== archive.manifest.displayName || expected.applicationApi !== archive.manifest.applicationApi)) fail('catalog-archive-mismatch')
       return { bytes, archive }
     }
     function requirePreparation(archive: VerifiedApplicationArchive, prepared: PreparedApplicationArchive) {
@@ -165,7 +177,7 @@ export function createPackageInstallerComponent(config: PackageInstallerConfig):
       const view = await registry.inspect(), operation = job.operationId ? await registry.getOperation(job.operationId) : undefined
       if (!operation) fail('installation-operation-missing')
       const facts = view.applications.find(item => item.appId === archive.identity.appId)
-      await registry.recordInstalled({ operationId: operation.id, expectedRevision: operation.revision, expectedAppRevision: facts?.revision ?? 0, source: { kind: job.sourceFormat === 'directory' ? 'directory' : 'file', reference: job.filename, publisher: archive.manifest.publisher } })
+      await registry.recordInstalled({ operationId: operation.id, expectedRevision: operation.revision, expectedAppRevision: facts?.revision ?? 0, source: { kind: job.catalog ? 'catalog' : job.sourceFormat === 'directory' ? 'directory' : 'file', reference: job.filename, publisher: archive.manifest.publisher } })
       job = await get(job.id)
       await boundary('after-ledger', job)
       return job
@@ -207,11 +219,73 @@ export function createPackageInstallerComponent(config: PackageInstallerConfig):
       void done.finally(() => { active.delete(id); signal?.removeEventListener('abort', abort) }).catch(() => {})
       return done
     }
+    async function receiveBytes(job: PackageFileInstall, signal: AbortSignal, chunks: AsyncIterable<Uint8Array>, done?: Promise<void>) {
+      signal.throwIfAborted()
+      await files.ensureDirectory(files.stage(job)); await boundary('receiving', job, signal)
+      const handle = await files.openNew(join(files.stage(job), packageSourceFilename(job))), digest = createHash('sha256')
+      let size = 0
+      try {
+        for await (const chunk of chunks) {
+          signal.throwIfAborted()
+          if (!(chunk instanceof Uint8Array) || chunk.length > job.archiveSize - size) fail('installation-upload-size-mismatch')
+          const bytes = Buffer.from(chunk); size += bytes.length; digest.update(bytes); await handle.writeFile(bytes)
+        }
+        await done
+        signal.throwIfAborted()
+        if (size !== job.archiveSize || digest.digest('hex') !== job.archiveDigest) fail(job.catalog ? 'catalog-archive-mismatch' : 'installation-upload-integrity-mismatch')
+        await handle.sync()
+      } finally { await handle.close() }
+      await files.writeNew(join(files.stage(job), 'receive.json'), Buffer.from(JSON.stringify({ schemaVersion: 1, installId: job.id, archiveDigest: job.archiveDigest, archiveSize: job.archiveSize, complete: true })))
+      await files.syncDirectory(files.stage(job)); await boundary('received', job, signal)
+    }
     const service: PackageInstallerPort = {
+      catalogAvailable: !!catalog,
+      refreshCatalog: signal => track(() => {
+        if (!catalog) fail('catalog-unavailable')
+        return catalog.refresh(signal ? AbortSignal.any([lifetime.signal, signal]) : lifetime.signal)
+      }),
+      installFromCatalog(input, signal) {
+        const selection = captureCommand(input)
+        return track(async () => {
+          const requestId = identifier(selection.requestId)
+          const prior = await registry.findFileInstall(requestId)
+          if (prior) {
+            if (!prior.catalog || prior.catalog.appId !== selection.appId || prior.catalog.version !== selection.version ||
+              prior.archiveDigest !== selection.archiveDigest) fail('request-conflict')
+            return { job: prior, done: active.get(prior.id)?.done ?? Promise.resolve(prior) }
+          }
+          if (!catalog) fail('catalog-unavailable')
+          const entry = catalog.select(selection)
+          if (entry.archiveSize > maximum) fail('archive-size-limit')
+          const { appId, version, displayName, applicationApi, archiveDigest, archiveSize } = entry
+          signal?.throwIfAborted()
+          lifetime.signal.throwIfAborted()
+          const job = await registry.acceptFileInstall({ requestId, filename: new URL(entry.url).pathname.split('/').pop()!,
+            archiveDigest, archiveSize, catalog: { appId, version, displayName, applicationApi } })
+          const existing = active.get(job.id)
+          if (existing || job.phase !== 'accepted') return { job, done: existing?.done ?? Promise.resolve(job) }
+          if (!accepting) {
+            // Admission closed while the registry was committing this intent. No producer has started.
+            const cancelled = await update(job, 'cancelled', { stage: 'settled' }, 'service-closing')
+            return { job: cancelled, done: Promise.resolve(cancelled) }
+          }
+          // Once admitted, the installer owns the GET. Losing the HTTP observer cannot resubmit it.
+          const done = start(job.id, controller => execute(job.id, controller, async (current, signal, lifetime, releaseAndProve) => {
+            await boundary('accepted', current, signal)
+            current = await update(current, 'receiving', { stage: 'receiving' })
+            await receiveBytes(current, signal, downloadCatalogArchive(entry, signal))
+            current = await update(current, 'verifying', { stage: 'verifying', archiveComplete: true })
+            return processArchive(current, signal, lifetime, releaseAndProve)
+          }), signal)
+          void done.catch(() => {})
+          return { job, done }
+        })
+      },
       accept: input => {
         let captured: PackageFileInstallIntent
         try { captured = captureCommand(input) } catch { return Promise.reject(installerFailure('invalid-input')) }
         return track(async () => {
+          if (captured.catalog !== undefined) fail('invalid-input')
           if (captured.archiveSize > maximum) fail('archive-size-limit')
           const job = await registry.acceptFileInstall(captured)
           await boundary('accepted', job)
@@ -228,31 +302,16 @@ export function createPackageInstallerComponent(config: PackageInstallerConfig):
           controller.signal.addEventListener('abort', abort, { once: true })
           try {
             const current = await get(id)
+            if (current.catalog) fail('request-conflict')
             if (current.phase !== 'accepted') { cancelSource(); await source.done.catch(() => {}); if (terminal(current.phase)) return current; fail('installation-recovery-required') }
             return await execute(id, controller, async (job, signal, lifetime, releaseAndProve) => {
               try {
-              signal.throwIfAborted(); job = await update(job, 'receiving', { stage: 'receiving' })
-              await files.ensureDirectory(files.stage(job)); await boundary('receiving', job, signal)
-              const handle = await files.openNew(join(files.stage(job), packageSourceFilename(job))), digest = createHash('sha256')
-              let size = 0
-              try {
-                for await (const chunk of source.chunks) {
-                  signal.throwIfAborted()
-                  if (!(chunk instanceof Uint8Array) || chunk.length > job.archiveSize - size) fail('installation-upload-size-mismatch')
-                  const bytes = Buffer.from(chunk); size += bytes.length; digest.update(bytes); await handle.writeFile(bytes)
-                }
-                await source.done; sourceFinished = true
                 signal.throwIfAborted()
-                if (size !== job.archiveSize || digest.digest('hex') !== job.archiveDigest) fail('installation-upload-integrity-mismatch')
-                await handle.sync()
-              } finally {
-                await handle.close()
-                if (!sourceFinished) { cancelSource(); await source.done.catch(() => {}); sourceFinished = true }
-              }
-              await files.writeNew(join(files.stage(job), 'receive.json'), Buffer.from(JSON.stringify({ schemaVersion: 1, installId: job.id, archiveDigest: job.archiveDigest, archiveSize: job.archiveSize, complete: true })))
-              await files.syncDirectory(files.stage(job)); await boundary('received', job, signal)
-              job = await update(job, 'verifying', { stage: 'verifying', archiveComplete: true })
-              return await processArchive(job, signal, lifetime, releaseAndProve)
+                job = await update(job, 'receiving', { stage: 'receiving' })
+                await receiveBytes(job, signal, source.chunks, source.done)
+                sourceFinished = true
+                job = await update(job, 'verifying', { stage: 'verifying', archiveComplete: true })
+                return await processArchive(job, signal, lifetime, releaseAndProve)
               } finally { if (!sourceFinished) { cancelSource(); await source.done.catch(() => {}); sourceFinished = true } }
             })
           } finally {
@@ -311,7 +370,7 @@ export function createPackageInstallerComponent(config: PackageInstallerConfig):
         })
       },
       inspectOrphans: () => track(async () => files.listOrphans(await registry.listFileInstalls())),
-      closeAdmission() { accepting = false; for (const attempt of active.values()) attempt.controller.abort(installerFailure('service-closing')) },
+      closeAdmission() { accepting = false; lifetime.abort(installerFailure('service-closing')); for (const attempt of active.values()) attempt.controller.abort(installerFailure('service-closing')) },
       async awaitIdle() { while (pending.size) await Promise.allSettled([...pending]) },
     }
     ctx.effect(() => async () => { service.closeAdmission(); await service.awaitIdle(); if (cleanupErrors.size) throw new AggregateError([...cleanupErrors], 'package installer cleanup unconfirmed') })

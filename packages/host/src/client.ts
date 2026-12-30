@@ -63,7 +63,7 @@ export async function createClientHost(options: ClientHostOptions) {
   const verification = { trustedPublishers: options.packageTrustPolicy?.trustedPublishers ?? [], target: { os: process.platform, arch: process.arch },
     applicationApiVersion: '0.1.0', runtimeProfiles: { client: profile, execution: profile, computerWorker: profile } }
   const installerComponent = registryPath === undefined ? undefined : createPackageInstallerComponent({ directory: dirname(registryPath),
-    verification,
+    verification, catalog: options.packageTrustPolicy?.catalog,
     preparation: { trustedAliases: options.packageTrustPolicy?.trustedAliases, commonAssets: shellAssets } })
   const root = options.root ?? new Context()
   if (root.root !== root) throw new TypeError('application root Context required')

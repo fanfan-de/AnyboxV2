@@ -1,4 +1,5 @@
 import { identifier, identity, receipt, revision } from './domain.js'
+import { valid, validRange } from 'semver'
 import { packageRegistryFailure as fail } from './port.js'
 import type { PackageFileInstall, PackageFileInstallIntent, PackageFileInstallPhase } from './port.js'
 
@@ -6,13 +7,19 @@ export const fileInstallPhases: readonly PackageFileInstallPhase[] = ['accepted'
 const member = <T extends string>(values: readonly T[], value: unknown): T => { if (!values.includes(value as T)) throw fail('invalid-input'); return value as T }
 const timestamp = (input: unknown): string => { if (typeof input !== 'string' || input.length > 128 || !Number.isFinite(Date.parse(input))) throw fail('invalid-input'); return input }
 export const terminalFileInstall = (phase: PackageFileInstallPhase): boolean => phase === 'installed' || phase === 'failed' || phase === 'cancelled'
-export function fileInstallIntent(input: PackageFileInstallIntent): Required<PackageFileInstallIntent> {
+export function fileInstallIntent(input: PackageFileInstallIntent): Required<Omit<PackageFileInstallIntent, 'catalog'>> & Pick<PackageFileInstallIntent, 'catalog'> {
   const sourceFormat = input.sourceFormat === undefined ? 'archive' : member(['archive', 'directory'], input.sourceFormat)
   const localTrust = input.localTrust === undefined ? false : input.localTrust
   if (typeof localTrust !== 'boolean' || localTrust && sourceFormat !== 'directory') throw fail('invalid-input')
   if (typeof input.filename !== 'string' || !input.filename.trim() || input.filename.length > 255 || /[\\/\0]/.test(input.filename) || input.filename === '.' || input.filename === '..' ||
       typeof input.archiveDigest !== 'string' || !/^[a-f0-9]{64}$/.test(input.archiveDigest) || !Number.isSafeInteger(input.archiveSize) || input.archiveSize <= 0) throw fail('invalid-input')
-  return Object.freeze({ requestId: identifier(input.requestId), filename: input.filename, sourceFormat, localTrust, archiveDigest: input.archiveDigest, archiveSize: input.archiveSize, expectedAppRevision: input.expectedAppRevision === undefined ? -1 : revision(input.expectedAppRevision) })
+  const catalog = input.catalog
+  if (catalog !== undefined && (!catalog || sourceFormat !== 'archive' || typeof catalog.appId !== 'string' || !/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/.test(catalog.appId) ||
+    [catalog.displayName, catalog.version, catalog.applicationApi].some(value => typeof value !== 'string' || !value.trim() || value.length > 256 || /[\u0000-\u001f\u007f]/.test(value)) ||
+    valid(catalog.version) !== catalog.version || !validRange(catalog.applicationApi))) throw fail('invalid-input')
+  return Object.freeze({ requestId: identifier(input.requestId), filename: input.filename, sourceFormat, localTrust, archiveDigest: input.archiveDigest, archiveSize: input.archiveSize,
+    ...(catalog ? { catalog: Object.freeze({ appId: catalog.appId, version: catalog.version, displayName: catalog.displayName, applicationApi: catalog.applicationApi }) } : {}),
+    expectedAppRevision: input.expectedAppRevision === undefined ? -1 : revision(input.expectedAppRevision) })
 }
 export function fileInstallErrorCode(value: unknown): string | null {
   if (value === null) return null

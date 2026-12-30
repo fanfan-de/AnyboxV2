@@ -250,3 +250,19 @@ export async function buildApplicationArchive(root, directory, appName, options 
   const bytes = createApplicationArchiveZip(staged.entries)
   return { ...staged, bytes, sha256: sha256(bytes) }
 }
+
+
+/** A release built on one platform cannot replace the archives for a different platform. */
+export function mergeCatalogTarget(previous, revision, target, entries) {
+  if (revision <= previous.revision) throw new Error('Catalog revision must increase')
+  const retained = []
+  for (const entry of previous.entries) {
+    if (entry.target.os !== target.os || entry.target.arch !== target.arch) {
+      retained.push({ ...entry, url: new URL(entry.url).pathname.split('/').at(-1) })
+      continue
+    }
+    const replacement = entries.find(item => item.appId === entry.appId && item.version === entry.version)
+    if (replacement && replacement.archiveDigest !== entry.archiveDigest) throw new Error('An existing release changed. Increase the application version.')
+  }
+  return [...retained, ...entries]
+}

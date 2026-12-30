@@ -44,7 +44,7 @@ function view(value: unknown): InstallView {
   if (item.identity !== null && item.identity !== undefined) { const source = object(item.identity), target = object(source.target); identity = { appId: text(source.appId), version: text(source.version), digest: text(source.digest), target: { os: text(target.os), arch: text(target.arch) } } }
   const filename = text(item.filename)
   if (!filename || filename.length > 255 || /[\\/\0]/.test(filename) || filename === '.' || filename === '..') throw error('invalid-response')
-  return { id: identifier(item.id), requestId: identifier(item.requestId), filename, sourceFormat, localTrust, archiveDigest: item.archiveDigest, archiveSize: integer(item.archiveSize), phase: item.phase as string,
+  return { ...(item.fromCatalog === true ? { fromCatalog: true } : {}), id: identifier(item.id), requestId: identifier(item.requestId), filename, sourceFormat, localTrust, archiveDigest: item.archiveDigest, archiveSize: integer(item.archiveSize), phase: item.phase as string,
     revision: integer(item.revision), identity, operationId: item.operationId === null || item.operationId === undefined ? null : identifier(item.operationId), existingInstallation: item.existingInstallation === true,
     error: failure ? { code: failure.code } : null, recovery: recovery ? { from: recovery.from, reason: recovery.reason } : null, createdAt: text(item.createdAt), updatedAt: text(item.updatedAt) }
 }
@@ -108,7 +108,7 @@ export async function runOnlinePackageInstallCommand(args: readonly string[], io
     const bytes = isDirectory ? await readApplicationDirectory(input.path, { signal: controller.signal }) : await readArchive(input.path, controller.signal)
     remaining()
     const intent = { requestId: input.requestId, filename: basename(input.path), sourceFormat: isDirectory ? 'directory' as const : 'archive' as const, localTrust: input.localTrust, archiveDigest: createHash('sha256').update(bytes).digest('hex'), archiveSize: bytes.length }
-    const matches = (job: InstallView, conflict: boolean) => { if (job.requestId !== intent.requestId || job.filename !== intent.filename || job.sourceFormat !== intent.sourceFormat || job.localTrust !== intent.localTrust || job.archiveDigest !== intent.archiveDigest || job.archiveSize !== intent.archiveSize) throw error(conflict ? 'request-conflict' : 'invalid-response'); return job }
+    const matches = (job: InstallView, conflict: boolean) => { if (job.fromCatalog || job.requestId !== intent.requestId || job.filename !== intent.filename || job.sourceFormat !== intent.sourceFormat || job.localTrust !== intent.localTrust || job.archiveDigest !== intent.archiveDigest || job.archiveSize !== intent.archiveSize) throw error(conflict ? 'request-conflict' : 'invalid-response'); return job }
     const request = async (path: string, method: 'GET' | 'POST' | 'PUT' = 'GET', body?: unknown): Promise<unknown> => {
       const requestController = new AbortController(), forward = () => requestController.abort()
       controller.signal.addEventListener('abort', forward, { once: true })

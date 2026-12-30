@@ -4,16 +4,18 @@ import { parseApplicationArchiveJson } from './archive.js'
 import type { ApplicationArchivePublisher, ApplicationArchiveRuntimeProfile } from './archive.js'
 import type { ApplicationPreparationOptions } from './preparation.js'
 import { readApplicationPackageFile } from './archive-file.js'
+import { parseDistributionCatalogPolicy, type DistributionCatalogPolicy } from './distribution-catalog.js'
 
 /** Administrative trust comes from the host launcher, never an uploaded archive or HTTP request. */
 export interface ApplicationTrustPolicy {
+  readonly catalog?: DistributionCatalogPolicy
   readonly trustedPublishers: readonly ApplicationArchivePublisher[]
   readonly trustedAliases?: ApplicationPreparationOptions['trustedAliases']
 }
 const plain = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value) && Object.getPrototypeOf(value) === Object.prototype
 const invalid = (): never => { throw new Error('Invalid publisher trust policy') }
 export function parseApplicationTrustPolicy(value: unknown): ApplicationTrustPolicy {
-  if (!plain(value) || value.schemaVersion !== 1 || Object.keys(value).some(key => !['schemaVersion', 'publishers', 'applications'].includes(key)) || !Array.isArray(value.publishers) || value.publishers.length > 1024) return invalid()
+  if (!plain(value) || value.schemaVersion !== 1 || Object.keys(value).some(key => !['schemaVersion', 'publishers', 'applications', 'catalog'].includes(key)) || !Array.isArray(value.publishers) || value.publishers.length > 1024) return invalid()
   const seen = new Set<string>()
   const trustedPublishers = value.publishers.map(item => {
     if (!plain(item) || Object.keys(item).some(key => !['publisher', 'keyId', 'publicKey', 'appIds'].includes(key)) ||
@@ -43,7 +45,8 @@ export function parseApplicationTrustPolicy(value: unknown): ApplicationTrustPol
     }
     trustedAliases = Object.freeze(Object.fromEntries(entries))
   }
-  return Object.freeze({ trustedPublishers: Object.freeze(trustedPublishers), ...(trustedAliases ? { trustedAliases } : {}) })
+  const catalog = value.catalog === undefined ? undefined : parseDistributionCatalogPolicy(value.catalog)
+  return Object.freeze({ trustedPublishers: Object.freeze(trustedPublishers), ...(trustedAliases ? { trustedAliases } : {}), ...(catalog ? { catalog } : {}) })
 }
 export async function readApplicationTrustPolicy(path: string, signal?: AbortSignal): Promise<ApplicationTrustPolicy> {
   return parseApplicationTrustPolicy(parseApplicationArchiveJson(await readApplicationPackageFile(path, 1024 * 1024, signal)))

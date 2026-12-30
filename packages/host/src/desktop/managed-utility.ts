@@ -1,7 +1,11 @@
+import { fork } from 'node:child_process'
+import { accessSync, constants, realpathSync, statSync } from 'node:fs'
+import { isAbsolute } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { EventEmitter } from 'node:events'
 import { finished } from 'node:stream/promises'
 import type { ManagedRoleChild } from '../package-management/managed-process.js'
-import type { RpcMessage } from './rpc.js'
+import { rpcFailure, type RpcMessage } from './rpc.js'
 interface Utility {
   readonly stdout: NodeJS.ReadableStream | null
   readonly stderr: NodeJS.ReadableStream | null
@@ -33,4 +37,14 @@ export function adaptManagedDesktopUtility(utility: Utility): ManagedRoleChild {
     void Promise.allSettled([utility.stdout, utility.stderr].flatMap(stream => stream ? [finished(stream, { cleanup: true })] : [])).then(() => events.emit('close', code, null))
   })
   return events as unknown as ManagedRoleChild
+}
+
+/** Fix the runtime at launcher startup. Neither the renderer nor an app may choose an executable. */
+export function createDesktopNodeLauncher(executable: string, cwd: string) {
+  if (!isAbsolute(executable)) throw rpcFailure('invalid-startup')
+  const execPath = realpathSync(executable)
+  if (!statSync(execPath).isFile() || process.versions.electron && execPath === realpathSync(process.execPath)) throw rpcFailure('invalid-startup')
+  accessSync(execPath, constants.X_OK)
+  // The two processes may embed different V8 versions. The private role protocol uses JSON values.
+  return (entry: URL) => fork(fileURLToPath(entry), [], { execPath, cwd, stdio: ['ignore', 'pipe', 'pipe', 'ipc'], serialization: 'json', execArgv: [] })
 }

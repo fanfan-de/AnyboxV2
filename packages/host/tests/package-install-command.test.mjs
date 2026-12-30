@@ -133,3 +133,20 @@ test('invalid or untrusted offline commands cannot grant package trust or create
   const facts = await run(['installations', '--directory', env.packages])
   assert.deepEqual(facts.json.applications, [])
 })
+
+test('catalog commands require an explicit trusted source and cannot mix local authorization, paths, URLs or an endpoint', async t => {
+  const env = await fixture(t)
+  const options = ['--directory', env.packages, '--trust', env.policy]
+  const install = ['install', '--from-catalog', 'calculator', '--request-id', 'test-catalog']
+  for (const args of [
+    ['catalog', '--directory', env.packages], ['catalog', '--trust-local', ...options], [...install, '--directory', env.packages],
+    [...install, '--trust-local', ...options], [...install, '--version', 'latest', ...options],
+    [...install, '--endpoint', 'http://127.0.0.1:3000', ...options], ['install', '--from-catalog', 'https://site.test/app', '--request-id', 'test', ...options],
+  ]) {
+    const result = await run(args, true)
+    assert.equal(result.code, 1); assert.match(result.stderr, /invalid-input/)
+  }
+  await assert.rejects(access(env.packages), { code: 'ENOENT' })
+  const disabled = await run(['catalog', ...options], true)
+  assert.equal(disabled.code, 1); assert.match(disabled.stderr, /catalog-unavailable/)
+})

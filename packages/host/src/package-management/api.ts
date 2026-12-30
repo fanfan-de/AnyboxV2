@@ -20,7 +20,7 @@ const identityView = (identity: PackageIdentity) => ({ appId: identity.appId, ve
 /** Explicit browser projection: internal receipts, work anchors and local paths never cross HTTP. */
 export function packageFileInstallView(job: PackageFileInstall) {
   const code = typeof job.errorCode === 'string' && /^[a-z][a-z0-9-]{0,63}$/.test(job.errorCode) ? job.errorCode : null
-  return { id: job.id, requestId: job.requestId, filename: job.filename, sourceFormat: job.sourceFormat ?? 'archive', localTrust: job.localTrust ?? false, archiveDigest: job.archiveDigest, archiveSize: job.archiveSize,
+  return { id: job.id, requestId: job.requestId, ...(job.catalog ? { fromCatalog: true, catalog: { appId: job.catalog.appId, version: job.catalog.version, displayName: job.catalog.displayName } } : {}), filename: job.filename, sourceFormat: job.sourceFormat ?? 'archive', localTrust: job.localTrust ?? false, archiveDigest: job.archiveDigest, archiveSize: job.archiveSize,
     revision: job.revision, phase: job.phase, operationId: job.operationId, existingInstallation: job.existingInstallation, identity: job.identity ? identityView(job.identity) : null,
     error: code ? { code } : null, recovery: job.recovery ? { from: job.recovery.from, reason: job.recovery.reason } : null,
     createdAt: job.createdAt, updatedAt: job.updatedAt }
@@ -58,6 +58,9 @@ function apiError(error: unknown): never {
   const code = error && typeof error === 'object' && 'code' in error && typeof error.code === 'string' ? error.code : undefined
   if (code === 'invalid-input') throw failure(400, code)
   if (code === 'not-found') throw failure(404, code)
+  if (code === 'catalog-unavailable') throw failure(503, code)
+  if (code === 'catalog-invalid' || code === 'catalog-signature-invalid') throw failure(502, code)
+  if (code === 'catalog-incompatible' || code === 'catalog-stale') throw failure(409, code)
   if (code === 'archive-size-limit') throw failure(413, code)
   if (code === 'service-closing' || code === 'registry-corrupt') throw failure(503, code)
   if (code && ['product-busy', 'request-conflict', 'revision-conflict', 'operation-conflict', 'identity-conflict', 'transition-invalid', 'version-in-use', 'use-unavailable', 'reclamation-root-changed', 'reclamation-root-unavailable'].includes(code)) throw failure(409, code)
@@ -85,13 +88,35 @@ export async function handlePackageManagementApi(access: PackageManagementAccess
       const requestId = url.searchParams.has('requestId') ? identifier(url.searchParams.get('requestId')) : undefined
       const registry = access?.registry, installer = access?.installer
       const [view, jobs, activations] = await Promise.all([registry?.inspect(), installer ? installer.list() : registry ? registry.listFileInstalls() : Promise.resolve([]), access?.activation?.list() ?? Promise.resolve([])])
-      json(response, 200, { available: !!registry && !!installer, trustedPublisherCount: access?.trustedPublisherCount ?? 0,
+      json(response, 200, { available: !!registry && !!installer, ...(installer?.catalogAvailable ? { catalogAvailable: true } : {}), trustedPublisherCount: access?.trustedPublisherCount ?? 0,
         registryRevision: view?.revision ?? 0, browserLifecycleAvailable: !!access?.pages, lifecycleAvailable: access?.activation?.available ?? false,
         actual: (view?.actual ?? []).filter(value => value && typeof value === 'object' && value.snapshot && typeof value.snapshot === 'object' && value.usage).map(actualCatalogView),
         installations: (view?.applications ?? []).map(packageInstallationView), operations: jobs.filter(item => requestId === undefined || item.requestId === requestId).map(packageFileInstallView),
         activations: activations.filter(item => requestId === undefined || item.requestId === requestId).map(value => packageActivationView(value, access?.activation?.isPrepared?.(value.id) ?? false)) }); return
     }
     if (url.search) throw failure(400, 'invalid-input')
+    if (method === 'GET' && path === `${base}/catalog`) {
+      if (!access?.installer?.catalogAvailable) throw failure(503, 'catalog-unavailable')
+      const observer = new AbortController()
+      const stop = () => observer.abort()
+      response.once('close', stop)
+      try {
+        const signal = options.signal ? AbortSignal.any([observer.signal, options.signal]) : observer.signal
+        const result = await access.installer.refreshCatalog(signal)
+        if (!response.destroyed) json(response, 200, result)
+      } finally { response.removeListener('close', stop) }
+      return
+    }
+    if (method === 'POST' && path === `${base}/catalog/install`) {
+      const body = await requestObject(request, ['requestId', 'appId', 'version', 'archiveDigest'])
+      const requestId = identifier(body.requestId), appId = identifier(body.appId)
+      const { version, archiveDigest } = body
+      if (typeof version !== 'string' || !version || version.length > 256 || typeof archiveDigest !== 'string' ||
+          !/^[a-f0-9]{64}$/.test(archiveDigest)) throw failure(400, 'invalid-input')
+      if (!access?.installer?.catalogAvailable) throw failure(503, 'catalog-unavailable')
+      const { job } = await access.installer.installFromCatalog({ requestId, appId, version, archiveDigest })
+      json(response, 202, packageFileInstallView(job)); return
+    }
     const activation = access?.activation
     if (method === 'POST' && path === `${base}/activations`) {
       const input = activationIntent(await requestObject(request, ['requestId', 'expectedRegistryRevision', 'appIds', 'kind']))
@@ -129,6 +154,7 @@ export async function handlePackageManagementApi(access: PackageManagementAccess
       const length = request.headers['content-length']
       if (length !== undefined && (!/^\d+$/.test(length) || !Number.isSafeInteger(Number(length)) || Number(length) > maximumArchiveBytes)) throw failure(413, 'archive-size-limit')
       const job = await installer.get(id); if (!job) throw failure(404, 'not-found')
+      if (job.catalog) throw failure(409, 'request-conflict')
       if (length !== undefined && Number(length) !== job.archiveSize) throw failure(400, 'archive-size-mismatch')
       // IncomingMessage is the producer. A completed body stays accepted even if
       // the response observer disconnects; the installer owns cancellation/exit.

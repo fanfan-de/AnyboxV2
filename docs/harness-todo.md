@@ -90,7 +90,6 @@ H-02 依赖 H-01。命名计划写的是在 `run-state` 账本新增 v9，而该
 
 | 编号 | 事项 | 依据 |
 | --- | --- | --- |
-| D-01 | D2 在线分发：官方目录、缓存、目标选择、下载与重试 | [应用包设计：实施顺序](application-packages-design.md#12-实施顺序) |
 | D-02 | D3 更新及旧版迁移：Harness 从静态默认组合迁为按需安装的应用包，含多版本升级、数据门禁和兼容回退 | [应用包设计：实施顺序](application-packages-design.md#12-实施顺序) |
 | D-03 | 三平台宿主与独立应用包成品、自包含运行时、签名与公证；当前桌面打包只限 macOS arm64，Node 发行仍依赖目标机器安装 Node 和 npm 依赖。打包后的桌面版要有随包的 Node.js，才提供 Harness 的[工具脚本](code-mode-design.md#脚本运行时) | [当前实现与差距](runtime-roles-and-distribution.md#6-当前实现与差距)、[完成条件](runtime-roles-and-distribution.md#7-完成条件) |
 | D-04 | 宿主包管理在 Windows 与 Electron 下的后台 `prepare` 和独立角色启动限制。Harness 的原生 Windows worker 已可用，但不代表 Windows 已完成安装、生效、独立角色或卸载验收 | [与宿主包管理的区别](native-platform-support.md#与宿主包管理的区别) |

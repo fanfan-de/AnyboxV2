@@ -2,7 +2,7 @@
 
 [文档首页](README.md) · [发行与运行角色](runtime-roles-and-distribution.md) · [通用应用宿主](products-v1.md) · [应用接入](application-development.md)
 
-状态：2026-10-17 已实施 D0a 源码包与最小接入契约：npm workspaces、宿主/两个应用/既有共享库独立 Package、公共入口和依赖方向已落地。D0a 之后增加 [D0a.1 应用业务服务独立运行](application-standalone-services.md)：同一套应用业务装配既可由应用自己的入口启动，也可接入 Anybox；HTTP 和认证由各应用自己处理，不提取公共 HTTP 或认证模块。当前发行仍由 `distribution` 显式组合两个应用及原生适配。随后按[应用客户端业务独立归属](application-client-isolation.md)取消应用间共享业务层：各应用拥有自己的连接、凭据、配对、转发与管理界面，旧共享记录只读迁入。D0b 已完成基础能力按消费者装配、入口生命周期门禁和本机运行时加载验证；D1.1 已增加独立安装事实、操作账本和跨进程使用凭证基础，D1.2 已增加空宿主产物、完整签名应用包与只读验证/准备工具。D1.3 已将受管文件读取、签名验证、独立准备、不可变目录提交及显式恢复接到安装账本和本机管理入口，成功保留为已安装待生效。D1.4 已接入最小宿主的正式角色加载、版本交接和全部页面保护；D1.5 已接入本机卸载、代码回收及显式恢复，在线下载留作 D2，旧完整默认发行迁入由 D3 继续。文件安装或 selected 改变均不能解释为新代码已经运行。
+状态：2026-10-17 已实施 D0a 源码包与最小接入契约：npm workspaces、宿主/两个应用/既有共享库独立 Package、公共入口和依赖方向已落地。D0a 之后增加 [D0a.1 应用业务服务独立运行](application-standalone-services.md)：同一套应用业务装配既可由应用自己的入口启动，也可接入 Anybox；HTTP 和认证由各应用自己处理，不提取公共 HTTP 或认证模块。当前发行仍由 `distribution` 显式组合两个应用及原生适配。随后按[应用客户端业务独立归属](application-client-isolation.md)取消应用间共享业务层：各应用拥有自己的连接、凭据、配对、转发与管理界面，旧共享记录只读迁入。D0b 已完成基础能力按消费者装配、入口生命周期门禁和本机运行时加载验证；D1.1 已增加独立安装事实、操作账本和跨进程使用凭证基础，D1.2 已增加空宿主产物、完整签名应用包与只读验证/准备工具。D1.3 已将受管文件读取、签名验证、独立准备、不可变目录提交及显式恢复接到安装账本和本机管理入口，成功保留为已安装待生效。D1.4 已接入最小宿主的正式角色加载、版本交接和全部页面保护；D1.5 已接入本机卸载、代码回收及显式恢复，D2 已接入[应用中心](modules/package-management/installation.md#应用中心)，旧完整默认发行迁入由 D3 继续。文件安装或 selected 改变均不能解释为新代码已经运行。
 
 2026-10-17 补充完整生命周期目标：宿主负责下载、校验、安装、使版本生效、打开运行、关闭和卸载；应用自己负责业务初始化、业务准入、取消、资源清理和数据迁移。两层状态图及生命周期契约以[宿主目标生命周期](products-v1.md#目标生命周期)为准；本文件第 2 节逐项对照当前代码，第 12 节给出实施依赖与验收顺序。目标状态图不等于当前 Products 枚举，D1.1 的实际契约见第 6.3 节。
 
@@ -67,7 +67,7 @@ Anybox 是应用的安装和承载平台。只安装宿主时，用户可以查�
 | 宿主与应用业务分离 | **已实现基础边界**：[host](../packages/host/src/index.ts) 不导入具体应用；[独立服务](application-standalone-services.md)与[私有连接](application-client-isolation.md)由应用拥有 | D0b 已通过通用 Activity 协调全部应用的桌面保护；后续包管理继续保持该边界 |
 | 应用身份与注册 | **D1.4 已接正式加载**：[加载器](../packages/host/src/package-management/loader.ts)消费确切身份/快照，导入前持锚并重验签名、资源和运行条件；纯注册不打开业务 | 默认完整 distribution 组合保留，旧发行迁入在 D3；损坏隔离、兼容与信任失败分别报告 |
 | 按需能力与提供方 | **D0b 已实现**：[提供方管理](../packages/host/src/applications/providers.ts)执行 SemVer 选择、版本固定、相交资源协调和最后消费者退出；默认目录工厂延迟创建，应用按快照降级 | D1 增加安装版本使用凭证和生产快照；宿主自用 SQL 已作为常驻消费者保留 |
-| 下载与在线目录 | **缺失**：[运行管理 API](../packages/host/src/products-api.ts)仍只有查询和 open/stop/retry，D1.3 包管理入口仅接本地文件 | D2 接入受信目录、版本/平台选择、受管下载、摘要校验、重试、取消和离线回退 |
+| 下载与在线目录 | **D2 已接入**：[应用中心](modules/package-management/installation.md#应用中心)由同一安装器管理 | 发行方需配置受信站点和公钥，正式站点发布单独验收 |
 | 本地包读取、验证与安装 | **D1.3 已实现**：[安装器](../packages/host/src/package-management/installer.ts)先登记再接收字节，接入签名校验、独立准备、不可变目录提交和已安装待生效登记；提供本机管理与 CLI | Electron/Windows 后台工厂准备仍报告运行时不可用，不静默跳过；当前 macOS Node 验收不扩大为跨平台成品 |
 | 安装记录与操作恢复 | **D1.4 已接批次交接**：[注册库](../packages/host/src/package-management/component.ts) v4 保留 v3 生效批次与文件任务，增加显式 remove 和 reclaiming，旧 JSON 缺省归一 activate | 查询不重放；resume 显式重建准入保护，旧使用实际退出后才继续，未知结果保留恢复 |
 | 已安装待生效与版本切换 | **D1.4 已接最小宿主**：[生效组件](../packages/host/src/package-management/activation.ts)和[父监督器](../packages/host/src/package-management/managed-process.ts)协调安全重启、单写交接与全部角色 ready | 新装保持关闭；actual 与 selected/pending 分开；旧全量默认桌面不因此完成 D3 迁入 |
@@ -79,7 +79,7 @@ Anybox 是应用的安装和承载平台。只安装宿主时，用户可以查�
 | 卸载及保留数据 | **D1.5 已接入**：显式 remove 批次协调全部角色及页面，逐版本排他回收；HTTP、在线 CLI 和管理界面只在 completeRemoval 后报告卸载 | 默认保留数据，独立使用者阻塞；部分失败保留 reclaiming/原批次恢复，其他应用位置保留；不改变远端服务 |
 | host-only 与独立应用产物 | **D1.2 目录产物已实现**：[构建工具](../scripts/build-application-artifacts.mjs)生成独立空宿主和两个完整签名 `.anybox-app`；默认 [distribution](../packages/distribution/package.json)仍保留静态组合 | Node/Electron 运行时当前外部提供；D4 完成三平台正式成品、自包含无头运行时及服务管理 |
 
-当前基础验证入口为 [源码边界](../tests/application-boundaries.test.mjs)、[宿主行为](../tests/application-host.test.mjs)、[控制竞争](../tests/product-control-races.test.mjs)、[界面工作区](../tests/application-workspace.test.mjs)、[桌面角色](../tests/desktop-role-entrypoints.test.mjs)和[独立服务隔离](../tests/application-standalone-isolation.test.mjs)。D1.3 的安装与恢复另有[账本测试](../packages/host/tests/package-install-ledger.test.mjs)、[文件安装测试](../packages/host/tests/package-installer.test.mjs)和[准备资源测试](../packages/host/tests/package-preparation-lifetime.test.mjs)；D1.4 新增加载、批次交接、独立角色、全部页面保护及稳定代理测试；在线下载与卸载随对应阶段继续验证。
+当前基础验证入口为 [源码边界](../tests/application-boundaries.test.mjs)、[宿主行为](../tests/application-host.test.mjs)、[控制竞争](../tests/product-control-races.test.mjs)、[界面工作区](../tests/application-workspace.test.mjs)、[桌面角色](../tests/desktop-role-entrypoints.test.mjs)和[独立服务隔离](../tests/application-standalone-isolation.test.mjs)。D1.3 的安装与恢复另有[账本测试](../packages/host/tests/package-install-ledger.test.mjs)、[文件安装测试](../packages/host/tests/package-installer.test.mjs)和[准备资源测试](../packages/host/tests/package-preparation-lifetime.test.mjs)；D1.4 新增加载、批次交接、独立角色、全部页面保护及稳定代理测试；在线分发和卸载的验证见[包管理手册](modules/package-management/README.md)。
 
 ## 3 应用包与运行角色
 
@@ -392,7 +392,7 @@ Agent 可以在项目内直接写可运行的纯界面 JavaScript、清单和资
 
 所有使用包的角色进程都在导入代码前取得确切版本的使用锁或凭证。从管理者选择快照到子进程接管之间必须连续持有，不能留下回收空窗；未登记、已撤销或修订失效的快照不能启动。回收方取得对应版本的排他锁后再次复核没有使用者，才允许删除。worker 和系统服务也在这个范围内，不能只依据客户端 Products 状态回收包。无法确认退出时保留版本并报告阻塞。
 
-包管理是新增的真实资源所有者，负责排他注册库、暂存、下载、安装操作和版本回收。D1.1 已按注册库和使用证明边界增加实际 Nya 组件；签名验证、兼容判断、清单解析和恢复决策保留为纯函数，下载来源和文件系统操作使用可替换提供方。D1.2 已增加归档纯校验器、临时准备进程与构建工具，不另计 Nya 组件；D1.3 增加实际 `host-package-installer`，拥有受管字节、文件和恢复流程。D1.4 增加实际 `host-package-activation`，注入注册库、Products 与 Activity；加载器、固定 bootstrap、稳定代理及页面协调是其内部受信辅助实现，不另计组件。未实施的在线下载器及卸载职责不预建组件或空目录。
+包管理是新增的真实资源所有者，负责排他注册库、暂存、下载、安装操作和版本回收。D1.1 已按注册库和使用证明边界增加实际 Nya 组件；签名验证、兼容判断、清单解析和恢复决策保留为纯函数，下载来源和文件系统操作使用可替换提供方。D1.2 已增加归档纯校验器、临时准备进程与构建工具，不另计 Nya 组件；D1.3 增加实际 `host-package-installer`，拥有受管字节、文件和恢复流程。D1.4 增加实际 `host-package-activation`，注入注册库、Products 与 Activity；加载器、固定 bootstrap、稳定代理及页面协调是其内部受信辅助实现，不另计组件。目录发现与下载由安装器持有，卸载协调由生效组件持有。
 
 ### 6.2 分开表达状态
 
@@ -459,7 +459,7 @@ Agent 可以在项目内直接写可运行的纯界面 JavaScript、清单和资
 
 含独立 worker 的包须声明签名 `lifecycleVersion: 1`。运行期 `startRole` 只启动同一包声明的 Computer worker main，调用必须属于存活的应用运行入口；父子 usage 连续交接后转为独立所有权，关闭宿主不停止它。其协议、数据、附着和凭据仍归应用。旧 worker 包可验证/保留安装，但正式加载要求升级；当前独立启动只支持 Unix Node。
 
-全部相关进程的 Products 控制、业务 guard 与所有同源页面一并保护。prepare、全部页面 guard 后的当前 protected 回执、界面真实 dispose、commit 和实际 role ready 是不同事实；耐久 prepared 阶段不能独自授权界面清理。任何页面草稿或未知退出保留待生效。恢复先显式重新保护，再在旧使用退出证明完整后继续交接，不自动重放未知启动或业务副作用。完整契约见[正式加载与生效](modules/package-management/activation.md)。旧默认完整发行仍保留，D3 再迁入；D1.5 已接卸载及代码回收；D2 在线下载及其他平台成品继续单列。
+全部相关进程的 Products 控制、业务 guard 与所有同源页面一并保护。prepare、全部页面 guard 后的当前 protected 回执、界面真实 dispose、commit 和实际 role ready 是不同事实；耐久 prepared 阶段不能独自授权界面清理。任何页面草稿或未知退出保留待生效。恢复先显式重新保护，再在旧使用退出证明完整后继续交接，不自动重放未知启动或业务副作用。完整契约见[正式加载与生效](modules/package-management/activation.md)。旧默认完整发行仍保留，D3 再迁入；D1.5 已接卸载及代码回收；D2 在线下载复用同一生效流程，其他平台成品继续单列。
 
 ### 6.7 D1.5 的本机卸载、版本回收与恢复
 
@@ -527,13 +527,13 @@ Agent 可以在项目内直接写可运行的纯界面 JavaScript、清单和资
 
 D1.4 增加 `/activations` 的 prepare、原 ID 查询、commit、cancel 和显式 resume，以及 `/pages/:pageId/events|ack` 的所有同源页面保护。D1.5 原端点新增显式 kind remove、非空 appIds、reclaiming 及原批次卸载恢复；省略 kind 仍为 activate，绝不把应用列表或指针变更当作删除授权。状态增加 registryRevision、管理者/页面协调可用性、安全 actual 代次与批次结果。202 不代表角色完成，丢响应只查原 ID；具体字段见[生效手册](modules/package-management/activation.md)。
 
-下表同时包含已接入能力与后续目标；D1.3 已接本地文件，D1.4 已接应用更改、角色就绪及显式恢复，D1.5 已接本机卸载与回收；在线安装仍待 D2。
+下表同时包含已接入能力与后续目标；D1.3 已接本地文件，D1.4 已接应用更改、角色就绪及显式恢复，D1.5 已接本机卸载与回收；D2 已接入[在线安装](modules/package-management/installation.md#本机管理入口与-cli)。
 
 | 操作 | 输入或结果 |
 | --- | --- |
 | 查询目录 | 官方来源、应用版本、目标平台、兼容范围、下载大小及缓存时间 |
 | 查询本机安装 | 安装版本、待激活版本、各角色实际版本和失败原因 |
-| 在线安装 | 受信来源 ID、appId、版本、平台和幂等请求 ID |
+| 在线安装 | appId、版本、归档摘要和幂等请求 ID，宿主固定来源和平台 |
 | 文件安装 | 用户选择的包字节流及幂等请求 ID |
 | 应用更改 | 安装快照修订号及操作 ID，拒绝过期选择 |
 | 卸载（D1.5 已接） | 显式 kind remove、非空 appIds、请求 ID 和预期注册库修订，删除各 app 全部未 removed 版本，默认保留数据 |
@@ -545,7 +545,7 @@ API 不接收任意下载 URL、服务端磁盘路径或执行命令。桌面用
 
 首期远端设备安装通过其本机 CLI 或管理入口执行，客户端不提供一键远端推送。D1.3 已提供 `anybox-host install <file> --directory <root> --trust <policy> --request-id <id>` 及 `operations`、`installations`、`cancel`、`recover`；文件路径只在运行 CLI 的设备解析，离线取得同一单写所有权，运行中的管理者占用时拒绝。D1.4 在线 CLI `apply --endpoint <显式回环origin> --request-id <id> [--app <id> ...]` 和 `activation <id> --endpoint <origin> [--action inspect|resume|cancel]` 调用现有管理者，不另开写入者。它只接受 HTTP 127.0.0.1/[::1] 的根 origin，拒绝远端、凭据、路径和重定向；一次请求后只观察原 ID，未知结果不重发 mutation。D1.5 在线 `uninstall <appId> --endpoint <origin> --request-id <id>` 复用相同 prepare/commit/观察流程，恢复沿用 activation 原 ID；默认保留数据，没有离线删除或远端推送。旧默认组合命令与帮助保持兼容。
 
-“应用管理”从宿主悬浮菜单进入，使用独立原生 dialog，保留当前应用挂载和草稿。当前提供已安装版本、待生效与实际阻塞原因，“安装应用”按需展开本地文件夹及归档选择；后续在线目录增加可安装内容，下载失败不覆盖旧版运行状态。未安装应用不占据悬浮菜单应用入口；安装并激活目录后才出现入口。所有界面关闭时仍保留现有空白挂载区域和悬浮菜单。
+“应用管理”从宿主悬浮菜单进入，使用独立原生 dialog，保留当前应用挂载和草稿。当前提供已安装版本、待生效与实际阻塞原因，“安装应用”按需展开本地文件夹及归档选择；配置可信目录后同时展示本平台可安装内容，下载失败不覆盖旧版运行状态。未安装应用不占据悬浮菜单应用入口；安装并激活目录后才出现入口。所有界面关闭时仍保留现有空白挂载区域和悬浮菜单。
 
 更新界面显示会重启的本机服务、受影响应用和阻塞工作；用户未保存的内容阻止重载。目录不可用时，已安装应用和本地文件安装继续可用。目录缓存只提供发现信息，不承担安装事实或代码信任。
 
@@ -579,7 +579,7 @@ Computer worker 可独立于桌面继续运行；升级宿主前需确认其固�
 
 ## 11 实现调整清单
 
-下表链接当前源码。D0b 已完成静态目录内按消费者装配、能力门禁和生命周期保护；D1.4 已接动态安装快照与代码版本生效，D1.5 已接入卸载回收及原批次恢复；D2 下载及 D3 默认发行迁入仍有独立实施和验收。
+下表链接当前源码。D0b 已完成静态目录内按消费者装配、能力门禁和生命周期保护；D1.4 已接动态安装快照与代码版本生效，D1.5 已接入卸载回收及原批次恢复；D2 已接入在线下载，D3 默认发行迁入另行验收。
 
 | 范围 | 当前主要位置 | 调整内容 |
 | --- | --- | --- |
@@ -600,7 +600,7 @@ Computer worker 可独立于桌面继续运行；升级宿主前需确认其固�
 
 ## 12 实施顺序
 
-本节按依赖推进，未标“已实施”的阶段均为待完成计划。先完成通用生命周期与消费者边界，再建立本地包的安装、打开、关闭和卸载闭环，在线下载复用该闭环。既有业务服务独立运行和连接隔离继续保持，不以实现包管理为由重新提取应用业务层。
+本节列出技术依赖和阶段范围，未标“已实施”的阶段均为待完成计划。D1 之后的交付顺序与验收见[发行与服务器部署计划](anybox-distribution-plan.md)。先用本地包验证 D4 的无界面运行路径，及早发现对客户端进程和桌面登录环境的依赖。D2 在线下载复用本地安装流程，正式平台发行仍在 D3 迁移验证后完成。既有业务服务独立运行和连接隔离继续保持。
 
 | 阶段 | 交付内容 | 完成条件 |
 | --- | --- | --- |
@@ -609,7 +609,7 @@ Computer worker 可独立于桌面继续运行；升级宿主前需确认其固�
 | D0a.2 客户端业务独立归属（已实施） | 移除应用间共享连接包；各应用私有连接、凭据、配对、转发、管理 UI 与启停 | 旧共享数据只读迁入；按应用独立改删与实际退出；其他应用不要求 Harness |
 | D0b 生命周期接入与基础能力按需装配（已实施） | 明确入口就绪、可关闭、准入冻结、实际退出和失败语义；完成基础能力按消费者装配及真实平台加载实验 | 空宿主与纯界面样例不初始化业务 SQL/设备/密钥/后台；基础提供方缺失、降级和退出通过；Nya 实例无重复；宿主只读取通用保护结果 |
 | D1 本地包闭环 | 依次完成下列 D1.1–D1.5：账本与版本归属、独立产物与校验、本地安装、受控生效及启闭、卸载保留数据 | 无源码/npm 安装；坏包拒绝；故障恢复和代码使用锁有效；新装默认关闭；同进程其他应用与草稿受保护 |
-| D2 在线分发 | 官方目录、缓存、目标选择、下载与重试 | 相同包通过在线/文件安装得到相同事实；离线仍可使用已安装应用和导入包 |
+| D2 在线分发（已实施） | 官方目录、缓存、目标选择、下载与重试 | 相同包通过在线/文件安装得到相同事实；离线仍可使用已安装应用和导入包 |
 | D3 更新及旧版迁移 | 入口与能力兼容、提供方版本冲突、数据门禁、完整发行迁入 | 忙碌拒绝、跨进程版本固定、崩溃恢复及有依据的回退通过，旧连接/凭据/事务不变 |
 | D4 平台及无头发行 | 正式签名、公证、Windows/Linux 产物、随包无头运行时与系统服务协调 | 按声明能力分别记录安装、运行和清理验收；平台缺失不被包格式掩盖 |
 
@@ -639,7 +639,7 @@ D1.4 最终 `npm run check`：1816 项测试，1802 通过、14 跳过、0 失�
 
 D1.5 最终 `npm run check` 通过：1867 项测试，1853 通过、14 跳过、0 失败、0 取消（约 164 秒），相对 D1.4 新增 51 项。覆盖全版本卸载、角色/页面保护、部分回收恢复、同身份重装默认关闭、原根身份栅栏及回收并发控制；macOS arm64 最小 Electron 的实际草稿拒绝、真实 dispose、卸载后工作区清理通过。完整应用包与实际命令范围见[阶段验收](harness-server-plan.md#d15-卸载与代码回收2026-10-18)。D2 下载及 D3 默认发行迁入继续单列。
 
-D1 验收完成后，D2 才增加在线目录和下载。目录只负责发现，下载和本地文件输入使用同一验证、安装、生效与卸载流程；重试、取消和离线保留能力共同验收。不能先用下载按钮替代真实安装，也不能把卸载实现为仅移出菜单或删除 desired_enabled。
+D2 的[应用中心](modules/package-management/installation.md#应用中心)和[目录构建](modules/package-management/archives.md#发布应用目录)已接入。实际验收范围见[第二轮记录](anybox-distribution-plan.md#五轮交付)。
 
 D3 完善多版本升级、旧完整发行迁入及兼容回退；首次安装所需的完整性、单写、版本使用锁、故障恢复和实际退出等待必须在 D1 具备。D4 完成真实平台成品与无头服务管理；原生加载、ABI 和签名可行性实验在 D0b/D1.2 提前开展，不能等所有流程完成后才验证基本加载条件。
 
