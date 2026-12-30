@@ -86,6 +86,8 @@ export interface PackageFileInstall {
 export interface PackageEntrySelection {
   readonly package: PackageIdentity
   readonly entry: 'client' | 'execution' | 'computer-worker' | 'web'
+  /** Present only on single-application, on-demand execution snapshots. */
+  readonly serviceId?: string
   /** Backend target is separate from installation. Interface-only entries omit it. */
   readonly desiredEnabled?: boolean
 }

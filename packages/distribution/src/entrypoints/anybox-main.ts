@@ -8,6 +8,8 @@ import { runNodeCli } from '@anybox/application-api/cli-node'
 import { harnessCliRegistration } from '@anybox/app-harness/cli/registration'
 
 const usage = `Usage: anybox <role> [arguments]
+  host [command]                 Run the application host or manage its installed packages
+  migrate-desktop                Prepare the original desktop profile for installed applications
   client                         Start only the client service
   harness-server [serve]         Start only the harness server
   harness-server init [name]     Initialize server access
@@ -16,17 +18,48 @@ const usage = `Usage: anybox <role> [arguments]
 Use --help after a role to show this help without starting services.
 `
 
+const migrationUsage = `Usage: anybox migrate-desktop --user-data <folder> --profile development|packaged
+       --trust <policy> --harness <archive> --personal-agent <archive>
+
+Stop the original desktop first. Verify both signed packages and retain the existing
+profile. Apply the pending versions through the managed Host after migration.
+`
+
 export const legacyRoles = ['client', 'harness-server', 'computer-worker'] as const
 /** Explicit composition only. Installed package CLI discovery requires durable usage ownership. */
-export const applicationClis = registerApplicationClis([harnessCliRegistration], legacyRoles)
-const roleMetadata: readonly ApplicationCliRegistration[] = legacyRoles.map(name => ({ contractVersion: 1, appId: `anybox-role-${name}`,
-  command: { name, description: `Compatibility role; run anybox ${name} --help` },
-  load: async () => ({ async execute() { throw cliFailure('invalid-arguments', 'Place the compatibility role first, followed by its original arguments', cliExit.usage) } }),
+export const applicationClis = registerApplicationClis([harnessCliRegistration], [...legacyRoles, 'host', 'migrate-desktop'])
+const roleMetadata: readonly ApplicationCliRegistration[] = [...legacyRoles, 'host', 'migrate-desktop'].map(name => ({ contractVersion: 1, appId: `anybox-role-${name}`,
+  command: { name, description: `Run anybox ${name} --help` },
+  load: async () => ({ async execute() { throw cliFailure('invalid-arguments', 'Place the command first, followed by its arguments', cliExit.usage) } }),
 }))
+
+async function migrate(args: readonly string[]) {
+  if (args.length === 1 && ['--help', '-h'].includes(args[0]!)) { process.stdout.write(migrationUsage); return }
+  const keys = ['--user-data', '--profile', '--trust', '--harness', '--personal-agent']
+  const params = new Map<string, string>()
+  for (let i = 0; i < args.length; i += 2) {
+    const name = args[i]!, value = args[i + 1]
+    if (!keys.includes(name) || params.has(name) || !value?.trim() || value.startsWith('--')) throw new Error(migrationUsage)
+    params.set(name, value)
+  }
+  const profile = params.get('--profile')
+  if (params.size !== keys.length || profile !== 'development' && profile !== 'packaged') throw new Error(migrationUsage)
+  const controller = new AbortController()
+  const stop = () => controller.abort()
+  process.on('SIGINT', stop); process.on('SIGTERM', stop)
+  try {
+    const { migrateDesktopApplications } = await import('../desktop/migration.js')
+    const result = await migrateDesktopApplications({ profile, userData: params.get('--user-data')!, trustPolicyPath: params.get('--trust')!,
+      archives: { agent: params.get('--harness')!, 'personal-agent': params.get('--personal-agent')! }, signal: controller.signal })
+    process.stdout.write(JSON.stringify(result) + '\n')
+  } finally { process.off('SIGINT', stop); process.off('SIGTERM', stop) }
+}
 
 /** Select a role before importing its runtime or any native dependencies. */
 export async function main(args: readonly string[] = process.argv.slice(2)): Promise<void> {
   const [role, ...rest] = args
+  if (role === 'host') return (await import('@anybox/host/main')).main(rest)
+  if (role === 'migrate-desktop') return migrate(rest)
   if (!legacyRoles.includes(role as typeof legacyRoles[number])) {
     const version = (createRequire(import.meta.url)('../../package.json') as { version: string }).version
     process.exitCode = await runNodeCli(args, [...roleMetadata, ...applicationClis], { version, description: `Anybox application CLI.\n\nLegacy roles:\n${usage}` })

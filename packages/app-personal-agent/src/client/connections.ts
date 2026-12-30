@@ -17,7 +17,7 @@ export interface ConnectionLease { readonly connection: Connection; readonly tok
 /** Trusted desktop callbacks. Tokens never appear in the public pairing projection. */
 export interface DesktopLocalPairingOptions {
   /** Read-only: undefined means the desktop has not started a local server. */
-  getLocal(signal: AbortSignal): Promise<{ readonly endpoint: string; readonly instanceId: string } | undefined>
+  getLocal(signal: AbortSignal): Promise<{ readonly endpoint: string; readonly instanceId: string; readonly generation?: string } | undefined>
   /** Called only by an explicit retry/start action, never by bootstrap or status reads. */
   start?(signal: AbortSignal): Promise<void>
   issue(signal: AbortSignal): Promise<string>
@@ -35,9 +35,10 @@ export interface ConnectionsPort {
   list(): Promise<readonly Connection[]>
   save(input: ConnectionInput, signal?: AbortSignal): Promise<Connection>
   remove(id: string, revision: number): Promise<void>
-  acquire(id: string): Promise<ConnectionLease>
+  acquire(id: string, signal?: AbortSignal): Promise<ConnectionLease>
   check(id: string, signal?: AbortSignal): Promise<InstanceInfo>
   localStatus(): LocalPairingStatus
+  inspectLocal(signal: AbortSignal): Promise<LocalPairingStatus>
   retryLocal(signal?: AbortSignal): Promise<LocalPairingStatus>
 }
 const migrations: readonly StorageMigration[] = [{ version: 1, up(tx) {
@@ -45,6 +46,20 @@ const migrations: readonly StorageMigration[] = [{ version: 1, up(tx) {
   tx.execute('CREATE TABLE personal_agent_client_credential_intents (id TEXT PRIMARY KEY)')
   tx.execute('CREATE TABLE personal_agent_client_local_connection (slot INTEGER PRIMARY KEY CHECK(slot=1), connection_id TEXT NOT NULL, instance_id TEXT NOT NULL)')
 } }]
+// The offline distribution migration may check the prior local binding. Only
+// this application interprets its current and historical connection tables.
+export function readLocalInstanceBinding(storage: LocalStoragePort, signal: AbortSignal) {
+  return storage.read(reader => {
+    for (const table of ['personal_agent_client_local_connection']) {
+      if (!reader.get("SELECT name FROM sqlite_master WHERE type='table' AND name=?", [table])) continue
+      const row = reader.get(`SELECT instance_id FROM ${table} WHERE slot=1`)
+      if (!row) return undefined
+      if (typeof row.instance_id !== 'string' || !row.instance_id) throw hostFailure('invalid-instance', 409)
+      return row.instance_id
+    }
+    return undefined
+  }, signal)
+}
 export function connectionEndpoint(value: string): string {
   try {
     const url = new URL(value)
@@ -87,6 +102,20 @@ export function createConnectionsComponent(options: ClientConnectionsOptions = {
     // Launcher-issued tokens of the local connection, by connection id. They belong to this component
     // generation only: never written to the system Vault or SQLite, and issued again after a restart.
     const localTokens = new Map<string, string>()
+    const lifetime = new AbortController()
+    let generation: string | undefined
+    // A loopback port can be reused. A saved instance and endpoint alone cannot
+    // authorize forwarding a memory-only token to a later service generation.
+    const currentLocal = async (record: Stored, signal?: AbortSignal) => {
+      if (!generation || !localTokens.has(record.id)) return true
+      const active = signal ? AbortSignal.any([signal, lifetime.signal]) : lifetime.signal
+      const target = await options.localPairing!.getLocal(active)
+      active.throwIfAborted()
+      if (target?.generation === generation && target.instanceId === record.instanceId && connectionEndpoint(target.endpoint) === record.endpoint) return true
+      localTokens.delete(record.id)
+      local = Object.freeze({ enabled: true, state: 'disabled', instanceId: null, connectionId: null })
+      return false
+    }
     const track = <T>(work: () => Promise<T>): Promise<T> => {
       if (!accepting) return Promise.reject(hostFailure('service-unavailable', 503))
       const result = work(); pending.add(result)
@@ -111,9 +140,9 @@ export function createConnectionsComponent(options: ClientConnectionsOptions = {
       if (!row) throw hostFailure('not-found', 404)
       return JSON.parse(String(row.record)) as Stored
     }
-    const tokenFor = async (record: Stored) => {
+    const tokenFor = async (record: Stored, signal?: AbortSignal) => {
       const held = localTokens.get(record.id)
-      if (held) return held
+      if (held && await currentLocal(record, signal)) return held
       // The local connection has no stored credential; without this generation's pairing it is unavailable.
       const ref = record.credentialRef
       if (!ref) throw hostFailure('connection-unavailable', 503)
@@ -140,7 +169,9 @@ export function createConnectionsComponent(options: ClientConnectionsOptions = {
         const endpoint = connectionEndpoint(input.endpoint)
         const { previous, token } = await queue(async () => {
           const previous = input.id ? await get(input.id) : undefined
-          return { previous, token: input.token ?? (previous ? await tokenFor(previous) : '') }
+          // Only trusted pairing may move a launcher credential to a new loopback port.
+          if (previous && previous.endpoint !== endpoint && ownedInstanceId === undefined && !input.token) throw hostFailure('invalid-token')
+          return { previous, token: input.token ?? (previous ? await tokenFor(previous, signal) : '') }
         })
         if (previous && previous.revision !== input.expectedRevision) throw hostFailure('conflict', 409)
         if (!/^[0-9a-f-]{36}\.[A-Za-z0-9_-]{43}$/.test(token)) throw hostFailure('invalid-token')
@@ -180,7 +211,7 @@ export function createConnectionsComponent(options: ClientConnectionsOptions = {
       })
     const retainLocal = (connection: Connection, signal: AbortSignal) => queue(async () => {
       if ((await get(connection.id)).revision !== connection.revision) throw hostFailure('conflict', 409)
-      const token = await tokenFor(await get(connection.id))
+      const token = await tokenFor(await get(connection.id), signal)
       signal.throwIfAborted()
       await db.transaction(tx => {
         tx.execute('INSERT INTO personal_agent_client_local_connection VALUES(1,?,?) ON CONFLICT(slot) DO UPDATE SET connection_id=excluded.connection_id, instance_id=excluded.instance_id', [connection.id, connection.instanceId])
@@ -210,6 +241,7 @@ export function createConnectionsComponent(options: ClientConnectionsOptions = {
         // token is issued per component generation and held in memory; the system Vault is never read or
         // written, so a locked or missing credential store cannot block the local connection.
         let current = previous, saved: Connection | undefined
+        if (previous && generation !== target.generation) localTokens.delete(previous.id)
         held = previous && localTokens.get(previous.id)
         if (current && held) {
           try {
@@ -231,6 +263,7 @@ export function createConnectionsComponent(options: ClientConnectionsOptions = {
           issued = await pair.issue(signal); signal.throwIfAborted()
           saved = await save(current ? { ...current, endpoint, token: issued, expectedRevision: current.revision } : { name: '本机', endpoint, token: issued }, signal, target.instanceId)
           committed = true
+          generation = target.generation
           await retainLocal(saved, signal)
         }
         local = Object.freeze({ enabled: true, state: 'ready', instanceId: target.instanceId, connectionId: saved.id, connectionRevision: saved.revision })
@@ -264,9 +297,13 @@ export function createConnectionsComponent(options: ClientConnectionsOptions = {
     }
     const service: ConnectionsPort = {
       list: () => queue(async () => (await db.read(r => r.all('SELECT record FROM personal_agent_client_connections ORDER BY id'))).map(row => view(JSON.parse(String(row.record))))),
-      acquire: id => queue(async () => { const record = await get(id); return { connection: view(record), token: await tokenFor(record) } }),
+      acquire: (id, signal) => queue(async () => { const record = await get(id); return { connection: view(record), token: await tokenFor(record, signal) } }),
+      inspectLocal: signal => queue(async () => {
+        if (local.state === 'ready' && local.connectionId && generation) await currentLocal(await get(local.connectionId), signal)
+        return local
+      }),
       check: (id, signal) => track(async () => {
-        const lease = await service.acquire(id)
+        const lease = await service.acquire(id, signal)
         if (!accepting) throw hostFailure('service-unavailable', 503)
         const info = await inspect(lease.connection.endpoint, lease.token, signal)
         if (info.instanceId !== lease.connection.instanceId) throw hostFailure('instance-mismatch', 409)
@@ -284,7 +321,7 @@ export function createConnectionsComponent(options: ClientConnectionsOptions = {
       }),
     }
     await cleanup()
-    ctx.effect(() => async () => { accepting = false; for (const controller of controllers) controller.abort(); await Promise.allSettled([...pending]); await tail; localTokens.clear(); await vault?.close() }, 'cancel and join Personal Agent connection operations')
+    ctx.effect(() => async () => { accepting = false; lifetime.abort(); for (const controller of controllers) controller.abort(); await Promise.allSettled([...pending]); await tail; localTokens.clear(); await vault?.close() }, 'cancel and join Personal Agent connection operations')
     ctx.provide(connectionsServiceKey, service)
     // Bootstrap is owned by this component generation and never holds up application readiness.
     if (options.localPairing) void Promise.resolve().then(() => pairLocal(undefined, false)).catch(() => {})

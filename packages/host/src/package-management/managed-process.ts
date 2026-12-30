@@ -1,4 +1,5 @@
-import { fork } from 'node:child_process'
+import { lstat } from 'node:fs/promises'
+import { fork, type ChildProcess } from 'node:child_process'
 import type { Readable } from 'node:stream'
 import { randomBytes, randomUUID } from 'node:crypto'
 import { resolve } from 'node:path'
@@ -6,7 +7,9 @@ import { fileURLToPath } from 'node:url'
 import { createPrivateRpc, rpcFailure } from '../desktop/rpc.js'
 import { captureCommand, identifier, identity, identityKey } from './domain.js'
 import type { ManagedRoleReady, ManagedRoleStart } from './managed-protocol.js'
-import type { PackageActivationLaunch, PackageUseCredential } from './port.js'
+import { managedApplicationConfigPath } from './paths.js'
+import { isServiceId, type ServiceOperation } from './service.js'
+import type { PackageActivationLaunch, PackageIdentity, PackageUseCredential } from './port.js'
 import { startManagedRoleProxy } from './role-proxy.js'
 import { readApplicationTrustPolicy, currentApplicationRuntimeProfile } from './policy.js'
 import { acquirePackageUsageLock } from './usage-locks.js'
@@ -15,7 +18,12 @@ import { captureApplicationChannelPayload } from './channel-payload.js'
 
 type Role = ManagedRoleStart['role']
 type Rpc = ReturnType<typeof createPrivateRpc>
+interface ServiceSlot { readonly appId: string; readonly serviceId: string }
+function roleKey(role: Role, service?: ServiceSlot): string {
+  return service ? `service:${service.appId}:${service.serviceId}` : role
+}
 interface OwnedRole {
+  readonly service?: ServiceSlot
   readonly role: Role
   readonly generation: string
   readonly child: ManagedRoleChild
@@ -49,13 +57,14 @@ export interface ManagedApplicationHostOptions {
   readonly clientEntry?: URL
   readonly roleEntry?: URL
   readonly createChild?: (entry: URL, role: Role) => ManagedRoleChild
+  readonly createIndependentChild?: (entry: URL) => ChildProcess
   readonly incomingTransportSecret?: string
 }
 export interface ManagedApplicationHostState {
   readonly phase: 'starting' | 'ready' | 'restarting' | 'recovery-required' | 'failed' | 'closing' | 'closed'
   readonly activationId: string | null
   readonly errorCode: string | null
-  readonly roles: readonly { readonly role: Role; readonly generation: string; readonly ready: boolean; readonly exited: boolean }[]
+  readonly roles: readonly { readonly role: Role; readonly appId?: string; readonly serviceId?: string; readonly generation: string; readonly ready: boolean; readonly exited: boolean }[]
 }
 export interface ManagedApplicationHost {
   readonly url: string
@@ -93,13 +102,22 @@ export async function startManagedApplicationHost(options: ManagedApplicationHos
   if (captured.port !== undefined && (!Number.isInteger(captured.port) || captured.port < 0 || captured.port > 65535)) throw rpcFailure('invalid-startup')
   const trustPolicyPath = captured.trustPolicyPath === undefined ? undefined : path(captured.trustPolicyPath)
   const executionPath = captured.executionPath === undefined ? undefined : path(captured.executionPath)
-  const roleConfigPath = captured.roleConfigPath === undefined ? undefined : path(captured.roleConfigPath)
+  const installedProfile = managedApplicationConfigPath(directory)
+  const roleConfigPath = captured.roleConfigPath === undefined ? await lstat(installedProfile).then(info => {
+    if (!info.isFile()) throw rpcFailure('invalid-role-config')
+    return installedProfile
+  }, error => { if (error?.code === 'ENOENT') return undefined; throw error }) : path(captured.roleConfigPath)
   const roleEntry = options.roleEntry === undefined ? new URL('./role-process.js', import.meta.url) : new URL(options.roleEntry.href)
   const clientEntry = options.clientEntry === undefined ? roleEntry : new URL(options.clientEntry.href)
   if ([roleEntry, clientEntry].some(entry => entry.protocol !== 'file:' || entry.search || entry.hash) || options.createChild !== undefined && typeof options.createChild !== 'function') throw rpcFailure('invalid-startup')
+  const createIndependentChild = options.createIndependentChild
+  if (createIndependentChild !== undefined && typeof createIndependentChild !== 'function') throw rpcFailure('invalid-startup')
   const createChild = options.createChild ?? ((entry: URL) => fork(fileURLToPath(entry), [], { stdio: ['ignore', 'pipe', 'pipe', 'ipc'], serialization: 'advanced', execArgv: [] }))
-  const transportSecret = randomBytes(32).toString('base64url'), children = new Map<Role, OwnedRole>(), allChildren = new Set<OwnedRole>(), frozenPeers = new Set<OwnedRole>()
+  const transportSecret = randomBytes(32).toString('base64url'), children = new Map<string, OwnedRole>(), allChildren = new Set<OwnedRole>(), frozenPeers = new Set<OwnedRole>()
   const parentUses = new Map<string, HeldUse>(), adoptedUses = new Map<string, HeldUse>(), independentParents = new Map<string, HeldUse>()
+  const serviceStops = new Map<string, { owner: OwnedRole; peers: OwnedRole[]; release: () => void }>()
+  const serviceTransitions = new Map<string, Promise<unknown>>()
+  const independentStartup = new AbortController()
   const acceptedLaunches = new Set<Promise<unknown>>(), independentExits = new Set<Promise<unknown>>()
   const channelTasks = new Map<AbortController, Promise<unknown>>()
   const launchFreezeReasons = new Set<'activation' | 'inspection' | 'closing'>(), inspectionRoles = new Set<OwnedRole>()
@@ -167,6 +185,9 @@ export async function startManagedApplicationHost(options: ManagedApplicationHos
     }
     while (acceptedLaunches.size) await Promise.allSettled([...acceptedLaunches])
     try {
+      // Retire crashed demand services only after their actual exit. A failed
+      // shutdown remains a cleanup failure and must not be treated as a crash.
+      await retireExitedServices()
       for (const role of children.values()) if (role.role !== 'client' && !role.ended && !frozenPeers.has(role)) {
         const result = await role.rpc.call<{ busy?: boolean } | undefined>('freeze')
         if (result?.busy) throw rpcFailure('product-busy')
@@ -177,8 +198,9 @@ export async function startManagedApplicationHost(options: ManagedApplicationHos
       throw error
     }
   }
-  const spawnRole = (kind: Role): OwnedRole => {
-    if (closing || children.get(kind) && !children.get(kind)!.ended) throw rpcFailure(closing ? 'service-closing' : 'role-already-running')
+  const spawnRole = (kind: Role, service?: ServiceSlot): OwnedRole => {
+    const key = roleKey(kind, service)
+    if (closing || children.get(key) && !children.get(key)!.ended) throw rpcFailure(closing ? 'service-closing' : 'role-already-running')
     const generation = randomUUID()
     const entry = kind === 'client' ? clientEntry : roleEntry
     const child = createChild(entry, kind)
@@ -188,13 +210,21 @@ export async function startManagedApplicationHost(options: ManagedApplicationHos
     })
     let resolveExit!: (result: { code: number | null; signal: NodeJS.Signals | null }) => void
     const exited = new Promise<{ code: number | null; signal: NodeJS.Signals | null }>(resolve => { resolveExit = resolve })
-    const role: OwnedRole = { role: kind, generation, child, rpc, exited, ended: false, stopping: false }
-    children.set(kind, role); allChildren.add(role)
+    const role: OwnedRole = { role: kind, service, generation, child, rpc, exited, ended: false, stopping: false }
+    children.set(key, role); allChildren.add(role)
     if (kind === 'client') currentClient = role
     child.on('message', message => rpc.receive(message))
-    child.on('error', () => { rpc.disconnect(); failure(rpcFailure('managed-role-start-failed')) })
-    child.on('disconnect', () => { rpc.disconnect(); if (!role.stopping && !role.ended) failure(rpcFailure('managed-role-disconnected')) })
-    child.once('exit', (code, signal) => { role.ended = true; role.outcome = { code, signal }; rpc.disconnect(); if (!role.stopping) failure(rpcFailure('managed-role-exited')) })
+    // A demand service failure is local to that slot. Until its actual exit
+    // the slot and usage stay occupied, including after a lost transport.
+    child.on('error', () => { rpc.disconnect(); if (!service) failure(rpcFailure('managed-role-start-failed')) })
+    child.on('disconnect', () => {
+      rpc.disconnect()
+      if (!service && !role.stopping && !role.ended) failure(rpcFailure('managed-role-disconnected'))
+      // Loss of the owner cannot prove a service exit. Let shutdown take over
+      // the still-owned children instead of waiting for an unreachable caller.
+      for (const held of serviceStops.values()) if (held.owner === role) held.release()
+    })
+    child.once('exit', (code, signal) => { role.ended = true; role.outcome = { code, signal }; rpc.disconnect(); if (!service && !role.stopping) failure(rpcFailure('managed-role-exited')) })
     child.once('close', (code, signal) => { role.ended = true; role.outcome ??= { code, signal }; resolveExit(role.outcome); rpc.disconnect() })
     // The role owns its logging policy. Private RPC values are never printed.
     child.stdout?.pipe(process.stdout, { end: false }); child.stderr?.pipe(process.stderr, { end: false })
@@ -205,7 +235,7 @@ export async function startManagedApplicationHost(options: ManagedApplicationHos
     rpc.handle('peers.targets', async () => {
       if (kind !== 'client' || role !== currentClient || closing) throw rpcFailure('worker-unavailable')
       const result: Record<string, Record<string, boolean>> = {}
-      for (const peer of children.values()) if (peer.role !== 'client' && !peer.ended) {
+      for (const peer of children.values()) if (peer.role !== 'client' && !peer.service && !peer.ended) {
         const value = captureCommand(await peer.rpc.call('targets')) as Record<string, unknown>
         if (!value || Array.isArray(value) || Object.values(value).some(target => typeof target !== 'boolean')) throw rpcFailure('invalid-role-targets')
         result[peer.role] = value as Record<string, boolean>
@@ -217,7 +247,7 @@ export async function startManagedApplicationHost(options: ManagedApplicationHos
       const input = captureCommand(raw) as { appIds?: readonly string[] }
       if (!Array.isArray(input?.appIds) || !input.appIds.length || input.appIds.length > 10_000 || new Set(input.appIds).size !== input.appIds.length) throw rpcFailure('invalid-input')
       for (const id of input.appIds) identifier(id)
-      for (const peer of children.values()) if (peer.role !== 'client' && !peer.ended) {
+      for (const peer of children.values()) if (peer.role !== 'client' && !peer.ended && (!peer.service || input.appIds.includes(peer.service.appId))) {
         if (!frozenPeers.has(peer)) throw rpcFailure('activation-coordination-unavailable')
         await peer.rpc.call('close-targets', input)
       }
@@ -230,6 +260,13 @@ export async function startManagedApplicationHost(options: ManagedApplicationHos
       if (!input || typeof input.method !== 'string' || !registryMethods.has(input.method) || !Array.isArray(input.args)) throw rpcFailure('unsupported-operation')
       return currentClient.rpc.call('registry', input, signal)
     })
+    rpc.handle('services.prepare-stop', raw => prepareServiceStop(role, identifier((raw as { appId?: unknown })?.appId)))
+    rpc.handle('services.finish-stop', raw => {
+      const input = raw as { appId?: unknown; disabled?: unknown }
+      if (typeof input?.disabled !== 'boolean') throw rpcFailure('invalid-input')
+      return finishServiceStop(role, identifier(input.appId), input.disabled)
+    })
+    rpc.handle('service.call', (value, signal) => serviceCall(role, value, signal))
     rpc.handle('channel.request', (raw, signal) => {
       const available = () => !closing && phase === 'ready' && launchFreezeReasons.size === 0 && kind === 'client' && role === currentClient && children.get(kind) === role && !role.ended && !role.stopping && !!role.ready?.usageId
       if (!available()) throw rpcFailure('application-channel-unavailable')
@@ -249,12 +286,15 @@ export async function startManagedApplicationHost(options: ManagedApplicationHos
       channelTasks.set(controller, operation)
       return operation
     })
-    rpc.handle('role.launch', value => {
-      if (closing || launchFreezeReasons.size !== 0 || phase === 'failed' || phase === 'closed' || children.get(kind) !== role || role.ended || role.stopping) throw rpcFailure('role-launch-unavailable')
+    rpc.handle('role.launch', (value, requestSignal) => {
+      const signal = AbortSignal.any([requestSignal, independentStartup.signal])
+      if (signal.aborted) throw rpcFailure('cancelled')
+      if (closing || launchFreezeReasons.size !== 0 || phase === 'failed' || phase === 'closed' || children.get(key) !== role || role.ended || role.stopping) throw rpcFailure('role-launch-unavailable')
       const input = captureCommand(value) as { source?: { usageId: string; secret: string }; identity?: unknown; role?: unknown; args?: unknown; ownership?: unknown }
       if (!input || input.role !== 'computer-worker' || input.ownership !== 'independent' || !input.source || typeof input.source.secret !== 'string' || !input.source.secret || input.source.secret.length > 256 || !Array.isArray(input.args) || input.args.length > 256 || input.args.some(arg => typeof arg !== 'string' || arg.length > 8192 || arg.includes('\0')) || Buffer.byteLength(JSON.stringify(input.args)) > 65_536) throw rpcFailure('invalid-role-launch')
       identifier(input.source.usageId)
       const selected = identity(input.identity), source = input.source, args = input.args as readonly string[]
+      if (serviceStops.has(selected.appId)) throw rpcFailure('role-launch-unavailable')
       const operation = (async () => {
         const owner = currentClient
         if (!owner || owner.ended) throw rpcFailure('registry-unavailable')
@@ -266,7 +306,7 @@ export async function startManagedApplicationHost(options: ManagedApplicationHos
           const { launchIndependentInstalledRole } = await import('./independent-role.js')
           const policy = trustPolicyPath ? await readApplicationTrustPolicy(trustPolicyPath) : undefined, profile = currentApplicationRuntimeProfile()
           launchStarted = true
-          const independent = await launchIndependentInstalledRole({ directory, credential, trustPolicyPath, args,
+          const independent = await launchIndependentInstalledRole({ directory, credential, trustPolicyPath, args, signal, createChild: createIndependentChild,
             verification: { trustedPublishers: policy?.trustedPublishers ?? [], target: { os: process.platform, arch: process.arch }, applicationApiVersion: '0.1.0', runtimeProfiles: { computerWorker: profile } },
             registry: {
               claim: value => owner.rpc.call('registry', { method: 'claim', args: [value] }),
@@ -338,7 +378,8 @@ export async function startManagedApplicationHost(options: ManagedApplicationHos
     return role
   }
   const startRole = async (kind: Role, extra: Pick<ManagedRoleStart, 'credential' | 'activation' | 'managementOnly'> = {}): Promise<OwnedRole> => {
-    const role = spawnRole(kind)
+    const entry = extra.credential?.snapshot.entries[0]
+    const role = spawnRole(kind, entry?.serviceId ? { appId: entry.package.appId, serviceId: entry.serviceId } : undefined)
     role.credential = extra.credential
     const options: ManagedRoleStart = { role: kind, path: databasePath, packageDirectory: directory, executionPath, trustPolicyPath, roleConfigPath, roles, generation: role.generation, transportSecret, ...extra }
     const result = await role.rpc.call('start', options)
@@ -361,14 +402,158 @@ export async function startManagedApplicationHost(options: ManagedApplicationHos
     if (result.code !== 0 || result.signal !== null) throw rpcFailure('managed-role-shutdown-failed')
     frozenPeers.delete(role); inspectionRoles.delete(role)
   }
+  const confirmServiceExit = async (owner: OwnedRole, key: string, credential: PackageUseCredential) => {
+    const child = children.get(key)
+    if (child && child.credential?.usageId === credential.usageId) {
+      if (!child.ended) throw rpcFailure('managed-role-exit-unconfirmed')
+      await child.exited
+    }
+    await releaseUses(adoptedUses, [credential.usageId])
+    await owner.rpc.call('registry', { method: 'confirmExit', args: [{ usageId: credential.usageId }] })
+    if (child && children.get(key) === child && child.credential?.usageId === credential.usageId) {
+      children.delete(key); allChildren.delete(child); frozenPeers.delete(child); inspectionRoles.delete(child)
+    }
+  }
+  const retireExitedServices = async () => {
+    const owner = currentClient
+    if (!owner || owner.ended || owner.stopping) return
+    for (const [key, child] of children) if (child.service && child.ended && !child.stopping && child.credential) {
+      await confirmServiceExit(owner, key, child.credential)
+    }
+  }
+  const finishServiceStop = async (owner: OwnedRole, appId: string, disabled: boolean) => {
+    const held = serviceStops.get(appId)
+    if (!held || held.owner !== owner || owner !== currentClient) throw rpcFailure('activation-coordination-unavailable')
+    try {
+      const results = await Promise.allSettled(held.peers.map(async peer => {
+        if (!disabled) { if (!peer.ended) await peer.rpc.call('release'); return }
+        await peer.rpc.call('close-targets', { appIds: [appId] })
+        await closeRole(peer)
+        await confirmServiceExit(owner, roleKey(peer.role, peer.service), peer.credential!)
+      }))
+      if (results.some(result => result.status === 'rejected')) throw rpcFailure('product-cleanup-failed')
+    } finally { held.release() }
+  }
+  const prepareServiceStop = async (owner: OwnedRole, appId: string) => {
+    if (owner !== currentClient || owner.ended || owner.stopping || closing || phase !== 'ready' || launchFreezeReasons.size || serviceStops.has(appId)) throw rpcFailure('product-busy')
+    // Fence the application before checking the peers. Never stop the first
+    // service only to discover a busy operation in a subsequent one.
+    const peers: OwnedRole[] = []
+    let settle!: () => void
+    const pending = new Promise<void>(resolve => { settle = resolve })
+    acceptedLaunches.add(pending)
+    const release = () => { serviceStops.delete(appId); acceptedLaunches.delete(pending); settle() }
+    serviceStops.set(appId, { owner, peers, release })
+    try {
+      await Promise.allSettled([...serviceTransitions].filter(([key]) => key.startsWith(`service:${appId}:`)).map(([, task]) => task))
+      for (const peer of children.values()) if (peer.service?.appId === appId) {
+        if (peer.ended && peer.stopping) throw rpcFailure('product-cleanup-failed')
+        if (peer.ended) { await confirmServiceExit(owner, roleKey(peer.role, peer.service), peer.credential!); continue }
+        if (!peer.ready || peer.stopping) throw rpcFailure('product-busy')
+        const reply = await peer.rpc.call<{ busy?: boolean }>('freeze')
+        if (reply?.busy) throw rpcFailure('product-busy')
+        peers.push(peer)
+      }
+    } catch (error) {
+      await finishServiceStop(owner, appId, false)
+      throw error
+    }
+  }
+  const startService = async (owner: OwnedRole, source: { usageId: string; secret: string }, selected: PackageIdentity, serviceId: string, key: string, signal: AbortSignal) => {
+    // Once accepted, obtain the reservation receipt even if the caller cancels.
+    // Otherwise we could lose ownership of an unclaimed, durable use.
+    const credential = await owner.rpc.call<PackageUseCredential>('role.reserve-related', { source, identity: selected, role: 'execution', senderRole: 'client', serviceId })
+    const entry = credential?.snapshot.entries[0]
+    if (credential?.snapshot.role !== 'execution' || credential.snapshot.entries.length !== 1 || entry?.entry !== 'execution' ||
+        entry.serviceId !== serviceId || identityKey(entry.package) !== identityKey(selected)) throw rpcFailure('invalid-role-reservation')
+    try {
+      if (signal.aborted || closing) throw rpcFailure('cancelled')
+      await acquireUses([credential], adoptedUses)
+      const child = await startRole('execution', { credential })
+      if (!child.ready?.instanceId || child.ended) throw rpcFailure('invalid-role-ready')
+      await releaseUses(adoptedUses, [credential.usageId])
+      if (signal.aborted || closing) throw rpcFailure('cancelled')
+    } catch (error) {
+      const child = children.get(key)
+      try {
+        if (child && !child.ended) await closeRole(child)
+        await confirmServiceExit(owner, key, credential)
+      } catch (cleanup) { throw new AggregateError([error, cleanup], 'Service launch rollback failed') }
+      throw error
+    }
+  }
+  const serviceCall = (owner: OwnedRole, raw: unknown, signal: AbortSignal) => {
+    const input = captureCommand(raw) as { source?: { usageId: string; secret: string }; identity?: unknown; serviceId?: string; operation?: ServiceOperation }
+    const { source, serviceId, operation } = input ?? {}
+    if (owner !== currentClient || owner.role !== 'client' || !roles.includes('execution') || !source || typeof source.secret !== 'string' ||
+        !source.secret || source.secret.length > 256 || !isServiceId(serviceId) || !operation || !['inspect', 'start', 'stop', 'issue', 'reconcile', 'request'].includes(operation.type)) throw rpcFailure('application-service-unavailable')
+    // A restoring client may perform read-only discovery before its own ready receipt.
+    if (operation.type === 'inspect' && (phase === 'starting' || phase === 'restarting')) return undefined
+    const selected = identity(input.identity), key = roleKey('execution', { appId: selected.appId, serviceId })
+    const available = () => !closing && phase === 'ready' && !serviceStops.has(selected.appId) && launchFreezeReasons.size === 0 && owner === currentClient &&
+      !owner.ended && !owner.stopping && !!owner.ready?.usageId && source.usageId === owner.ready.usageId
+    if (!available() || signal.aborted) throw rpcFailure('application-service-unavailable')
+    const changing = operation.type === 'start' || operation.type === 'stop'
+    const previous = changing ? serviceTransitions.get(key) : undefined
+    const controller = new AbortController(), abort = () => controller.abort()
+    signal.addEventListener('abort', abort, { once: true })
+    const task = (async () => {
+      await previous?.catch(() => {})
+      if (controller.signal.aborted) throw rpcFailure('cancelled')
+      const authorized = await owner.rpc.call('channel.authorize', { source, identity: selected }, controller.signal)
+      if (authorized !== true || !available()) throw rpcFailure('application-service-unavailable')
+      const target = children.get(key), entry = target?.credential?.snapshot.entries[0]
+      if (target && (!entry || entry.serviceId !== serviceId || identityKey(entry.package) !== identityKey(selected))) throw rpcFailure('application-channel-identity-mismatch')
+      if (target?.ended && target.stopping && changing) throw rpcFailure('product-cleanup-failed')
+      if (target?.ended && changing) await confirmServiceExit(owner, key, target.credential!)
+      if (!target || target.ended) {
+        if (operation.type === 'start') return startService(owner, source, selected, serviceId, key, controller.signal)
+        if (operation.type === 'inspect' || operation.type === 'stop') return undefined
+        throw rpcFailure('application-service-unavailable')
+      }
+      if (operation.type === 'inspect' && (!target.ready || target.stopping)) return undefined
+      if (target.stopping || !target.ready?.usageId || !target.ready.instanceId || !target.child.connected) throw rpcFailure('application-service-unavailable')
+      const usageId = target.ready.usageId
+      switch (operation.type) {
+        case 'inspect': return { endpoint: target.ready.url, instanceId: target.ready.instanceId, generation: target.generation }
+        case 'start': return
+        case 'stop': {
+          const result = await target.rpc.call<{ busy?: boolean }>('freeze')
+          if (result?.busy) throw rpcFailure('product-busy')
+          if (controller.signal.aborted) { await target.rpc.call('release'); throw rpcFailure('cancelled') }
+          await closeRole(target)
+          await confirmServiceExit(owner, key, target.credential!)
+          return
+        }
+        case 'request': return captureApplicationChannelPayload(await target.rpc.call('channel.request',
+          { usageId, identity: selected, payload: captureApplicationChannelPayload(operation.payload) }, controller.signal))
+        case 'issue':
+        case 'reconcile': return target.rpc.call('service.access', { usageId, operation }, controller.signal)
+      }
+    })().finally(() => {
+      channelTasks.delete(controller); signal.removeEventListener('abort', abort)
+      if (changing) {
+        acceptedLaunches.delete(task)
+        if (serviceTransitions.get(key) === task) serviceTransitions.delete(key)
+      }
+    })
+    channelTasks.set(controller, task)
+    if (changing) { serviceTransitions.set(key, task); acceptedLaunches.add(task) }
+    return task
+  }
   const closeRoles = async (): Promise<void> => {
     const errors: unknown[] = []
+    try { await retireExitedServices() } catch (error) { errors.push(error) }
     const peers = [...children.values()].filter(role => role.role !== 'client')
     for (const role of peers) { try { await closeRole(role) } catch (error) { errors.push(error) } }
     // A live peer may still need the sole writer for its cleanup receipts.
     if (peers.some(role => !role.ended)) throw new AggregateError(errors, 'Managed peer exit remains unconfirmed')
     if (currentClient) { try { await closeRole(currentClient) } catch (error) { errors.push(error) } }
     if (errors.length) throw new AggregateError(errors, 'Managed roles did not confirm clean exit')
+    // Retired slots must not appear in the next generation's actual catalog.
+    if (!closing) for (const role of [...children.values()]) {
+      children.delete(roleKey(role.role, role.service)); allChildren.delete(role)
+    }
   }
   const startExecution = async (credential: PackageUseCredential | undefined): Promise<void> => {
     if (!credential || !roles.includes('execution')) return
@@ -448,7 +633,7 @@ export async function startManagedApplicationHost(options: ManagedApplicationHos
   const close = (): Promise<void> => {
     if (shutdown) return shutdown
     const unrecoveredFailure = phase === 'failed'
-    closing = true; launchFreezeReasons.add('closing'); phase = 'closing'; proxy.closeAdmission()
+    closing = true; launchFreezeReasons.add('closing'); phase = 'closing'; proxy.closeAdmission(); independentStartup.abort()
     for (const controller of channelTasks.keys()) controller.abort()
     if (restartTimer) { clearTimeout(restartTimer); restartTimer = undefined }
     shutdown = (async () => {
@@ -481,5 +666,5 @@ export async function startManagedApplicationHost(options: ManagedApplicationHos
       throw new AggregateError([error, recovery], 'Managed host startup failed')
     }
   }
-  return Object.freeze({ url: proxy.url, get state(): ManagedApplicationHostState { return Object.freeze({ phase, activationId, errorCode, roles: Object.freeze([...children.values()].map(role => Object.freeze({ role: role.role, generation: role.generation, ready: role.ready !== undefined, exited: role.ended }))) }) }, close, inspect, inspectForQuit, releaseQuit })
+  return Object.freeze({ url: proxy.url, get state(): ManagedApplicationHostState { return Object.freeze({ phase, activationId, errorCode, roles: Object.freeze([...children.values()].map(role => Object.freeze({ role: role.role, ...role.service, generation: role.generation, ready: role.ready !== undefined && !role.ended && !role.stopping, exited: role.ended }))) }) }, close, inspect, inspectForQuit, releaseQuit })
 }

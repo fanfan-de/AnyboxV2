@@ -2,7 +2,7 @@
 
 [文档首页](README.md) · [组件手册](modules/README.md) · [部署说明](harness-server-deployment.md)
 
-目标边界以[应用模块化分发与按需安装](application-packages-design.md)为准：用户先下载最小 Anybox 核心，再安装独立应用。D0a 已完成源码工作区与最小契约拆分；应用客户端连接业务已独立归属，D0b 已完成生命周期接入与基础能力按消费者装配，应用包安装尚待实施。[发行与独立运行角色](runtime-roles-and-distribution.md)说明各角色独立部署及单机 Web 共进程、共根的装配原则。
+目标分工见[统一应用宿主与运行方式](runtime-roles-and-distribution.md)。下文描述当前源码和静态组合，`client`、`execution` 是现有入口名。最小宿主支持[按需安装和版本生效](modules/package-management/README.md)，旧组合的[显式迁移](unified-application-host-migration.md)由发行包提供。
 
 D0a.1 先实现[应用业务服务独立运行](application-standalone-services.md)。应用自己的 HTTP、认证与服务入口不导入 host 或 distribution；Anybox 注册适配在已有根上复用相同业务装配，另加活动保护和统一启停。没有公共 HTTP/认证抽取，也不因独立运行改变原默认命令、进程划分、数据文件或迁移。
 
@@ -53,6 +53,8 @@ packages/
 
 ## 进程与资源边界
 
+下图以客户端与服务端分进程部署为例。单机 Web 的[共根装配](harness-server-components.md#单机共根装配)保持两侧服务与数据的独立归属。
+
 ```mermaid
 flowchart LR
   B[Anybox Harness 浏览器界面：四面板 / 草稿 / 查看位置] --> C[Anybox Harness 客户端：独立 Nya 根]
@@ -65,7 +67,7 @@ flowchart LR
   O --> OD[(另一电脑独立数据)]
 ```
 
-每个进程一个应用 Nya 根，不增加模块、项目或任务子 Context。执行宿主常驻通用业务存储、访问管理、产品控制、活动准入和 API；打开该设备上的 Anybox Harness 时装配完整 Models、Prompt 与 Agent 执行能力。Models 包含现有目录，Prompt 包含 Agent Prompt 绑定，Agent 依赖两者并装配 Projects、Session、图片/文件、Computer 协调及 worker 客户端、执行闭环。四种工具与执行账本安装在独立 computer worker 的唯一根，按需连接或启动；它不共享 Authority 业务 SQLite。客户端常驻自己的 SQLite、应用控制和 HTTP 外壳；本机目录窗口按兼容消费者装配，最后消费者实际退出后释放。打开各应用时分别安装自己的连接、凭据与代理，不安装执行服务。选择远程 Agent 不启动本地执行。
+每个服务进程一个 Nya 根，不增加模块、项目或任务子 Context。执行宿主常驻通用业务存储、访问管理、产品控制、活动准入和 API；打开该设备上的 Anybox Harness 时装配完整 Models、Prompt 与 Agent 执行能力。Models 包含现有目录，Prompt 包含 Agent Prompt 绑定，Agent 依赖两者并装配 Projects、Session、图片/文件、Computer 协调及 worker 客户端、执行闭环。四种工具与执行账本安装在独立 computer worker 的唯一根，按需连接或启动；它不共享 Authority 业务 SQLite。客户端常驻自己的 SQLite、应用控制和 HTTP 外壳；本机目录窗口按兼容消费者装配，最后消费者实际退出后释放。打开各应用时分别安装自己的连接、凭据与代理，不安装执行服务。选择远程 Agent 不启动本地执行。
 
 上述常驻产品控制与活动服务是 Anybox 托管组合的职责。应用独立服务由自己的工厂创建唯一根及必需提供方，不安装宿主产品/活动组件。Harness 安装自己的 `harness-access` / `harness-listener`，再安装相同业务装配；应用自行完成准入、取消与退出等待。同一旧业务文件只允许一个持有者，切换运行方式先正常关闭原实例。
 

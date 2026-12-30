@@ -70,6 +70,12 @@ export function createHarnessGateway(connections: ConnectionsPort, options: { lo
           await requestObject(request, []); controller.signal.throwIfAborted()
           await computer.start(); json(response, 200, await computer.status(controller.signal)); return
         }
+        if (method === 'POST' && path === '/stop') {
+          const body = await requestObject(request, ['expectedBootId']); controller.signal.throwIfAborted()
+          if (typeof body.expectedBootId !== 'string' || !body.expectedBootId || body.expectedBootId.length > 128) throw failure(400, 'worker-invalid')
+          await computer.stopIfIdle(body.expectedBootId, controller.signal)
+          json(response, 200, await computer.status(controller.signal)); return
+        }
         if (method === 'POST' && path === '/attachments') {
           const body = await requestObject(request, ['harnessUrl', 'code', 'ceiling']); controller.signal.throwIfAborted()
           json(response, 200, await computer.control.consumeAttachCode(body as Parameters<ClientComputerPort['control']['consumeAttachCode']>[0], controller.signal)); return
@@ -84,7 +90,7 @@ export function createHarnessGateway(connections: ConnectionsPort, options: { lo
       } catch (error) {
         if (error && typeof error === 'object' && 'status' in error) throw error
         const code = error instanceof Error && 'code' in error && typeof error.code === 'string' ? error.code : 'worker-request-failed'
-        throw failure(code === 'worker-not-running' ? 409 : 400, code)
+        throw failure(['worker-not-running', 'worker-instance-replaced', 'worker-busy', 'worker-closing'].includes(code) ? 409 : 400, code)
       }
     }
     if (url.pathname === '/api/client/v1/connections') {
@@ -92,7 +98,7 @@ export function createHarnessGateway(connections: ConnectionsPort, options: { lo
       if (method === 'POST') { const body = await requestObject(request, ['id', 'name', 'endpoint', 'token', 'expectedRevision']); json(response, 200, await connections.save(body as unknown as ConnectionInput, controller.signal)); return }
     }
     if (method === 'GET' && url.pathname === '/api/client/v1/local') {
-      const status = connections.localStatus?.()
+      const status = await connections.inspectLocal?.(controller.signal) ?? connections.localStatus?.()
       const instanceId = status?.instanceId ?? options.localInstanceId ?? null
       json(response, 200, { instanceId, picker: !!instanceId && !!options.picker?.supported, ...(status?.enabled ? { status } : {}) }); return
     }

@@ -31,7 +31,9 @@ export function installDesktopSessionProtocol(desktopSession: Session, ownerId: 
     Object.defineProperty(bound, 'initiatorOrigin', { value: request.initiatorOrigin })
     try { return await forward(bound) }
     catch (error) {
-      if (operation.controller.signal.aborted) return new Response(null, { status: 499 })
+      // Closing the transport can cancel an outgoing Node request before
+      // Electron delivers the renderer's cancellation notification.
+      if (bound.signal.aborted || error instanceof Error && error.name === 'AbortError' && 'code' in error && error.code === 'ABORT_ERR') return new Response(null, { status: 499 })
       throw error
     }
   })

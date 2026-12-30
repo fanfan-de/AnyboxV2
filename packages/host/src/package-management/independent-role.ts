@@ -16,6 +16,9 @@ export interface IndependentInstalledRoleOptions {
   readonly args: readonly string[]
   readonly registry: Pick<PackageRegistryPort, 'claim' | 'ready'>
   readonly startupTimeoutMs?: number
+  readonly signal?: AbortSignal
+  /** Trusted composition only. Receives the host's fixed bootstrap, never application arguments. */
+  readonly createChild?: (entry: URL) => ChildProcess
 }
 export interface IndependentInstalledRole {
   readonly pid: number
@@ -46,7 +49,8 @@ export async function launchIndependentInstalledRole(options: IndependentInstall
 }
 
 async function launchRole(options: IndependentInstalledRoleOptions, created: () => void): Promise<IndependentInstalledRole> {
-  if (process.versions.electron || process.platform === 'win32') throw rpcFailure('package-role-runtime-unavailable')
+  if (options.signal?.aborted) throw rpcFailure('cancelled')
+  if (process.versions.electron && !options.createChild || process.platform === 'win32') throw rpcFailure('package-role-runtime-unavailable')
   const credential = captureCommand(options.credential), directory = realpathSync(resolve(options.directory)), args = captureCommand(options.args)
   if (credential.snapshot.role !== 'computer-worker' || credential.snapshot.entries.length !== 1 || credential.snapshot.entries[0].entry !== 'computer-worker' || !Array.isArray(args) || args.length > 1024 || args.some(value => typeof value !== 'string' || value.includes('\0')) || Buffer.byteLength(JSON.stringify(args)) > 65_536) throw rpcFailure('package-role-invalid-input')
   const timeoutMs = options.startupTimeoutMs ?? 30_000
@@ -56,7 +60,13 @@ async function launchRole(options: IndependentInstalledRoleOptions, created: () 
   const parentLock = acquirePackageUsageLock(directory, credential)
   retained.add(parentLock)
   let child: ChildProcess
-  try { child = fork(fileURLToPath(new URL('./independent-role-process.js', import.meta.url)), [], { detached: true, stdio: ['ignore', 'ignore', 'ignore', 'ipc'], serialization: 'advanced', execArgv: [] }); created() }
+  try {
+    const entry = new URL('./independent-role-process.js', import.meta.url)
+    child = options.createChild ? options.createChild(entry) : fork(fileURLToPath(entry), [], {
+      detached: true, stdio: ['ignore', 'ignore', 'ignore', 'ipc'], serialization: 'advanced', execArgv: [],
+    })
+    created()
+  }
   catch (error) {
     try { await parentLock.release(); retained.delete(parentLock) }
     catch (cleanup) { throw Object.assign(new AggregateError([error, cleanup], 'Independent role startup reservation cleanup is unconfirmed'), { code: 'package-role-exit-unconfirmed', exitConfirmed: false }) }
@@ -78,8 +88,19 @@ async function launchRole(options: IndependentInstalledRoleOptions, created: () 
     return options.registry[input.method as 'claim' | 'ready']({ usageId: credential.usageId, secret: credential.secret })
   })
   let timer: ReturnType<typeof setTimeout> | undefined
+  let rejectStartup!: (reason: unknown) => void
+  const cancellation = new Promise<never>((_resolve, reject) => { rejectStartup = reject })
+  const cancel = () => rejectStartup(rpcFailure('cancelled'))
+  options.signal?.addEventListener('abort', cancel, { once: true })
   try {
-    const result = await Promise.race([rpc.call<{ usageId?: string; pid?: number }>('start', { directory, credential, verification, args, trustPolicyPath: options.trustPolicyPath }), new Promise<never>((_resolve, reject) => { timer = setTimeout(() => reject(rpcFailure('package-role-startup-timeout')), timeoutMs) })])
+    if (options.signal?.aborted) throw rpcFailure('cancelled')
+    // Until the child's ready receipt, cancellation owns (and joins) the entire
+    // startup group. A completed handoff is never rolled back by a late abort.
+    const result = await Promise.race([
+      rpc.call<{ usageId?: string; pid?: number }>('start', { directory, credential, verification, args, trustPolicyPath: options.trustPolicyPath }),
+      new Promise<never>((_resolve, reject) => { timer = setTimeout(() => reject(rpcFailure('package-role-startup-timeout')), timeoutMs) }),
+      cancellation,
+    ])
     if (result?.usageId !== credential.usageId || result.pid !== child.pid || !child.pid || outcome) throw rpcFailure('package-role-ready-invalid')
     await rpc.drain()
     await parentLock.release(); retained.delete(parentLock)
@@ -100,5 +121,5 @@ async function launchRole(options: IndependentInstalledRoleOptions, created: () 
       await exited; await rpc.drain(); await parentLock.release(); retained.delete(parentLock)
     } catch (cleanup) { throw Object.assign(new AggregateError([error, cleanup], 'Independent role startup exit is unconfirmed'), { code: 'package-role-exit-unconfirmed', exitConfirmed: false }) }
     throw Object.assign(error instanceof Error ? error : rpcFailure('package-role-startup-failed'), { exitConfirmed: true })
-  } finally { if (timer) clearTimeout(timer) }
+  } finally { if (timer) clearTimeout(timer); options.signal?.removeEventListener('abort', cancel) }
 }

@@ -10,7 +10,7 @@ import { createConnectionsComponent, connectionsServiceKey } from '../packages/a
 import { startClientGateway } from './helpers/client-gateway.mjs'
 
 const deferred = () => { let resolve; const promise = new Promise(done => { resolve = done }); return { promise, resolve } }
-async function fixture() {
+async function fixture(implementation = { createConnectionsComponent, connectionsServiceKey }) {
   const directory = await mkdtemp(join(tmpdir(), 'anybox-desktop-pair-'))
   const roots = [], keys = new Map(), reconciled = []
   let endpoint = 'http://127.0.0.1:12345', vaultFailure = false, issued = 0
@@ -40,8 +40,8 @@ async function fixture() {
     async client(overrides = {}) {
       const root = new Context(); roots.push(root)
       await root.installComponent(createLocalSqliteComponent(join(directory, 'client.sqlite')))
-      await root.installComponent(createConnectionsComponent({ openEntry, fetch: fetcher, localPairing: pairing, ...overrides }))
-      return { root, connections: root.get(connectionsServiceKey) }
+      await root.installComponent(implementation.createConnectionsComponent({ openEntry, fetch: fetcher, localPairing: pairing, ...overrides }))
+      return { root, connections: root.get(implementation.connectionsServiceKey) }
     },
     async close() { for (const root of roots.reverse()) await root.fiber.dispose(); await rm(directory, { recursive: true, force: true }) },
   }
@@ -387,3 +387,40 @@ test('closing the client cancels and joins an explicit start; an already cancell
     assert.equal((await starting).error.code, 'cancelled'); assert.equal(f.issued, 0)
   } finally { release.resolve(); await f.close() }
 })
+
+for (const name of ['app-harness', 'app-personal-agent']) {
+  test(name + ' never sends a launcher token after same-port reuse or a user endpoint change', async () => {
+    const f = await fixture(await import('../packages/' + name + '/dist/client/connections.js'))
+    let generation = 'first', requests = 0
+    try {
+      const { connections } = await f.client({
+        localPairing: { ...f.pairing, async getLocal(signal) { return { ...await f.pairing.getLocal(signal), generation } } },
+        async fetch(...args) {
+          requests++
+          const response = await f.fetch(...args)
+          return name === 'app-personal-agent' && response.ok
+            ? Response.json({ ...await response.json(), capabilities: ['personal-agent.v1', 'products.v2'] })
+            : response
+        },
+      })
+      const initial = await connections.retryLocal()
+      assert.equal(initial.state, 'ready', initial.error?.code)
+      const connection = (await connections.list())[0]
+      const { token } = await connections.acquire(connection.id)
+      const sent = requests
+      await assert.rejects(connections.save({ ...connection, endpoint: 'http://127.0.0.1:54321', expectedRevision: connection.revision }), { code: 'invalid-token' })
+      generation = 'second'
+      await assert.rejects(connections.check(connection.id), { code: 'connection-unavailable' })
+      await assert.rejects(connections.acquire(connection.id), { code: 'connection-unavailable' })
+      assert.equal(connections.localStatus().state, 'disabled')
+      assert.equal(requests, sent)
+      const restored = await connections.retryLocal()
+      assert.equal(restored.connectionId, initial.connectionId)
+      assert.equal(restored.state, 'ready')
+      assert.notEqual((await connections.acquire(connection.id)).token, token)
+      generation = 'third'
+      assert.equal((await connections.inspectLocal(new AbortController().signal)).state, 'disabled')
+      assert.equal(f.issued, 2)
+    } finally { await f.close() }
+  })
+}

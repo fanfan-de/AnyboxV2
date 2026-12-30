@@ -4,7 +4,7 @@ import { deflateRawSync } from 'node:zlib'
 import test from 'node:test'
 import {
   applicationArchiveCrc32, applicationArchivePath, applicationArchiveSigningMessage,
-  assertVerifiedApplicationArchive, createApplicationArchive, createApplicationArchiveZip,
+  assertVerifiedApplicationArchive, consumeApplicationPackage, createApplicationArchive, createApplicationArchiveZip,
   parseApplicationArchiveJson, verifyApplicationArchive,
 } from '../dist/package-management/archive.js'
 
@@ -55,6 +55,18 @@ function compressedZip(input, trailing = false) {
   end.writeUInt32LE(centralBytes.length, 12); end.writeUInt32LE(offset, 16)
   return Buffer.concat([...locals, centralBytes, end])
 }
+
+test('installed archive handoff detaches all aliases and preserves the verified bytes and ZIP checksums', () => {
+  assert.equal(applicationArchiveCrc32(bytes('123456789')), 0xcbf43926)
+  const source = Uint8Array.from(archive()), alias = source.subarray(1)
+  const expected = verifyApplicationArchive(source, options())
+  const actual = consumeApplicationPackage(source.buffer, options())
+  assert.equal(source.byteLength, 0)
+  assert.equal(alias.byteLength, 0)
+  assert.deepEqual(actual.identity, expected.identity)
+  assert.equal(actual.archiveDigest, expected.archiveDigest)
+  for (const entry of expected.filePaths) assert.deepEqual(actual.readFile(entry), expected.readFile(entry))
+})
 
 test('signed UI-only archive verifies without importing code or requiring Node, SQL or Nya', () => {
   const input = archive()

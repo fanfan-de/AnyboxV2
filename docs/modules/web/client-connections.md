@@ -8,7 +8,7 @@
 
 在“设置 → 这台电脑 → 客户端”打开“Agent 服务连接”。列表显示客户端保存的全部服务，“工作区使用中”与 Agent 运行状态分别标记。可逐条检查连接、管理访问令牌或通过网关显式启停目标宿主的 Agent。连接组件只拥有连接和凭据。管理客户端电脑的 worker 见[本机工具服务](client-computer.md)。
 
-尚无连接时直接显示添加表单。已有连接时点击“添加连接”或“编辑”打开表单，取消会丢弃本次输入并返回列表。新增连接需提供访问令牌，编辑时留空可沿用原令牌。保存后刷新连接列表和[设置入口](web-frontend.md#anybox-harness-设置)，保留已有工作区选择。关闭设置或按 Esc 会清空未保存的访问令牌与已发行令牌的临时展示，保留名称和地址草稿。收起令牌区域也会清除临时展示。
+尚无连接时直接显示添加表单。已有连接时点击“添加连接”或“编辑”打开表单，取消会丢弃本次输入并返回列表。新增连接需提供访问令牌，编辑同一地址时留空可沿用原令牌，改地址必须重新提供令牌。保存后刷新连接列表和[设置入口](web-frontend.md#anybox-harness-设置)，保留已有工作区选择。关闭设置或按 Esc 会清空未保存的访问令牌与已发行令牌的临时展示，保留名称和地址草稿。收起令牌区域也会清除临时展示。
 
 ## 工作区服务
 
@@ -28,13 +28,13 @@ Anybox Harness 的系统目录窗口同时要求所选执行环境为本机、�
 
 远端连接的令牌保存在系统凭据库，记录只含引用。启动器提供的本机连接没有 `credentialRef`：它的令牌由启动器每代签发，只保存在本代组件内存中，不写入系统凭据库、SQLite 或文件，表结构与迁移版本不变。
 
-桌面组合及显式 `web:local` 组合可注入 `DesktopLocalPairingOptions`：只读 `getLocal(signal)` 返回受信本机地址及 instanceId，服务未启动时返回 undefined；可选 `start(signal)` 只在显式 `retryLocal` 中调用，用于启用本机服务；`issue(signal)` 通过私有宿主控制发行 managed token，`reconcile(retainedToken,signal)` 回收同一所有者的孤立凭据。组件每代异步观察一次本机服务，不调用 start、不阻塞初始化；不存在服务时保存 `enabled: true, state: disabled` 且不访问执行端或发行凭据。enabled 表达组合入口提供的本机配对能力，state 表达配对状态。存在服务时按下文流程配对。并发显式启动复用同一操作；在自动观察期间收到显式启动时等待观察退出，再执行一次启动，不丢弃请求。关闭停止准入、取消并等待已经受理的私有调用，已取消请求不调用 start。独立 `client`/`web` 入口不注入此选项，不能调用重试。
+安装包在正式运行时从 `context.services.agent` 取得同应用的 [配对句柄](../package-management/activation.md#应用命名的按需服务)。兼容的桌面组合与 `web:local` 通过 `DesktopLocalPairingOptions` 接入。组件开始时异步查询 `getLocal(signal)`，不阻塞初始化。没有已启动的服务时返回 `enabled: true, state: disabled`，不启动服务或发行凭据。可选 `start(signal)` 只通过显式重试调用。`issue` 和 `reconcile` 走受信控制面。
 
 `GET /local` 的 `status` 与 `POST /local/retry` 的返回值共用 `localStatus()` 的非秘密字段。`canStart` 表示启动器是否提供 `start` 回调。启用配对但暂时没有本机 `instanceId` 时，组件会核对本机归属记录与现存连接的 ID 和实例。匹配时返回 `ownedConnectionId`，仅用于避免在远程分组重复列出本机。删除连接后清除此提示。历史归属不证明服务在线，不能用于认证或开放系统目录窗口。客户端不会根据名称、回环地址或连接顺序推断本机身份。
 
 `web:local` 在同一进程及根内通过私有回调获取本机描述、发行及 reconcile，请求始终到达该组合实际创建的执行端，不新增公开 HTTP 配对端口。Harness 的 managed owner 仍是 `anybox.web.local`，Personal Agent 使用独立 owner，彼此不撤销凭据。该入口不提供 `start` 回调；打开客户端应用只建立连接，不自动打开后台 Agent。完整 token 只在私有调用和本代连接组件内存中流转，不进入系统 Vault、SQLite、环境变量、日志或浏览器。启动期收到关闭请求会被记住，工厂结束后由唯一根清理并等待退出。
 
-启用配对且支持启动的客户端在 disabled 状态显示“启动本机服务”，点击才 POST `/local/retry`；未保存表单阻止该操作。状态轮询、打开/恢复客户端应用和选择远端设备不会调用 start。桌面私有 `local.start` 由主进程负责实例去重与生命周期；配对请求取消只结束观察，已经显式启用的服务保持桌面托管，直至正常退出。详细进程边界见[桌面运行边界](../../desktop-runtime.md)。
+首次使用时的选择见[界面流程](web-frontend.md#首次使用-anybox-harness)。设置中的“启动本机服务”也会调用 `POST /local/retry`，未保存表单会阻止操作。状态轮询、打开客户端和选择远端都不请求启动。受管服务的启动回执不代表 Agent 已打开。安装版在连接状态检查和每次使用内存令牌前比对 generation、实例和地址。服务消失、换代或回环端口复用时丢弃旧令牌，等待显式重新配对。
 
 本机信任来自把客户端与执行端组合在一起的启动器，不来自保存的秘密。每代组件首次配对先 reconcile 撤销本 owner 以前各代的令牌，再发行一枚新令牌，校验实例后只放入内存，最后 reconcile 保留它；同一代内的重试优先复用仍有效的内存令牌，仅明确认证失败或非 managed token 才发行替代。本机配对全程不读取或写入系统凭据库，凭据库锁定、缺失或无法弹出解锁窗口都不影响本机连接，用户不需要任何配置。
 
@@ -53,6 +53,8 @@ Effect 停止准入、取消握手和本代私有配对操作、等待全部已�
 测试：应用包内 `packages/app-harness/tests/client-connections.test.mjs` 覆盖独立持久化、凭据引用与绑定契约；`tests/remote-harness-server.test.mjs` 的失败写入、重启、身份变化、凭据不可用和元数据无秘密；`tests/desktop-local-pairing.test.mjs` 覆盖自动配对、每代签发且不写凭据库、端口修订、凭据库不可用时本机仍就绪、旧格式本机记录接管、managed orphan 回收、身份变化、并发重试及取消实际退出；`tests/web-local-pairing.test.mjs` 使用真实组合子进程与内存 Vault 验证本机自动配对全程零次凭据库访问、重启保留连接身份、应用隔离、凭据库不可用时仅远端连接保存失败，以及启动期和远端凭据写入期关闭等待；`tests/desktop-local-pairing-ui.test.mjs` 验证配对就绪、版本变化、未保存表单保护与独立 Web 停用配对轮询。真实平台测试由 `ANYBOX_DEPLOYMENT_TESTS=1` 门控，跳过不代表验收通过。根验证 `npm run check`。
 
 旧共享记录及凭据的单次、只读迁入规则见[应用客户端业务独立归属](../../application-client-isolation.md)；旧表与 namespace 不再写入，删除本应用连接不会破坏另一应用尚未完成的迁入。
+
+[发行迁移](../../unified-application-host-migration.md)只通过对应应用的 `readLocalInstanceBinding` 读取已有本机归属，不创建连接、不获取令牌。旧记录与旧凭据由原有应用组件在实际装配时按规定处理。
 
 ### 共享终端受管服务
 

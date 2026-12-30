@@ -12,6 +12,7 @@ import { assertPreparedCatalog, freezePreparation, verifyPackageWebResources, ty
 import type { PackageActualCatalog, PackageCatalogSnapshot, PackageIdentity, PackageRegistryPort, PackageUseCredential } from './port.js'
 import { loaderFailure, installedPackageError, assertInstalledApplicationLifecycle, verifyInstalledApplicationContainer } from './loader-files.js'
 import { registerInstalledApplicationModules } from './module-loader.js'
+import { createServiceHandle, serviceDirectory, type ServiceOperation, type ServiceTransport } from './service.js'
 import { captureApplicationChannelPayload } from './channel-payload.js'
 
 export interface InstalledApplicationLoaderOptions {
@@ -25,8 +26,10 @@ export interface InstalledApplicationLoaderOptions {
   /** Only an explicit, offline administrator command may invoke the selected entry's setup. */
   readonly configureServer?: (setup: ApplicationServerSetup) => Promise<unknown>
   /** Generic launch reservation is scoped by this loader to one signed package identity. */
-  readonly startRole?: (identity: PackageIdentity, input: { readonly role: 'computer-worker'; readonly args: readonly string[]; readonly ownership: 'independent' }) => Promise<void>
+  readonly startRole?: (identity: PackageIdentity, input: { readonly role: 'computer-worker'; readonly args: readonly string[]; readonly ownership: 'independent' }, signal: AbortSignal) => Promise<void>
   /** Private transport supplied only by the trusted role owner; identity is fixed by this loader. */
+  readonly clientPath?: string
+  readonly service?: ServiceTransport
   readonly channel?: (identity: PackageIdentity, payload: unknown, signal: AbortSignal) => Promise<unknown>
   readonly commonAssets?: readonly ApplicationAsset[]
   readonly existingApplications?: readonly ApplicationRegistration[]
@@ -70,7 +73,7 @@ function captureVerification(options: InstalledApplicationLoaderOptions['verific
   return freezePreparation({ ...captureCommand({ target: options.target, applicationApiVersion: options.applicationApiVersion, runtimeProfiles: options.runtimeProfiles, limits: options.limits }),
     trustedPublishers: options.trustedPublishers.map(publisher => ({ publisher: publisher.publisher, keyId: publisher.keyId, appIds: [...publisher.appIds], publicKey: typeof publisher.publicKey === 'string' ? publisher.publicKey : createPublicKey(publisher.publicKey.export({ format: 'pem', type: 'spki' })).export({ format: 'pem', type: 'spki' }).toString() })) })
 }
-function checkCapabilities(archive: VerifiedApplicationArchive, role: 'client' | 'execution' | 'web' | 'computerWorker', snapshot: PackageCatalogSnapshot): void {
+function checkCapabilities(archive: VerifiedApplicationArchive, role: 'client' | 'execution' | 'web' | 'worker' | 'computerWorker', snapshot: PackageCatalogSnapshot): void {
   const requirements = archive.manifest.capabilityRequirements?.[role]
   for (const selection of snapshot.capabilities) {
     const range = requirements?.required?.[selection.id] ?? requirements?.optional?.[selection.id]
@@ -149,6 +152,8 @@ export async function loadInstalledApplicationCatalog(options: InstalledApplicat
     if (entry.entry !== snapshot.role && !(snapshot.role === 'client' && entry.entry === 'web')) fail('package-loader-entry-mismatch')
     const { archive, directory } = await verifyInstalledApplicationContainer(options.directory, entry.package, verification)
     assertInstalledApplicationLifecycle(archive)
+    if (entry.serviceId !== undefined && (snapshot.role !== 'execution' || snapshot.entries.length !== 1 || !options.clientPath ||
+        !archive.manifest.services?.includes(entry.serviceId))) fail('package-loader-entry-mismatch')
     const role = snapshot.role as 'client' | 'execution' | 'web', web = verifyPackageWebResources(archive, aliases)
     const name = role === 'web' || entry.entry === 'web' ? undefined : archive.manifest.entries?.[role]
     checkCapabilities(archive, name ? role : 'web', snapshot)
@@ -173,24 +178,45 @@ export async function loadInstalledApplicationCatalog(options: InstalledApplicat
         if (result.status === 'rejected') throw result.reason
       }
       roleGates.push({ async close() { closed = true; active.clear(); cancelChannel(); await drainChannel() } })
+      const guarded = <T>(signal: AbortSignal, operation: (signal: AbortSignal) => Promise<T>) => {
+        if (closed || !active.size) fail('package-role-inactive')
+        signal.throwIfAborted()
+        const controller = new AbortController(), abort = () => controller.abort()
+        signal.addEventListener('abort', abort, { once: true })
+        const result = Promise.resolve().then(() => {
+          controller.signal.throwIfAborted()
+          return operation(controller.signal)
+        }).finally(() => { channelTasks.delete(controller); signal.removeEventListener('abort', abort) })
+        channelTasks.set(controller, result)
+        return result
+      }
+      // Runtime callbacks must not hold on to the ZIP and its expanded files.
+      const packageIdentity = archive.identity
+      const services = role === 'client' && archive.manifest.services && options.service && options.clientPath
+        ? Object.freeze(Object.fromEntries(archive.manifest.services.map(id => [id, createServiceHandle(
+          serviceDirectory(options.clientPath!, packageIdentity.appId, id),
+          <T>(operation: ServiceOperation, signal: AbortSignal) => guarded(signal, signal => options.service!(packageIdentity, id, operation, signal) as Promise<T>),
+        )]))) : undefined
+      // The ledger retains its historical slot name for cross-version locks.
+      // The signed worker chooses its own duties and argument protocol.
+      const launchWorker = (input: readonly string[], signal: AbortSignal): Promise<void> => {
+        const args = captureCommand(input)
+        if (!startRole || !Array.isArray(args) || args.length > 256 || args.some(value => typeof value !== 'string' || value.length > 8192 || value.includes('\0')) ||
+            Buffer.byteLength(JSON.stringify(args)) > 65_536) fail('package-role-invalid-input')
+        return guarded(signal, current => startRole(packageIdentity, Object.freeze({ role: 'computer-worker', ownership: 'independent', args: Object.freeze(args) }), current))
+      }
       const context: ApplicationPackageRuntimeContext = Object.freeze({ phase: 'runtime', role, appId: archive.manifest.appId,
+        ...(services ? { services } : {}),
+        ...(entry.serviceId ? { serviceId: entry.serviceId, dataDirectory: serviceDirectory(options.clientPath!, packageIdentity.appId, entry.serviceId) } : {}),
         ...(role === 'client' && options.channel ? { channel: Object.freeze({ request(payload: unknown, signal: AbortSignal) {
-          if (closed || !active.size) fail('package-role-inactive')
-          signal.throwIfAborted()
-          const captured = captureApplicationChannelPayload(payload), controller = new AbortController()
-          const abort = () => controller.abort()
-          signal.addEventListener('abort', abort, { once: true }); if (signal.aborted) abort()
-          const result = Promise.resolve().then(() => options.channel!(archive.identity, captured, controller.signal)).then(captureApplicationChannelPayload).finally(() => {
-            channelTasks.delete(controller); signal.removeEventListener('abort', abort)
-          })
-          channelTasks.set(controller, result)
-          return result
+          const captured = captureApplicationChannelPayload(payload)
+          return guarded(signal, signal => options.channel!(packageIdentity, captured, signal)).then(captureApplicationChannelPayload)
         } }) } : {}),
+        ...(startRole && archive.manifest.entries?.worker ? { startIndependentWorker: launchWorker } : {}),
         ...(startRole && archive.manifest.entries?.computerWorker ? { startRole(requested: 'computer-worker', input: { readonly args: readonly string[]; readonly ownership: 'independent' }) {
-          if (closed || !active.size) fail('package-role-inactive')
           const command = captureCommand(input)
-          if (requested !== 'computer-worker' || command.ownership !== 'independent' || !Array.isArray(command.args) || command.args.length > 1024 || command.args.some(value => typeof value !== 'string' || value.includes('\0')) || Buffer.byteLength(JSON.stringify(command.args)) > 65_536) fail('package-role-invalid-input')
-          return startRole(archive.identity, Object.freeze({ role: requested, ownership: command.ownership, args: Object.freeze([...command.args]) }))
+          if (requested !== 'computer-worker' || command?.ownership !== 'independent') fail('package-role-invalid-input')
+          return launchWorker(command.args, new AbortController().signal)
         } } : {}) })
       if (options.configureServer) {
         if (typeof module.setupServer !== 'function') fail('server-setup-unavailable')
@@ -199,7 +225,7 @@ export async function loadInstalledApplicationCatalog(options: InstalledApplicat
       registration = await module.createRegistration(context, roleConfig[archive.manifest.appId]) as ApplicationRegistration
       checkRegistration(archive, role, registration, directory, web, aliases)
       if (!registration.createRuntime && entry.desiredEnabled !== undefined) fail('package-loader-interface-target-invalid')
-      if (registration.createRuntime && (context.startRole || context.channel)) {
+      if (registration.createRuntime && (context.startRole || context.startIndependentWorker || context.channel || services)) {
         const factory = registration.createRuntime
         registration = { ...registration, createRuntime(root, runtimeContext) {
           const runtime = factory(root, runtimeContext), token = {}
@@ -233,10 +259,11 @@ export async function loadInstalledComputerWorkerEntry(options: InstalledApplica
   try {
   const { archive, directory } = await verifyInstalledApplicationContainer(options.directory, selected, verification)
   assertInstalledApplicationLifecycle(archive)
-  const entry = archive.manifest.entries?.computerWorker
+  const role = archive.manifest.entries?.worker ? 'worker' : 'computerWorker'
+  const entry = archive.manifest.entries?.[role]
   if (!entry) fail('package-loader-entry-missing')
-  if (!archive.roleCompatibility.computerWorker?.compatible) fail('package-loader-runtime-incompatible')
-  checkCapabilities(archive, 'computerWorker', snapshot)
+  if (!archive.roleCompatibility[role]?.compatible) fail('package-loader-runtime-incompatible')
+  checkCapabilities(archive, role, snapshot)
   const module = await registerInstalledApplicationModules(directory, archive).importEntry(entry)
   if (typeof module.main !== 'function') fail('package-loader-worker-main-missing')
   const main = module.main as (args: readonly string[]) => unknown, control = lifecycle(options, credential, snapshot)

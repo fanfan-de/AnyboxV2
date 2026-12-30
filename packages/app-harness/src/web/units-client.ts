@@ -40,6 +40,7 @@ export interface LocalAttachmentsView {
   hasDraft(): boolean
   refresh(): Promise<void>
   start(): Promise<void>
+  stopIfIdle(): Promise<void>
   attach(input: { readonly harnessUrl: string; readonly code: string; readonly projects: readonly string[]; readonly tools: readonly string[] }): Promise<LocalAttachmentView>
   permissions(attachmentId: string, input: { readonly projects: 'all' | readonly string[]; readonly tools: 'all' | readonly string[] }): Promise<void>
   revoke(attachmentId: string): Promise<void>
@@ -50,6 +51,7 @@ export interface LocalAttachmentsView {
 export function setupLocalAttachments(source: Api, messageFor: (error: unknown) => string, section: HTMLElement, deviceName: string): LocalAttachmentsView {
   const requests = createPageRequests(source), api = requests.api
   let attachments: readonly LocalAttachmentView[] = [], notice = '', disposed = false, busy = false, running = false, supported = true, unavailable = false, restartRequired = false
+  let bootId: string | undefined
   let disposal: Promise<void> | undefined
   let operation: Promise<unknown> | undefined
   section.replaceChildren()
@@ -62,6 +64,9 @@ export function setupLocalAttachments(source: Api, messageFor: (error: unknown) 
   const title = el('h5', `${deviceName} · Computer worker`)
   const workerStatus = el('span', '正在读取状态…', 'execution-environment-status')
   const startButton = el('button', '启动 Computer worker', 'secondary-button'), refreshButton = el('button', '刷新状态', 'secondary-button')
+  const stopButton = el('button', '空闲时停止', 'secondary-button')
+  stopButton.title = '停止本机 Computer 并断开与其他设备的连接。有任务时会拒绝停止。'
+  stopButton.type = 'button'; stopButton.hidden = true
   workerStatus.setAttribute('role', 'status'); startButton.type = refreshButton.type = 'button'; startButton.disabled = true
   const header = el('div', undefined, 'execution-environment-toolbar')
   const workerHeading = el('div', undefined, 'execution-environment-row-heading'); workerHeading.append(title, workerStatus)
@@ -77,7 +82,7 @@ export function setupLocalAttachments(source: Api, messageFor: (error: unknown) 
   const attachmentActions = el('div', undefined, 'settings-actions'); attachmentActions.append(cancelAttachment, attachButton)
   form.append(el('p', '在目标 Agent 服务的「工作电脑」中展开「接入另一台电脑」，生成附着码后，在这里填写服务地址和附着码。', 'settings-hint'), urlLabel, codeLabel, projectsLabel, toolsLabel, attachmentActions)
   connection.append(el('summary', '连接到其他 Agent 服务'), form)
-  const controls = el('div', undefined, 'settings-actions'); controls.append(startButton, refreshButton)
+  const controls = el('div', undefined, 'settings-actions'); controls.append(startButton, stopButton, refreshButton)
   header.append(workerHeading, controls)
   section.append(header, status, connection, list)
   const setNotice = (message: string) => { notice = message; status.textContent = message; status.hidden = !message }
@@ -153,7 +158,7 @@ export function setupLocalAttachments(source: Api, messageFor: (error: unknown) 
   const guarded = async <T>(work: () => Promise<T>): Promise<T> => {
     if (busy) throw Object.assign(new Error('busy'), { status: 409, code: 'product-busy' })
     if (disposed) throw new Error('view-disposed')
-    busy = true; form.inert = true; attachButton.disabled = startButton.disabled = refreshButton.disabled = true
+    busy = true; form.inert = true; attachButton.disabled = startButton.disabled = stopButton.disabled = refreshButton.disabled = true
     try {
       const task = work()
       operation = task
@@ -161,7 +166,7 @@ export function setupLocalAttachments(source: Api, messageFor: (error: unknown) 
     } catch (error) { setNotice(messageFor(error)); throw error }
     finally {
       busy = false; operation = undefined; form.inert = false
-      attachButton.disabled = !running || restartRequired; startButton.disabled = running || !supported || unavailable; refreshButton.disabled = false
+      attachButton.disabled = !running || restartRequired; startButton.disabled = running || !supported || unavailable; stopButton.disabled = !bootId; refreshButton.disabled = false
     }
   }
   const view: LocalAttachmentsView = {
@@ -187,6 +192,8 @@ export function setupLocalAttachments(source: Api, messageFor: (error: unknown) 
         workerStatus.textContent = restartRequired ? '需要重启' : !supported ? '当前平台不支持' : running ? '运行中' : unavailable ? '无法连接' : '尚未启动'
         workerStatus.dataset.state = value.state
         workerStatus.title = value.workerId ?? ''
+        bootId = running ? value.bootId : undefined
+        stopButton.hidden = !bootId; stopButton.disabled = busy || !bootId
         startButton.hidden = running; startButton.disabled = busy || !supported || value.state === 'unavailable'
         if (!running || restartRequired) codeInput.value = ''
         connection.hidden = (!running || restartRequired) && !hasAttachmentDraft()
@@ -202,6 +209,15 @@ export function setupLocalAttachments(source: Api, messageFor: (error: unknown) 
       render()
     },
     start: () => guarded(async () => { await api('/computer/start', {}); await view.refresh() }),
+    stopIfIdle: () => guarded(async () => {
+      if (!bootId) return
+      if (view.hasDraft()) {
+        setNotice('请先保存或取消正在编辑的附着和权限。')
+        return
+      }
+      await api('/computer/stop', { expectedBootId: bootId })
+      await view.refresh()
+    }),
     attach: input => guarded(async () => {
       codeInput.value = ''
       const attached = await api<LocalAttachmentView>('/computer/attachments', { harnessUrl: input.harnessUrl, code: input.code, ceiling: computerScope(input.projects, input.tools) })
@@ -223,6 +239,7 @@ export function setupLocalAttachments(source: Api, messageFor: (error: unknown) 
     },
   }
   startButton.addEventListener('click', () => { void view.start().catch(() => {}) })
+  stopButton.addEventListener('click', () => { void view.stopIfIdle().catch(() => {}) })
   refreshButton.addEventListener('click', () => { if (!busy && !protectPermissions()) void view.refresh() })
   cancelAttachment.addEventListener('click', () => { if (!busy) { resetAttachment(); setNotice('') } })
   connection.addEventListener('toggle', () => { if (!connection.open) codeInput.value = '' })

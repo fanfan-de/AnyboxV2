@@ -23,6 +23,7 @@ import { createPackageActivationComponent, packageActivationServiceKey } from '.
 import type { PackageActivationPort, PackageLifecycleManager } from './package-management/activation.js'
 import { loadInstalledApplicationCatalog, isInstalledPackageCorruption } from './package-management/loader.js'
 import type { LoadedInstalledApplicationCatalog } from './package-management/loader.js'
+import type { ServiceTransport } from './package-management/service.js'
 import { planInstalledRoles } from './package-management/catalog-plan.js'
 import { createPackagePageLifecycle } from './package-management/page-lifecycle.js'
 import { randomUUID } from 'node:crypto'
@@ -47,7 +48,8 @@ export interface ClientHostOptions {
   readonly packageRoleConfig?: Readonly<Record<string, unknown>>
   /** Private launcher hook, invoked before loading any installed registration. */
   readonly packageBootstrap?: (registry: PackageRegistryPort) => Promise<PackageUseCredential | undefined>
-  readonly packageStartRole?: (identity: PackageIdentity, input: { readonly role: 'computer-worker'; readonly args: readonly string[]; readonly ownership: 'independent' }) => Promise<void>
+  readonly packageStartRole?: (identity: PackageIdentity, input: { readonly role: 'computer-worker'; readonly args: readonly string[]; readonly ownership: 'independent' }, signal: AbortSignal) => Promise<void>
+  readonly packageService?: ServiceTransport
   readonly packageChannel?: (identity: PackageIdentity, payload: unknown, signal: AbortSignal) => Promise<unknown>
   readonly packageOnCredential?: (credential: PackageUseCredential) => void
   readonly packageOnReady?: (actual: PackageActualCatalog) => Promise<void>
@@ -124,7 +126,7 @@ export async function createClientHost(options: ClientHostOptions) {
         if (credential) {
           options.packageOnCredential?.(credential)
           loaded = await loadInstalledApplicationCatalog({ directory: dirname(registryPath), credential, registry, verification,
-            trustedAliases: options.packageTrustPolicy?.trustedAliases, roleConfig: options.packageRoleConfig, commonAssets: shellAssets, startRole: options.packageStartRole, channel: options.packageChannel })
+            trustedAliases: options.packageTrustPolicy?.trustedAliases, roleConfig: options.packageRoleConfig, commonAssets: shellAssets, clientPath: options.path, service: options.packageService, startRole: options.packageStartRole, channel: options.packageChannel })
           const installedCatalog = loaded
           root.effect(() => () => installedCatalog.close(), 'release installed client usage after its components exit')
           const replaced = new Set(loaded.applications.map(application => application.definition.id))
@@ -146,7 +148,8 @@ export async function createClientHost(options: ClientHostOptions) {
     ])
     await root.installComponent(createLocalSqliteComponent(options.path))
     await root.installComponent(createProductActivityComponent())
-    await root.installComponent(createProductsComponent({ directory: catalog.applications.map(app => app.definition), runtime: id => runtime!.get(id), capabilities: id => runtime!.capabilities(id), restoreLegacyAgent: false }))
+    await root.installComponent(createProductsComponent({ directory: catalog.applications, runtime: id => runtime!.get(id), capabilities: id => runtime!.capabilities(id),
+      prepareStop: options.packageManager?.prepareStop }))
     products = root.get<ProductsPort>(productsServiceKey)!
     if (registryPath !== undefined) await root.installComponent(createPackageActivationComponent({ manager: options.packageManager, pages,
       inspectExternalUses: async owned => {
@@ -163,7 +166,7 @@ export async function createClientHost(options: ClientHostOptions) {
       plan: async (view, intent) => {
         const targets = await options.packageManager?.desiredTargets?.()
         return planInstalledRoles(view, { directory: dirname(registryPath), verification,
-        roles: options.packageManager?.roles ?? ['client'], providers: options.providers,
+        roles: options.packageManager?.roles ?? ['client'], execution: 'startup', providers: options.providers,
         desired: (role, id) => role === 'client' ? root.get<ProductsPort>(productsServiceKey)?.get(id)?.desiredEnabled ?? false : targets?.[role]?.[id] ?? false }, intent)
       } }))
     await root.installComponent(createClientShellComponent(root, catalog, options.port, { transportSecret: options.transportSecret,

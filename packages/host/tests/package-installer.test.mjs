@@ -45,6 +45,19 @@ const upload = (installer, job, bytes) => installer.receive(job.id, Readable.fro
 const final = (directory, identity) => join(directory, 'packages', identity.appId, identity.version, identity.digest)
 const absent = path => assert.rejects(access(path), error => error?.code === 'ENOENT')
 
+test('installed verification checks the last partial block of a large file and keeps the verified snapshot independent', async t => {
+  const env = await setup(t), code = '/*' + 'x'.repeat(512 * 1024 + 7) + '*/'
+  const bytes = archive({ code })
+  const job = await upload(env.installer, await env.installer.accept(intent(bytes)), bytes)
+  assert.equal(job.phase, 'installed')
+  await assert.rejects(verifyInstalledApplicationContainer(env.directory, job.identity, { ...verification(), signal: AbortSignal.abort() }), { name: 'AbortError' })
+  const { archive: snapshot, directory } = await verifyInstalledApplicationContainer(env.directory, job.identity, verification())
+  const path = 'payload/web/app.js'
+  await writeFile(join(directory, path), code.slice(0, -3) + 'y*/')
+  assert.equal(Buffer.from(snapshot.readFile(path)).toString(), code)
+  await assert.rejects(verifyInstalledApplicationContainer(env.directory, job.identity, verification()), { code: 'package-loader-content-changed' })
+})
+
 test('local installation streams verified bytes, retains signed metadata and commits pending without activating business', async t => {
   const env = await setup(t), bytes = archive(), accepted = await env.installer.accept(intent(bytes))
   assert.equal(accepted.phase, 'accepted'); assert.equal(accepted.identity, null)

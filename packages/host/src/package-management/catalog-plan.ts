@@ -11,6 +11,8 @@ export interface InstalledRolePlanOptions {
   readonly directory: string
   readonly verification: Omit<VerifyApplicationArchiveOptions, 'signal'>
   readonly roles: readonly PackageCatalogSnapshot['role'][]
+  /** Desktop startup excludes demand services. A standalone server explicitly selects its factory. */
+  readonly execution?: 'startup' | { readonly serviceId: string }
   readonly providers?: readonly Pick<ApplicationCapabilityProvider, 'id' | 'version' | 'supported'>[]
   readonly bundled?: readonly ApplicationRegistration[]
   readonly desired?: (role: PackageCatalogSnapshot['role'], appId: string) => boolean
@@ -31,12 +33,24 @@ export async function planInstalledRoles(view: PackageRegistryView, options: Ins
   }
   const offers = [{ id: 'storage.sqlite', version: localStorageCapabilityVersion, supported: true }, ...(options.providers ?? [])]
   return options.roles.map(role => {
-    const included = candidates.filter(item => role === 'client' ? !!item.manifest.entries?.client || !!item.manifest.web : role === 'execution' ? !!item.manifest.entries?.execution : role === 'computer-worker' ? !!item.manifest.entries?.computerWorker : !!item.manifest.web)
+    const serviceId = role === 'execution' && typeof options.execution === 'object' ? options.execution.serviceId : undefined
+    const included = candidates.filter(({ manifest }) => {
+      if (role === 'client') return !!manifest.entries?.client || !!manifest.web
+      if (role === 'execution') {
+        if (serviceId !== undefined) return manifest.services?.includes(serviceId) === true
+        return !!manifest.entries?.execution && !(options.execution === 'startup' && manifest.services)
+      }
+      return role === 'computer-worker' ? !!(manifest.entries?.worker ?? manifest.entries?.computerWorker) : !!manifest.web
+    })
     const entries = included.map(item => {
       const entry = role === 'client' && !item.manifest.entries?.client ? 'web' as const : role
-      return { package: item.identity, entry, ...(entry === 'web' ? {} : { desiredEnabled: item.fresh ? false : options.desired?.(role, item.identity.appId) ?? false }) }
+      return { package: item.identity, entry, ...(serviceId === undefined ? {} : { serviceId }), ...(entry === 'web' ? {} : { desiredEnabled: item.fresh ? false : options.desired?.(role, item.identity.appId) ?? false }) }
     })
-    const groups = included.map(item => item.manifest.capabilityRequirements?.[role === 'computer-worker' ? 'computerWorker' : role === 'client' && !item.manifest.entries?.client ? 'web' : role])
+    const groups = included.map(({ manifest }) => {
+      const entry = role === 'computer-worker' ? manifest.entries?.worker ? 'worker' : 'computerWorker'
+        : role === 'client' && !manifest.entries?.client ? 'web' : role
+      return manifest.capabilityRequirements?.[entry]
+    })
     const ids = new Set(groups.flatMap(group => [...Object.keys(group?.required ?? {}), ...Object.keys(group?.optional ?? {})]))
     if (role === 'client' || role === 'execution') ids.add('storage.sqlite')
     const capabilities: PackageCapabilitySelection[] = []

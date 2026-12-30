@@ -14,7 +14,8 @@ const env = { ...process.env, ...(smoke ? { ANYBOX_DESKTOP_SMOKE: '1' } : {}) }
 env.ANYBOX_DEVELOPMENT_NODE_EXECUTABLE ??= process.execPath
 delete env.ELECTRON_RUN_AS_NODE
 delete env.NODE_OPTIONS
-const child = spawn(require('electron'), [root, ...process.argv.slice(2).filter(argument => argument !== '--smoke')], { cwd: root, env, stdio: 'inherit' })
+const entry = process.argv.includes('--host') && !smoke ? fileURLToPath(new URL('../packages/host/dist/desktop/main.js', import.meta.url)) : root
+const child = spawn(require('electron'), [entry, ...process.argv.slice(2).filter(argument => argument !== '--smoke' && argument !== '--host')], { cwd: root, env, stdio: 'inherit' })
 child.once('error', error => { process.stderr.write(`${error.message}\n`); process.exitCode = 1 })
 child.once('exit', (code, signal) => { process.exitCode = code ?? (signal ? 1 : 0) })
 for (const signal of ['SIGINT', 'SIGTERM']) process.once(signal, () => child.kill(signal))

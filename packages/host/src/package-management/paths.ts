@@ -26,3 +26,8 @@ export function packageRegistryDatabasePath(directory: string, controlDatabase?:
   }
   return path
 }
+
+/** Optional deployment settings owned by the local operator, outside all package containers. */
+export function managedApplicationConfigPath(directory: string): string {
+  return join(resolve(directory), 'managed-applications.json')
+}

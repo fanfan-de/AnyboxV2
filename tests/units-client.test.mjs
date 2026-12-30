@@ -3,7 +3,7 @@ import { test } from 'node:test'
 import { createNativeComputerToolManifest } from '@anybox/computer-protocol'
 import { createToolSelection } from '../packages/app-harness/dist/core/tool/catalog.js'
 import { setupUnitsSettings, setupLocalComputerSettings, setupLocalAttachments, parseGrantList, computerScope, describeLocalAttachment } from '../packages/app-harness/dist/web/units-client.js'
-import { setupUnitsSettings as setupPersonalUnitsSettings } from '../packages/app-personal-agent/dist/web/units-client.js'
+import { setupUnitsSettings as setupPersonalUnitsSettings, setupLocalAttachments as setupPersonalAttachments } from '../packages/app-personal-agent/dist/web/units-client.js'
 import { allowedProxyPath } from '../packages/app-harness/dist/client/gateway.js'
 
 class Element extends EventTarget {
@@ -694,6 +694,25 @@ test('opening and refreshing local worker management never starts it; explicit s
   assert.equal(calls.filter(call => call.path === '/computer/start').length, 1)
   assert.equal(start.hidden, true)
   await view.dispose(); assert.equal(running, true, 'closing the panel does not stop the worker')
+})
+
+for (const [name, createView] of [['Harness', setupLocalAttachments], ['Personal Agent', setupPersonalAttachments]]) test(`${name} local stop sends only the displayed boot and refreshes without starting a worker`, async t => {
+  dom(t)
+  let running = true
+  const { source, calls } = api({
+    '/computer/status': () => ({ state: running ? 'running' : 'stopped', bootId: running ? 'displayed' : undefined, supported: true, attachments: [] }),
+    '/computer/stop': () => { running = false; return {} },
+  })
+  const section = new Element(), view = createView(source, messageFor, section, '本机')
+  t.after(() => view.dispose())
+  await flush()
+  const stop = section.find(node => node.textContent === '空闲时停止')
+  assert.equal(stop.hidden, false)
+  stop.dispatchEvent(new Event('click'))
+  await flush()
+  assert.deepEqual(calls.filter(call => call.body), [{ path: '/computer/stop', body: { expectedBootId: 'displayed' } }])
+  assert.equal(stop.hidden, true)
+  assert.equal(section.find(node => node.textContent === '启动 Computer worker').hidden, false)
 })
 
 test('a worker requiring restart explains the blocked admission and keeps revocation available', async t => {

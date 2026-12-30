@@ -1,7 +1,7 @@
 import type { KeyObject } from 'node:crypto'
 import type { PackageIdentity } from './port.js'
 
-export type ApplicationArchiveRole = 'client' | 'execution' | 'computerWorker'
+export type ApplicationArchiveRole = 'client' | 'execution' | 'worker' | 'computerWorker'
 export type ApplicationArchiveEntryRole = ApplicationArchiveRole | 'web'
 export interface ApplicationArchiveTarget { readonly os: string; readonly arch: string }
 export interface ApplicationArchiveRuntimeRequirement {
@@ -39,6 +39,8 @@ export interface ApplicationArchiveManifest {
   readonly applicationApi: string
   readonly target: ApplicationArchiveTarget
   readonly entries?: Readonly<Partial<Record<ApplicationArchiveRole, string>>>
+  /** Named on-demand instances of this package's execution factory. */
+  readonly services?: readonly string[]
   readonly web?: { readonly entry: string; readonly assets?: string; readonly styles?: readonly string[] }
   readonly runtimeRequirements?: Readonly<Partial<Record<ApplicationArchiveRole, ApplicationArchiveRuntimeRequirement>>>
   readonly capabilityRequirements?: Readonly<Partial<Record<ApplicationArchiveEntryRole, ApplicationArchiveCapabilityRequirements>>>

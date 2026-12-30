@@ -47,7 +47,9 @@
 | `PackageActivation` | activate/remove 批次的目标与原选定版本、精确角色计划、父子使用历史、修订、交接/就绪/恢复事实；详见[生效组件](activation.md) |
 | `PackageFileInstall` | 接收字节前的目录/归档意图、来源形式及显式本地信任、可空可信身份、配对操作、任务修订及不可抹去的工作锚历史 |
 
-旧安装、选定版本、待生效版本与某角色实际版本可以不同。安装登记不自动打开应用；选定或待生效也不代表当前进程已经导入新代码。角色名称区分 client、execution、computer-worker、web；共享能力同样固定版本，随包提供的能力还固定所属包身份。
+旧安装、选定版本、待生效版本和某进程实际版本可以不同。安装登记不会自动打开应用。持久化角色 `client`、`execution`、`computer-worker`、`web` 标识加载方式。新 `worker` 与兼容的 `computerWorker` 共享原有使用锚。共享能力固定版本，随包提供的能力还固定所属包身份。
+
+按需服务快照只有一个 `execution` 条目，增加可选的 `serviceId`，与包身份一起固定版本、能力和服务选择。旧快照无需改写。服务名由版本清单声明，不能以其他应用的名称或凭证取得该使用。按需启动与直接运行共用同一使用账本。详见[应用命名的按需服务](activation.md#应用命名的按需服务)。
 
 ## 幂等、CAS 与恢复
 
@@ -76,6 +78,8 @@
 ## D1.4 批次与角色接管
 
 `prepareActivation` 在请求幂等及预期修订下保存 kind（旧记录读取为 activate）和目标、原 selected、全部精确角色计划和 superseded usage 历史，以及受信管理者本代 ownedUsageIds，后者也用于证明新计划省略的旧 execution 等角色实际退出。受信管理者通过私有 `ownedUsageIds` 证明它实际拥有的角色，reserved/claimed 也属于使用者，不能只检查 actual ready；未由本管理者拥有且尚未证明退出的独立使用会阻止生效。
+
+旧常驻入口升级为按需服务时，下一代启动计划可能只含客户端。允许省略本管理者确实持有使用凭证的旧执行进程，提交时仍把原使用列入须退出范围。服务运行中升级也遵守这一条件。批次完成前仍需逐个证明旧使用退出，不能用新客户端 ready 替代。
 
 `commitActivation` 保存 selected 和父 reservation；remove 会清 selected/pending、取消未完成的旧安装操作，并让 remove 操作进入 prepared；`adoptActivation` 在新写入者代次里保留父子关系并生成新的角色凭证，旧父锁必须在新 reservation 被实际持有后才释放。`recordActivationRoleReady` 核对实际 ready 使用属于精确角色计划，`completeActivation` 需要全部计划角色就绪及旧使用已退出，不用 ProductView 或选定指针替代证明。
 

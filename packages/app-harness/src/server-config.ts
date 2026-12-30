@@ -21,6 +21,12 @@ function optionalValue(env: Environment, name: string): string | undefined {
   if (!value.trim() || value.includes('\0')) throw new TypeError(`${name} must not be empty or contain NUL`)
   return value.trim()
 }
+export function installedHarnessConfig(directory: string): HarnessServerConfig {
+  return parseHarnessServerConfig({
+    ANYBOX_HARNESS_DATABASE: join(directory, 'service.sqlite'),
+    ANYBOX_MODELS_DATABASE: join(directory, 'models.sqlite'),
+  })
+}
 /** harness server configuration is validated before resources are installed. Existing model edits stay in Models storage. */
 export function parseHarnessServerConfig(env: Environment): HarnessServerConfig {
   const portName = env.ANYBOX_HARNESS_PORT === undefined ? 'ANYBOX_WEB_PORT' : 'ANYBOX_HARNESS_PORT'

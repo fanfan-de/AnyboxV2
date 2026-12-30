@@ -23,7 +23,7 @@ async function fixture(t, options = {}) {
   await root.installComponent(createLocalSqliteComponent(join(directory, 'registry.sqlite'), { serviceKey: 'host.package-registry-storage' }))
   await root.installComponent(createPackageRegistryComponent({ directory }))
   await root.installComponent(createProductActivityComponent())
-  await root.installComponent(createProductsComponent({ directory: ['target', 'other'].map(id => ({ id, name: id, icon: id })), runtime: id => runtimes[id] }))
+  await root.installComponent(createProductsComponent({ directory: ['target', 'other'].map(id => ({ definition: { id, name: id, icon: id } })), runtime: id => runtimes[id] }))
   const products = root.get('app.products'), activity = root.get('app.activity'), registry = root.get('host.package-registry')
   await products.restore()
   let operation = await registry.begin({ requestId: 'install', kind: 'install', identity, expectedAppRevision: 0 })

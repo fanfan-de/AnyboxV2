@@ -215,7 +215,7 @@ export async function stageApplicationPackage(root, directory, appName, { target
       standalone: 'Separate application processes resolve the complete private physical dependency closure in payload/node_modules.' },
     conditions: 'Standard JavaScript import/require conditions only; upstream TypeScript source conditions are excluded.',
     externalUserEnvironment: [], packages: closure.packages }))
-  if (recipe.entries?.computerWorker && recipe.lifecycleVersion !== 1) throw new Error('An independent worker package must declare lifecycleVersion 1')
+  if ((recipe.entries?.worker || recipe.entries?.computerWorker) && recipe.lifecycleVersion !== 1) throw new Error('An independent worker package must declare lifecycleVersion 1')
   const manifest = { ...recipe, target: { os: target.os, arch: target.arch },
     entries: Object.fromEntries(Object.entries(recipe.entries).map(([role, file]) => [role, `${packagePrefix}/${file}`])),
     web: { entry: `${packagePrefix}/${recipe.web.entry}`, styles: recipe.web.styles.map(file => `${packagePrefix}/${file}`), assets: 'payload/assets.json' }, dataCompatibility: 'payload/data-compatibility.json',

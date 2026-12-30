@@ -1,5 +1,7 @@
 # Personal Agent
 
+0.2.8 接入[应用命名的按需服务](../../docs/modules/package-management/activation.md#应用命名的按需服务)。安装后可单独启动本机服务、管理连接和启用 Agent。独立 Computer 可在空闲时显式停止，应用身份和原有业务数据保持兼容。
+
 0.2.4 将本机 Computer worker 管理移到「执行环境」。尚未选择执行服务时也可管理本机 worker。 [独立管理](../../docs/computer-worker-management.md)
 
 0.2.3 为「Agent 工具」的 [MCP 多连接环境](../../docs/modules/tools/mcp-environment.md) 增加 stdio，与 Streamable HTTP 一起支持逐工具授权。执行端管理本地 stdio 进程并等待退出。已有连续对话可显式采用新的 MCP 目标，影响后续 Run。[执行环境](../../docs/modules/tools/execution-environments.md)

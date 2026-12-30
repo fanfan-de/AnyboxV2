@@ -1,3 +1,4 @@
+import { isServiceId } from './service.js'
 import { randomBytes, randomUUID, timingSafeEqual } from 'node:crypto'
 import { closeSync, constants, fstatSync, lstatSync, openSync, realpathSync } from 'node:fs'
 import { resolve } from 'node:path'
@@ -46,7 +47,8 @@ function snapshotInput(input: Pick<PackageCatalogSnapshot, 'role' | 'entries' | 
   const entries = input.entries.map(item => {
     const selected = identity(item?.package), entry = member(roles, item?.entry)
     if (entry !== role && !(role === 'client' && entry === 'web') || item.desiredEnabled !== undefined && (typeof item.desiredEnabled !== 'boolean' || entry === 'web')) throw fail('invalid-input')
-    return frozen({ package: selected, entry, ...(item.desiredEnabled === undefined ? {} : { desiredEnabled: item.desiredEnabled }) })
+    if (item.serviceId !== undefined && (entry !== 'execution' || input.entries.length !== 1 || !isServiceId(item.serviceId))) throw fail('invalid-input')
+    return frozen({ package: selected, entry, ...(item.serviceId === undefined ? {} : { serviceId: item.serviceId }), ...(item.desiredEnabled === undefined ? {} : { desiredEnabled: item.desiredEnabled }) })
   })
   if (new Set(entries.map(item => item.package.appId)).size !== entries.length) throw fail('invalid-input')
   const capabilities = input.capabilities.map(item => {
@@ -695,7 +697,11 @@ export function createPackageRegistryComponent(config: { directory: string; now?
         }
         for (const record of state.usages.values()) if (record.usage.state !== 'exited') {
           const snapshot = state.snapshots.get(record.usage.snapshotId)!
-          if (snapshotPackages(snapshot).some(selected => targetByApp.has(selected.appId)) && !affectedRoles.has(snapshot.role) && !(kind === 'remove' && ownedUsageIds.includes(record.usage.id))) throw fail(kind === 'remove' ? 'version-in-use' : 'invalid-input')
+          // Switching an old execution entry to demand services (or updating one)
+          // can leave no execution successor in the startup plan. Only our own
+          // execution uses may retire here. Completion still requires their exits.
+          const retiring = ownedUsageIds.includes(record.usage.id) && (kind === 'remove' || snapshot.role === 'execution')
+          if (snapshotPackages(snapshot).some(selected => targetByApp.has(selected.appId)) && !affectedRoles.has(snapshot.role) && !retiring) throw fail(kind === 'remove' ? 'version-in-use' : 'invalid-input')
         }
         const at = now(), activation: PackageActivation = frozen({ kind, id, requestId, revision: 0, registryRevision: state.revision, ownerEpoch: state.ownerEpoch, phase: 'prepared', targets, roles: plans.map(plan => ({ ...plan, handoffUsageId: null, usageIds: [], readyUsageId: null })), supersededUsageIds: [], ownedUsageIds, receipt: null, errorCode: null, recovery: null, createdAt: at, updatedAt: at })
         state.activations.set(id, activation); return activation

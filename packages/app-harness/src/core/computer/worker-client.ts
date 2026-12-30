@@ -59,9 +59,10 @@ async function endpoint(path: string): Promise<WorkerEndpoint | undefined> {
   } catch (error) { if (error instanceof Error && 'code' in error && error.code === 'ENOENT') return undefined; throw error }
 }
 /** The proxy owns only local HTTP observations. Unloading it never stops the independent worker. */
-export function connectLocalComputerWorker(options: ComputerWorkerOptions): ComputerWorkerPort & { readonly control: LocalComputerWorkerControl; status(signal?: AbortSignal): Promise<LocalComputerWorkerStatus>; start(): Promise<void>; closeObserver(): Promise<void> } {
+export function connectLocalComputerWorker(options: ComputerWorkerOptions): ComputerWorkerPort & { readonly control: LocalComputerWorkerControl; status(signal?: AbortSignal): Promise<LocalComputerWorkerStatus>; start(): Promise<void>; stopIfIdle(expectedBootId: string, signal?: AbortSignal): Promise<void>; closeObserver(): Promise<void> } {
   const directory = resolve(options.directory)
   let accepting = true
+  const startup = new AbortController()
   let observedInfo: ObservedWorkerInfo | undefined
   let infoSequence = 0, observedSequence = 0
   let connecting: Promise<WorkerEndpoint> | undefined
@@ -160,7 +161,7 @@ export function connectLocalComputerWorker(options: ComputerWorkerOptions): Comp
           if (!accepting) throw workerError('worker-observer-closed')
           // The package owner registers and starts its own signed role. Endpoint
           // discovery, the single startup lock and publication remain app-owned.
-          try { await options.launch(directory) } catch (error) { spawnFailure = error }
+          try { await options.launch(directory, startup.signal) } catch (error) { spawnFailure = error }
         } else {
           const errorLog = await open(join(directory, 'worker.log'), 'a', 0o600)
           try {
@@ -238,6 +239,23 @@ export function connectLocalComputerWorker(options: ComputerWorkerOptions): Comp
     if (submission && submission.workerBootId !== info.bootId) throw workerError('worker-instance-replaced')
     if (restartReason(info)) throw workerError('worker-restart-required')
   }
+  const waitForShutdown = async (target: WorkerEndpoint) => {
+    const until = Date.now() + 120_000
+    while (Date.now() < until) {
+      const remaining = await endpoint(directory)
+      if (!remaining || remaining.bootId !== target.bootId) {
+        if (current?.bootId === target.bootId) current = undefined
+        if (observedInfo?.bootId === target.bootId) observedInfo = undefined
+        const receipt = await readFile(join(directory, 'shutdown.json'), 'utf8')
+          .then(data => JSON.parse(data) as { bootId?: string; error?: string }).catch(() => undefined)
+        if (receipt?.bootId !== target.bootId) throw workerError('worker-shutdown-unknown')
+        if (receipt.error) throw workerError('worker-cleanup-failed')
+        return
+      }
+      await wait(25)
+    }
+    throw workerError('worker-shutdown-timeout')
+  }
   // Execution adapters may start on demand; independent management always uses autoStart: false.
   const control: LocalComputerWorkerControl = {
     listAttachments: signal => request<readonly JsonValue[]>('/attachments/list', {}, signal),
@@ -278,25 +296,22 @@ export function connectLocalComputerWorker(options: ComputerWorkerOptions): Comp
     info: () => request('/info', {}), claimRun: input => request('/claim', input), submit: input => request<WorkerOperation>('/submit', input),
     get: async input => (await request<WorkerOperation | null>('/get', input)) ?? undefined,
     query: (input, signal) => request('/query', input, signal),
-    shutdown: async () => {
-      const running = await endpoint(directory)
-      if (!running || !live(running.pid)) return
-      await request('/shutdown', {})
-      const until = Date.now() + 120_000
-      while (Date.now() < until) {
-        const remaining = await endpoint(directory)
-        if (!remaining || remaining.bootId !== running.bootId || !live(running.pid)) {
-          connecting = undefined; current = undefined
-          const receipt = JSON.parse(await readFile(join(directory, 'shutdown.json'), 'utf8')) as { bootId?: string; error?: string }
-          if (receipt.bootId !== running.bootId) throw workerError('worker-shutdown-unknown')
-          if (receipt.error) throw workerError(receipt.error)
-          return
-        }
-        await wait(25)
-      }
-      throw workerError('worker-shutdown-timeout')
-    },
-    async closeObserver() { accepting = false; observedInfo = undefined; for (const abort of observing) abort.abort('worker-observer-closed'); await Promise.allSettled([...pending]) },
+    stopIfIdle: (expectedBootId, signal) => tracked((async () => {
+      if (!accepting || signal?.aborted) throw workerError('worker-observer-closed')
+      const target = await endpoint(directory)
+      if (!target) throw workerError('worker-not-running')
+      if (!expectedBootId || target.bootId !== expectedBootId) throw workerError('worker-instance-replaced')
+      // Never start or follow a replacement boot. Once accepted, join the original receipt.
+      await send(target, '/shutdown-idle', { expectedBootId }, signal)
+      await waitForShutdown(target)
+    })()),
+    shutdown: () => tracked((async () => {
+      const target = await endpoint(directory)
+      if (!target || !live(target.pid)) return
+      await send(target, '/shutdown', {})
+      await waitForShutdown(target)
+    })()),
+    async closeObserver() { accepting = false; startup.abort(); observedInfo = undefined; for (const abort of observing) abort.abort('worker-observer-closed'); await Promise.allSettled([...pending]) },
   }
 }
 export function createLocalComputerWorkerComponent(options: ComputerWorkerOptions): Component.Object {

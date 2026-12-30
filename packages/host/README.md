@@ -1,14 +1,14 @@
 # Anybox host
 
-`@anybox/host` manages application lifecycle: package verification, local installation, selected/pending/actual versions, role loading, controlled activation, opening, closing, local uninstallation and shutdown. Application business, migrations, connections, credentials, Models, Session, Run and Computer behavior remain application-owned. Online download remains D2.
+`@anybox/host` verifies, installs and updates application packages, owns version selection and usage records, and coordinates startup, shutdown and removal. Each application owns its business logic, migrations, devices, permissions and remote connections. Local imports and the signed online catalog use the same installer.
 
 D1.4 adds the formal installed-role loader and `host-package-activation` alongside the registry and installer. A successful installation remains pending; activation and opening are separate. First activation leaves a new backend disabled. A UI-only application has no simulated backend or background target. Existing Products targets and browser workspace positions survive a controlled role restart.
 
-The minimum host chooses no applications or optional business providers. The existing full application composition remains in `@anybox/distribution`; the old default desktop has not been fully migrated to an install-on-demand distribution. Workspace splitting, Nya component installation and package installation are distinct operations.
+The host starts with no bundled applications. `@anybox/distribution` supplies the legacy composition and its [offline desktop migration](../../docs/unified-application-host-migration.md). The host can serve local web clients, run a desktop or manage an installed service without a desktop session.
 
 ## Run the minimum host
 
-Build dependency products first with the repository `npm run build`, or copy the complete host artifact produced by `npm run artifacts:build -- --out <empty-directory> --host-only`. Destination machines use the declared external Node/Electron runtime; they do not install npm dependencies.
+Build with `npm run build` or stage the host with `npm run artifacts:build -- --out <empty-directory> --host-only`. Use `--bundle-node` for a standalone Unix launcher or `--deb` for the [Linux desktop preview](../../docs/desktop-packaging.md#linux-自包含预览). Otherwise supply the Node or Electron runtime on the target machine. No destination npm installation is required.
 
 ```sh
 ANYBOX_CLIENT_DATABASE=/absolute/data/client.sqlite \
@@ -19,9 +19,9 @@ ANYBOX_WEB_PORT=3000 \
 node packages/host/dist/main.js serve
 ```
 
-`serve` runs a lifecycle parent with a stable loopback proxy and privately supervised client/execution roles. The parent has no Nya root, registry connection, business database or application imports. The client is the sole package writer. An execution process starts only if its selected role snapshot contains entries. `ANYBOX_HOST_ROLES=client` explicitly disables execution hosting. `ANYBOX_EXECUTION_DATABASE` selects the execution control path; defaults preserve the configured directory and identity across restarts. No dotenv loader is used.
+`serve` runs a lifecycle parent with a stable loopback proxy. It opens no Nya root, registry or application database and imports no installed app. Its client child is the sole local package writer. `ANYBOX_HOST_ROLES=client` disables managed execution. `ANYBOX_EXECUTION_DATABASE` sets the legacy execution path. Each named service uses its own data directory.
 
-`ANYBOX_APPLICATION_CONFIG` optionally points to a bounded nonsecret JSON document:
+`ANYBOX_APPLICATION_CONFIG` can select a nonsecret JSON configuration file. The default is `managed-applications.json` in the package management directory, if present.
 
 ```json
 {
@@ -37,7 +37,7 @@ node packages/host/dist/main.js serve
 
 The host passes each role's object to that application's pure registration factory. The application defines its schema, paths and defaults; secrets still belong in its credential provider. No application configuration can choose a bootstrap executable, import path or another application role.
 
-`@anybox/host/desktop/main` runs the minimum Electron host through the same supervisor, fixed utility-process entries and stable `anybox-app://app` protocol. It uses `<userData>/data/client.sqlite` and `<userData>/applications`; `ANYBOX_DESKTOP_USER_DATA` selects an explicit profile. The private proxy has an incoming transport gate, and renderer code receives no transport or usage secret. Hidden `--host-smoke` requires an explicit isolated userData and verifies the empty host. Node factory preparation and independent worker launch remain unavailable in Electron/Windows; UI-only archives do not need Node preparation.
+`@anybox/host/desktop/main` uses the same supervisor with the `anybox-app://app` protocol. `ANYBOX_DESKTOP_USER_DATA` selects a profile with `data/client.sqlite` and `applications/`. The renderer receives no proxy or usage secrets. A standalone Node executable supports preparation and independent workers on Unix. Linux preview builds include it. Utility-process-only environments and Windows retain separate limitations. `--host-smoke` requires an isolated profile and tests an empty host.
 
 ## Trust and local installation
 
@@ -88,7 +88,9 @@ A new role reporting ready only advances the batch to reclaiming. The registry p
 
 The registry's v4 domain keeps v1 installation/usage data, v2 file jobs and v3 durable activation batches. It normalizes old batches to kind activate and records explicit remove batches without adding a separate component. `installed`, `selected`, `pending`, actual ready snapshots and Products targets are independent. Before any package import, the loader holds an actual SHARED usage anchor, claims the exact snapshot, checks immutable bytes, external trust, runtime/capability compatibility and resource closure. Complete archives can carry standalone runtime copies; hosted resolution uses canonical public Nya/API/SQL and rejects actually loading private copies or outside fallback. Corruption can quarantine a version; unsupported runtime or policy changes do not become fabricated disk damage.
 
-A signed package declaring an independent worker must include `lifecycleVersion: 1`. Older signed packages remain verifiable but cannot be formally loaded through an unsafe legacy spawn path; publishers must release the update with a new application version, since same-version digest replacement remains rejected. The runtime-only `startRole('computer-worker', { ownership: 'independent', args })` launches only the same signed package's declared main. Parent and child retain continuous usage ownership; successful handoff makes that worker independently owned. Closing the host does not stop it. Current independent launch support is Unix Node only.
+Packages with `lifecycleVersion: 1` can declare `services` alongside `entries.client` and `entries.execution`. A client runtime can inspect, start, contact and stop its own [named services](../../docs/modules/package-management/activation.md#应用命名的按需服务). The execution factory receives `serviceId` and `dataDirectory`. Each managed instance has one application, one Nya root and its own authentication state. Application business readiness is checked separately.
+
+Use `entries.worker` and `startIndependentWorker(args, signal)` for an independent process. Older `computerWorker` manifests with the supported lifecycle contract retain `startRole`. Only the declared main can launch. Cancelling startup before handoff joins the startup group. After handoff, the worker retains its package usage lock across host shutdown. A version change requires proof of exit. Publish changed bytes under a new version.
 
 Version exit is proven by an EXCLUSIVE anchor and durable credential revocation. Missing, damaged or occupied anchors block reuse/reclamation. The host never infers exit from PID or timeout, restores shared business database backups or automatically replays uncertain operations. Activation recovery is explicit. Cleanup failure preserves the owner and blocks replacement; shutdown drains accepted local work before releasing the writer, without waiting on a restart that requires that writer to close.
 
@@ -98,6 +100,6 @@ New usage and installation-work anchors use format v2 and persist their original
 
 Run `npm run build --workspace @anybox/host` after public dependencies are built; `npm test --workspace @anybox/host` runs package behavior tests. Repository `npm run check` builds dependencies and includes host, application API and integration coverage. Key entries are `package-activation-ledger`, `package-loader`, `package-managed-process`, `package-independent-role`, `package-role-proxy`, page lifecycle, removal ledger/managed process/reclamation, package HTTP/UI and `desktop-managed-utility` tests, plus root `tests/application-shell.test.mjs`.
 
-Current actual platform coverage is macOS arm64 Node and an isolated hidden minimum Electron host, including pure-web first activation and version 1→2 switching with draft rejection, actual interface disposal, new-role readiness, workspace restoration and normal process shutdown. Preparation, independent worker support, native credential access and other platforms keep their documented validation limits. See [activation/loading](../../docs/modules/package-management/activation.md), [package design and implementation order](../../docs/application-packages-design.md), [application development](../../docs/application-development.md) and the [stage record](../../docs/harness-server-plan.md).
+See the [release plan](../../docs/anybox-distribution-plan.md) for verified platforms and remaining acceptance work. Tests for concurrent startup, authorization boundaries, crashes, updates and removal are in [managed-service.test.mjs](tests/managed-service.test.mjs).
 
 Trusted same-process compositions may supply an existing root to client/execution hosts. The enclosing owner must prepare both sides, dispose the one root, and join their HTTP drains. Execution hosts accept explicit service bindings; these rename real Nya service identities rather than creating a second Context or copying dependency coordination. Independent hosts continue to own their roots.

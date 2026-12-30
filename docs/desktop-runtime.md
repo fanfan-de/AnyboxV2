@@ -1,6 +1,16 @@
 # Anybox 桌面运行边界
 
-[应用模块化分发与按需安装](application-packages-design.md)已确定最小宿主、可选公共能力和独立应用包的方向；D0a 已拆分源码包与最小接入契约；D0b 已将目录基础能力改为按消费者装配，并统一各应用的通用退出保护；设备连接、凭据和转发仍随各应用启停，独立应用包交付待实施；[发行与独立运行角色](runtime-roles-and-distribution.md)继续规定各角色独立进程并可单独部署。本文记录当前静态应用目录的桌面实现；客户端默认独立运行，本机服务显式启用，包管理与独立常驻服务管理仍待补齐。
+## 统一桌面入口
+
+`npm run desktop:dev` 和 Linux 自包含桌面使用 [Host 桌面入口](../packages/host/src/desktop/main.ts)。主进程管理窗口、受信协议和进程生命周期。客户端负责本机安装账本与已安装的应用界面。应用可选择[按需服务或独立工作进程](modules/package-management/activation.md#应用命名的按需服务)。每个服务进程只有一个 Nya 根。首次打开 Harness 的流程见[应用手册](modules/web/web-frontend.md#首次使用-anybox-harness)。
+
+默认配置目录为 `app.getPath('appData')` 下的 `Anybox Host Development` 或 `Anybox Host`。`ANYBOX_DESKTOP_USER_DATA` 可显式指定完整配置目录。其下 `data/client.sqlite` 保存客户端数据，`applications/` 存放安装记录、包与可选的受管配置。不会自动扫描旧桌面。[旧版离线迁移](unified-application-host-migration.md)须显式指定原目录。
+
+Linux 成品通过包内独立 Node 和私有 IPC 启动受管进程，工作目录为用户配置中的 `data/`。渲染器不选择程序，不接收私有传输秘密。窗口关闭在 macOS 上隐藏，其他桌面触发退出保护。确认退出才关闭受管服务。独立工作进程和其他设备上的任务仍由各自所有者管理。
+
+## 兼容的静态组合
+
+以下章节记录 `distribution` 原桌面组合。默认只运行客户端，本机服务显式启用。这里的进程划分适用于该组合，其他应用按[实际运行需要](runtime-roles-and-distribution.md)选择部署方式。
 
 桌面版完整复用 Web 宿主外壳、Anybox Harness ESM 入口、模板、样式和 HTTP/SSE API。`packages/host/src/desktop/` 持有不依赖应用的进程、协议、RPC、退出适配与工作消息契约；`packages/distribution/src/desktop/` 保留数据路径、smoke 与应用默认组合；`packages/distribution/src/entrypoints/desktop-main.ts`、`desktop-client.ts` 与 `desktop-execution.ts` 是受信组合入口。客户端和执行端分别静态加载自身实现，共用的 `packages/host/src/desktop/worker-runtime.ts` 只管理私有启动、关闭和 RPC；原合并 worker 入口已删除。通用宿主主入口不加载 Electron 或具体应用；Electron 仅为桌面子入口的可选 peer，通用 worker 入口由受信调用方显式传入 entryURL，桌面层不解释 Session、模型协议或工具执行。构建、安装和验收命令见 [桌面打包](desktop-packaging.md)。
 

@@ -1,5 +1,6 @@
+import { isServiceId } from './service.js'
 import { createHash, createPrivateKey, createPublicKey, sign, verify } from 'node:crypto'
-import { inflateRawSync } from 'node:zlib'
+import { crc32, inflateRawSync } from 'node:zlib'
 import { satisfies, valid, validRange } from 'semver'
 import type { ApplicationArchiveFile, ApplicationArchiveLimits, ApplicationArchiveManifest, ApplicationArchiveRole, ApplicationArchiveRoleCompatibility, ApplicationArchiveRuntimeProfile, ApplicationArchiveRuntimeRequirement, ApplicationDirectoryEntry, CreateApplicationArchiveInput, VerifiedApplicationArchive, VerifyApplicationArchiveOptions, VerifyApplicationPackageOptions } from './archive-types.js'
 
@@ -8,7 +9,7 @@ import { addApplicationArchivePath as addPath, applicationArchiveFailure, applic
 export type * from './archive-types.js'
 export { applicationArchiveFailure, applicationArchiveLimits, applicationArchivePath, defaultApplicationArchiveLimits, decodeApplicationDirectory, encodeApplicationDirectory, isApplicationDirectorySnapshot } from './directory-format.js'
 
-const roles = ['client', 'execution', 'computerWorker'] as const
+const roles = ['client', 'execution', 'worker', 'computerWorker'] as const
 const nodePlatforms = ['aix', 'android', 'darwin', 'freebsd', 'haiku', 'linux', 'openbsd', 'sunos', 'win32', 'netbsd'] as const
 const metadata = new Set(['manifest.json', 'files.json', 'signature.json'])
 const domain = Buffer.from('Anybox Application Package v1\0', 'utf8')
@@ -124,7 +125,7 @@ function validateRuntime(value: unknown): ApplicationArchiveRuntimeRequirement {
 
 export function validateApplicationArchiveManifest(value: unknown): ApplicationArchiveManifest {
   const input = object(value)
-  keys(input, ['schemaVersion', 'appId', 'version', 'publisher', 'displayName', 'applicationApi', 'target', 'entries', 'web', 'runtimeRequirements', 'capabilityRequirements', 'dataCompatibility', 'lifecycleVersion'])
+  keys(input, ['schemaVersion', 'appId', 'version', 'publisher', 'displayName', 'applicationApi', 'target', 'entries', 'web', 'runtimeRequirements', 'capabilityRequirements', 'dataCompatibility', 'lifecycleVersion', 'services'])
   if (input.schemaVersion !== 1) reject('unsupported-schema')
   if (input.lifecycleVersion !== undefined && input.lifecycleVersion !== 1) reject('lifecycle-version-unsupported')
   name(input.appId); name(input.publisher); text(input.displayName)
@@ -135,7 +136,14 @@ export function validateApplicationArchiveManifest(value: unknown): ApplicationA
   if (!/^[a-z0-9][a-z0-9_-]{0,31}$/.test(text(target.os)) || !/^[a-z0-9][a-z0-9_-]{0,31}$/.test(text(target.arch))) reject('invalid-target')
   const entries = input.entries === undefined ? {} : object(input.entries)
   keys(entries, roles)
+  if (entries.worker !== undefined && (entries.computerWorker !== undefined || input.lifecycleVersion !== 1)) reject('invalid-worker-entry')
   for (const entry of Object.values(entries)) if (!/\.(?:mjs|js)$/.test(payloadPath(entry))) reject('invalid-entry-path')
+  if (input.services !== undefined) {
+    const ids = input.services
+    if (!entries.client || !entries.execution || input.lifecycleVersion !== 1 || !Array.isArray(ids) ||
+        !ids.length || ids.length > 32 || new Set(ids).size !== ids.length ||
+        ids.some(id => !isServiceId(id))) reject('invalid-services')
+  }
   if (input.web !== undefined) {
     const web = object(input.web); keys(web, ['entry', 'assets', 'styles'])
     if (!/\.(?:mjs|js)$/.test(payloadPath(web.entry))) reject('invalid-entry-path')
@@ -181,16 +189,8 @@ export function applicationArchiveSigningMessage(manifestBytes: Uint8Array, file
   return Buffer.concat([domain, createHash('sha256').update(manifestBytes).digest(), createHash('sha256').update(filesBytes).digest()])
 }
 
-const crcTable = new Uint32Array(256)
-for (let n = 0; n < 256; n++) {
-  let value = n
-  for (let k = 0; k < 8; k++) value = value & 1 ? 0xedb88320 ^ (value >>> 1) : value >>> 1
-  crcTable[n] = value >>> 0
-}
 export function applicationArchiveCrc32(bytes: Uint8Array): number {
-  let value = 0xffffffff
-  for (const byte of bytes) value = (value >>> 8) ^ crcTable[(value ^ byte) & 0xff]
-  return (value ^ 0xffffffff) >>> 0
+  return crc32(bytes)
 }
 interface ZipFile { readonly bytes: Buffer; readonly mode: 420 | 493 }
 function unzipContent(compressed: Buffer, method: number, size: number, crc: number): Buffer {
@@ -292,7 +292,10 @@ export function verifyApplicationArchive(input: Uint8Array, options: VerifyAppli
   const limits = limitsFor(options.limits)
   options.signal?.throwIfAborted()
   if (!(input instanceof Uint8Array) || input.length > limits.archiveBytes) reject('archive-size-limit')
-  const bytes = Buffer.from(input)
+  return verifyZipSnapshot(Buffer.from(input), options, limits)
+}
+
+function verifyZipSnapshot(bytes: Buffer, options: VerifyApplicationArchiveOptions, limits: ApplicationArchiveLimits): VerifiedApplicationArchive {
   const zip = readZip(bytes, limits, options.signal)
   return verifyContent(zip, bytes, options, limits, false)
 }
@@ -354,7 +357,8 @@ function verifyContent(zip: Map<string, ZipFile>, bytes: Uint8Array, options: Ve
   if (manifest.dataCompatibility) references.push(manifest.dataCompatibility)
   for (const path of references) if (!zip.has(path)) reject('missing-entry-file')
   const roleCompatibility: Partial<Record<ApplicationArchiveRole | 'web', ApplicationArchiveRoleCompatibility>> = {}
-  for (const role of roles) if (manifest.entries?.[role]) roleCompatibility[role] = compatibility(manifest.runtimeRequirements![role]!, options.runtimeProfiles?.[role])
+  for (const role of roles) if (manifest.entries?.[role]) roleCompatibility[role] = compatibility(manifest.runtimeRequirements![role]!,
+    options.runtimeProfiles?.[role] ?? (role === 'worker' ? options.runtimeProfiles?.computerWorker : undefined))
   if (manifest.web) roleCompatibility.web = freeze({ compatible: true, reasons: [] })
   const result: VerifiedApplicationArchive = Object.freeze({
     manifest,
@@ -383,12 +387,24 @@ function verifyDirectorySnapshot(bytes: Uint8Array, options: VerifyApplicationPa
 }
 
 /** Input transport is detected from its fixed magic; ZIP never inherits local directory trust. */
+function verifySnapshot(bytes: Buffer, options: VerifyApplicationPackageOptions, limits: ApplicationArchiveLimits): VerifiedApplicationArchive {
+  return isApplicationDirectorySnapshot(bytes) ? verifyDirectorySnapshot(bytes, options, limits) : verifyZipSnapshot(bytes, options, limits)
+}
+
 export function verifyApplicationPackage(input: Uint8Array, options: VerifyApplicationPackageOptions): VerifiedApplicationArchive {
-  if (!isApplicationDirectorySnapshot(input)) return verifyApplicationArchive(input, options)
   const limits = limitsFor(options.limits)
   options.signal?.throwIfAborted()
-  if (input.length > limits.archiveBytes) reject('archive-size-limit')
-  return verifyDirectorySnapshot(Buffer.from(input), options, limits)
+  if (!(input instanceof Uint8Array) || input.length > limits.archiveBytes) reject('archive-size-limit')
+  return verifySnapshot(Buffer.from(input), options, limits)
+}
+
+/** The loader has a dedicated, single-use buffer. Detach all original views
+ * before verification so the verified bytes remain private without a second copy. */
+export function consumeApplicationPackage(input: ArrayBuffer, options: VerifyApplicationPackageOptions): VerifiedApplicationArchive {
+  const limits = limitsFor(options.limits)
+  options.signal?.throwIfAborted()
+  if (!(input instanceof ArrayBuffer) || input.byteLength > limits.archiveBytes) reject('archive-size-limit')
+  return verifySnapshot(Buffer.from(structuredClone(input, { transfer: [input] })), options, limits)
 }
 
 /** Reproducible restricted ZIP writer, also used to create adversarial test fixtures. */

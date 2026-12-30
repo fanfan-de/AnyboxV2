@@ -1,3 +1,4 @@
+import type { ApplicationRegistration } from '@anybox/application-api/node'
 import type { Component } from '@nya/core'
 import { localStorageServiceKey } from '@anybox/storage-sqlite/port'
 import type { LocalStoragePort, StorageMigration } from '@anybox/storage-sqlite/port'
@@ -19,43 +20,48 @@ interface RecordState {
 }
 /** Owns per-application durable targets and control queues. */
 export function createProductsComponent(options: {
-  directory: readonly ProductDefinition[]
+  directory: readonly Pick<ApplicationRegistration, 'definition' | 'legacyTarget'>[]
   runtime(id: string): ApplicationRuntime | undefined
   capabilities?(id: string): readonly ApplicationCapabilityStatus[]
-  restoreLegacyAgent?: boolean
+  /** Hold related managed services across the client's durable disable and cleanup. */
+  prepareStop?(id: string): Promise<(disabled: boolean) => Promise<void>>
 }): Component.Object<void, {
   [localStorageServiceKey]: LocalStoragePort
   [productActivityServiceKey]: ProductActivityPort
 }> {
   const migrations: readonly StorageMigration[] = [
     { version: 1, up(tx) {
-      const legacy = options.restoreLegacyAgent !== false && tx.get('SELECT version FROM schema_migrations WHERE domain = ?', ['run-state']) !== undefined
       tx.execute('CREATE TABLE app_product_targets (id TEXT PRIMARY KEY, desired_enabled INTEGER NOT NULL)')
-      tx.execute('INSERT INTO app_product_targets VALUES(?,?)', ['agent', legacy ? 1 : 0])
     } },
     { version: 2, up(tx) {
-      // Combination v1 databases are read only at this migration boundary.
-      // Custom combinations are not restored; business data remains in its domains.
       tx.execute('CREATE TABLE IF NOT EXISTS app_product_targets (id TEXT PRIMARY KEY, desired_enabled INTEGER NOT NULL)')
-      const legacy = tx.get("SELECT name FROM sqlite_master WHERE type='table' AND name='app_products'")
-      const row = legacy ? tx.get('SELECT desired_enabled FROM app_products WHERE id=?', ['agent']) : undefined
-      tx.execute('INSERT OR IGNORE INTO app_product_targets VALUES(?,?)', ['agent', row?.desired_enabled === 1 ? 1 : 0])
     } },
   ]
   return { name: 'app-products', inject: [localStorageServiceKey, productActivityServiceKey], async apply(ctx, _config, deps) {
     const db = deps[localStorageServiceKey], activity = deps[productActivityServiceKey]
     const records = new Map<string, RecordState>()
-    if (new Set(options.directory.map(item => item.id)).size !== options.directory.length) throw new TypeError('duplicate application ID')
+    if (new Set(options.directory.map(item => item.definition.id)).size !== options.directory.length) throw new TypeError('duplicate application ID')
     await db.migrate('app-products', migrations)
     await db.transaction(tx => {
-      for (const definition of options.directory) {
+      for (const { definition, legacyTarget } of options.directory) {
         // Interface-only applications have no durable background target or runtime factory.
         if (definition.runtime === false) {
           records.set(definition.id, { definition, desiredEnabled: false, state: 'running', tail: Promise.resolve() })
           continue
         }
-        tx.execute('INSERT OR IGNORE INTO app_product_targets VALUES(?,0)', [definition.id])
-        const row = tx.get('SELECT desired_enabled FROM app_product_targets WHERE id=?', [definition.id])
+        let row = tx.get('SELECT desired_enabled FROM app_product_targets WHERE id=?', [definition.id])
+        if (!row) {
+          // Only the registered owner can opt in to the historical host format.
+          // Defer until the app is present, including after an empty Host boot.
+          let enabled = false
+          if (legacyTarget?.fromCombinationV1) {
+            const previous = tx.get("SELECT name FROM sqlite_master WHERE type='table' AND name='app_products'")
+            if (previous) enabled = tx.get('SELECT desired_enabled FROM app_products WHERE id=?', [definition.id])?.desired_enabled === 1
+            else if (legacyTarget.enabledIfMigrated) enabled = !!tx.get('SELECT version FROM schema_migrations WHERE domain=?', [legacyTarget.enabledIfMigrated])
+          }
+          row = { desired_enabled: enabled ? 1 : 0 }
+          tx.execute('INSERT INTO app_product_targets VALUES(?,?)', [definition.id, row.desired_enabled])
+        }
         if (!row || row.desired_enabled !== 0 && row.desired_enabled !== 1) throw productFailure('invalid-product-storage', 500)
         const desiredEnabled = row.desired_enabled === 1
         records.set(definition.id, { definition, desiredEnabled, state: desiredEnabled ? 'applying' : 'disabled', tail: Promise.resolve() })
@@ -106,7 +112,20 @@ export function createProductsComponent(options: {
         record.error = failure; record.state = 'failed'
         throw productFailure(failure.code, 503)
       }
+      let finishStop: ((disabled: boolean) => Promise<void>) | undefined
       try {
+        if (!enabled && options.prepareStop) {
+          try { finishStop = await options.prepareStop(record.definition.id) }
+          catch (error) {
+            const code = error && typeof error === 'object' && 'code' in error ? error.code : undefined
+            if (code === 'product-busy') throw productFailure('product-busy')
+            if (code === 'product-cleanup-failed') {
+              record.error = { phase: 'cleanup', code }; record.state = 'failed'
+              throw productFailure(code, 503)
+            }
+            throw productFailure('service-unavailable', 503)
+          }
+        }
         try { await db.transaction(tx => { tx.execute('UPDATE app_product_targets SET desired_enabled=? WHERE id=?', [enabled ? 1 : 0, record.definition.id]) }) }
         catch { throw productFailure('product-storage-failed', 503) }
         record.desiredEnabled = enabled; record.state = 'applying'; record.error = undefined
@@ -117,7 +136,10 @@ export function createProductsComponent(options: {
         } catch (cause) { record.error = runtimeError(cause); record.state = 'failed' }
         return view(record)
       } finally {
-        try { freeze.release() } catch {
+        let cleanupFailed = false
+        try { await finishStop?.(record.state === 'disabled') } catch { cleanupFailed = true }
+        try { freeze.release() } catch { cleanupFailed = true }
+        if (cleanupFailed) {
           record.error = { phase: 'cleanup', code: 'product-cleanup-failed' }; record.state = 'failed'
           throw productFailure(record.error.code, 503)
         }

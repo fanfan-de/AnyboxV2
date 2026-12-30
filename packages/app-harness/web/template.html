@@ -177,3 +177,23 @@
     </div>
   </dialog>
   </template>
+
+  <template id="agent--service-choice-template">
+    <section class="service-choice" aria-labelledby="agent--service-choice-title">
+      <div>
+        <h1 id="agent--service-choice-title">Anybox Harness</h1>
+        <p>选择在哪里运行 Agent。之后可以在设置中管理连接。</p>
+        <button type="button" data-use-local>
+          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="13" rx="2"/><path d="M8 21h8m-4-4v4"/></svg>
+          <span><strong>在本机使用</strong><small>在这台电脑上运行 Agent 和工具</small></span>
+          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg>
+        </button>
+        <button type="button" data-use-remote>
+          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="18" height="7" rx="2"/><rect x="3" y="14" width="18" height="7" rx="2"/><path d="M7 6.5h.1m0 11h.1"/></svg>
+          <span><strong>连接其他设备</strong><small>使用另一台电脑或服务器上的 Agent 服务</small></span>
+          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg>
+        </button>
+        <p data-connection-progress role="status" aria-live="polite"></p>
+      </div>
+    </section>
+  </template>

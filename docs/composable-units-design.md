@@ -22,7 +22,7 @@
 对场景表的三点说明：
 
 - 远端单元必须在线才能接纳操作。第 6 行把 Models 放在用户机器上时，用户机器离线期间远端 harness server 的新 Run 在准入阶段被拒绝，已接受的 Run 按 4.6 节的失联规则处理。
-- 第 3 行的"本机 Computer"就是该设备本机 harness server 拥有的 worker。用户设备上的 Anybox Harness 执行目标必须运行，worker 在本机自动附着之外再附着到远端 harness server，见 4.2 节。
+- 第 3 行的“本机 Computer”指用户电脑上的独立 worker。设备拥有者可通过[本机客户端或命令行](computer-worker-management.md)将它附着到远端 harness server，无需在该电脑上运行 Agent 服务。
 - 第 5 行的远端沙箱必须提供系统凭据服务来保存附着凭证。没有系统凭据服务的容器沙箱不在本文范围，见 1.3 节。
 
 核心要求只有一句话：**单元之间的边界必须是位置透明的契约**。harness server 不关心 Models 和 Computer 在哪台机器，只关心它们提供同样的契约、具有稳定身份与代次、各自持有自己的持久事实。
@@ -66,9 +66,9 @@
 | 独占状态 | 自己的持久存储；不与其他单元共享数据库；不假设跨单元原子性 | 业务 SQLite、Models JSON 与 Vault、worker SQLite |
 | 统一操作生命周期 | 声明（幂等 ID 加摘要）、启动、带游标的观察、`result`、`done`、取消请求、关闭报告 | OwnedOperation、Computer 回执、NativeExecution 与 PreparedNativeExchange |
 | 位置透明 | 在 harness server 的根上以同一服务名出现；本地实现与远端代理可互换，核心代码不改 | `models`、`models.settings`、`computer.worker`、`computer.instance-provider` |
-| 附着与信任 | 单元向 harness server 登记身份和凭据；harness server 持久记录附着及其代次与作用域 | U0 的[单元附着](modules/units/unit-attachments.md)账本与本机自动附着；远端拨出、凭证认证仍缺失，本机 worker 发现仍依赖共享目录中的 `endpoint.json`，见 [worker-client.ts](../packages/app-harness/src/core/computer/worker-client.ts) |
+| 附着与信任 | 单元向 harness server 登记身份和凭据；harness server 持久记录附着及其代次与作用域 | [单元附着](modules/units/unit-attachments.md)账本与本机自动附着、[远端 Computer 拨出](modules/computers/worker-dialout.md)及[单元传输](modules/units/unit-transport.md) |
 | 绑定固定 | Session 或 Run 接受时固定具体单元实例与代次；旧代次的提交被拒绝 | 协议绑定快照、instanceGeneration、workspaceEpoch、runOwnerEpoch |
-| 字节与控制分离 | 大对象走独立通道，按摘要寻址，字节先耐久保存再发布引用 | 图片导入凭证、文件快照保留凭证；目前只在本机目录 |
+| 字节与控制分离 | 大对象走独立通道，按摘要寻址，字节先耐久保存再发布引用 | 图片导入凭证、文件快照保留凭证和[远端工具图片传输](modules/units/unit-transport.md) |
 
 规则不要求单元之间的网络方向固定。逻辑上所有操作由 harness server 发起；传输层可以是 harness server 连接单元，也可以是单元拨出后 harness server 经该连接下发。两种传输下契约相同。
 
@@ -112,7 +112,7 @@ flowchart LR
 
 | 单元 | 单元控制面 | 单元侧同意方式 |
 | --- | --- | --- |
-| Computer | 该设备本机 harness server 的连接管理页面；harness server 经回环把附着命令转发给自己的 worker | 设备拥有者填写附着码，选择允许的项目目录与工具契约集合 |
+| Computer | 提供工具的设备上的[本机工具服务或 CLI](computer-worker-management.md)，通过回环接口直接管理 worker | 设备拥有者填写附着码，选择允许的项目目录与工具契约集合 |
 | Models（独立进程） | 拥有它的 harness server 的 Web 模型设置；首次启动尚无拥有者时由单元入口的 `attach` 命令建立管理附着 | 拥有者在 Web 为其他 harness server 填写附着码，选择允许的模型配置与配额 |
 | Models（同进程） | 无，由组合启动器自动完成 | 无 |
 
@@ -195,13 +195,13 @@ harness server 的 RunRuntime 不感知单元在本地还是远端：它调用�
 
 ### 5.1 Computer
 
-当前 worker 已经满足身份、独占账本、回执式操作生命周期与代次栅栏四条规则，差的是附着、位置透明的网络接入与字节通道。
+U1 在独立 worker 的身份、独占账本、操作回执与代次保护之上增加了跨设备附着和传输。
 
-| 现状 | 位置 | 目标 |
+| U1 前的限制 | 位置 | 实施结果 |
 | --- | --- | --- |
 | 只监听 127.0.0.1，拒绝非回环来源 | [worker-server.ts](../packages/app-harness/src/core/computer/worker-server.ts) | 已实施：[worker 拨出](modules/computers/worker-dialout.md)向远端 harness server 长轮询；本机保留回环传输 |
 | 通过共享目录中的 `endpoint.json` 发现 | [worker-client.ts](../packages/app-harness/src/core/computer/worker-client.ts) | 由附着记录与代理组件发现；`endpoint.json` 只保留给本机引导 |
-| 没有附着与控制接口 | 无 | 已实施回环控制接口（消费附着码、列出与撤销附着，见 [worker 附着账本](modules/computers/worker-attachments.md)）；本机 harness server 的连接管理页面入口属第 5 步 |
+| 没有附着与控制接口 | 无 | 已实施[回环控制接口](modules/computers/worker-attachments.md)，[本机管理端](modules/web/client-computer.md)可直接消费附着码、列出与撤销附着 |
 | 实例提供方只确认本机 worker | [worker-router.ts](../packages/app-harness/src/core/computer/worker-router.ts) | 已实施：[Worker 路由](modules/computers/worker-router.md)按附着把 `computer.worker` 路由到回环 worker 或单元传输，并按资源提供方 ID 确认本机或远端实例 |
 | 工作区只有 pinned-local，身份即绝对路径 | [workspace/port.ts](../packages/app-harness/src/core/workspace/port.ts) | 已实施（U1 范围）：保持 pinned-local，远端绑定项目的路径只对所绑定单元有意义；portable-managed 留给 Computer 资源设计阶段 3 剩余部分 |
 | 项目文件读取与目录浏览在 Authority 本机 | `harness.projects`、`harness.project-files` | 已实施：项目绑定 Computer 附着（`projects` v2），Project Files 与项目目录树按绑定经 `computer.worker.query` 的只读查询面读取，Projects 经组合根的查询入口解析远端目录；快照仍保存在 harness server，宿主目录选择器仍只浏览本机 |
@@ -236,7 +236,7 @@ harness server 是组合者，新增的东西集中在边缘：
 - **附着组件**：登记 `unit-attachments` 迁移域，提供附着码生成、附着查询、批准、撤销与凭证；处理单元拨出连接。
 - **远端代理组件**：以同一服务名提供 `models`、`models.settings`、`computer.worker`、`computer.instance-provider` 等服务；只拥有连接与观察，Effect 关闭只断开本地观察，不取消远端已接受工作。
 - **绑定字段**：Session 默认与 Run 接受事务增加附着引用与 epoch，沿用 run-state 迁移账本的后续版本。
-- **Web 设置**：已实施“单元附着”分类（附着列表、附着码生成与撤销）和连接管理中的“附着到远端 harness server”入口；Agent 或 Session 的单元选择、使用附着下的模型只读视图属 U3。
+- **Web 设置**　Agent 服务侧管理[工作电脑](modules/computers/environments.md#接入电脑)，提供工具的设备通过[本机工具服务](modules/web/client-computer.md)管理附着与授权。Agent 或 Session 的单元选择、使用附着下的模型只读视图属 U3。
 - **不变的部分**：Run、RunRuntime、协议 Loop、Session 记录与恢复规则只依赖服务名与契约，不感知部署形态。
 
 ## 6. Nya 装配
@@ -257,7 +257,7 @@ harness server 是组合者，新增的东西集中在边缘：
 ## 7. 信任与安全
 
 - **双向身份**：harness server 以 instanceId 出示身份，附着码在生成时绑定该 instanceId；单元以 `unitId` 与附着时签发的单元凭证出示身份。设备令牌只代表客户端对 harness server 的拥有者权限，不向任何单元下发，单元也不接受它。任何一侧都不接受代理注入的身份头。
-- **用户同意**：Computer 单元能在用户机器上执行任意 Shell，所以附着码必须由设备拥有者在该设备本机 harness server 的连接管理中消费，并在那里设定项目与工具上限，撤销立即生效。Models 单元持有密钥，由其管理附着的 harness server 拥有者决定允许哪些模型配置被哪个使用附着调用。
+- **用户同意**　设备拥有者在提供工具的设备上通过[独立管理入口](computer-worker-management.md)消费附着码并设定目录和工具上限。撤销时立即阻止新的调用，等待已接受的工作实际退出。Models 单元持有密钥，由其管理附着的 harness server 拥有者决定允许哪些模型配置被哪个使用附着调用。
 - **作用域与配额**：单元侧上限与 harness server 侧作用域分别写入各自记录，harness server 在声明前检查，单元在接纳时再次检查；两边都拒绝才算安全。
 - **密钥不动**：Key 只在 Models 单元的系统 Vault；单元凭证只在单元所在机器的系统凭据命名空间；harness server 业务库只存凭证摘要与引用。没有系统凭据服务的宿主不能成为单元。
 - **审计**：附着的创建、批准、作用域变化与撤销写入附着账本；每个跨单元操作的声明与回执已在现有账本中。

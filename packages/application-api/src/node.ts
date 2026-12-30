@@ -25,6 +25,21 @@ export type ApplicationServerSetup = (input: {
   readonly checks: readonly { readonly id: string; readonly status: 'ok' | 'blocked' | 'unknown'; readonly detail: string }[]
 }>
 
+/**
+ * One application-declared service in a host-owned process. Only the requesting
+ * package's active Node runtime receives this handle. No path or credential is
+ * supplied by the browser. Reading the endpoint never starts the service.
+ */
+export interface ApplicationPackageService extends ApplicationPackageChannel {
+  readonly dataDirectory: string
+  getLocal(signal: AbortSignal): Promise<{ readonly endpoint: string; readonly instanceId: string; readonly generation: string } | undefined>
+  start(signal: AbortSignal): Promise<void>
+  stop(signal: AbortSignal): Promise<void>
+  /** Loopback HTTP access for this single-app instance, held in memory by the caller. */
+  issue(signal: AbortSignal): Promise<string>
+  reconcile(retainedToken: string | undefined, signal: AbortSignal): Promise<void>
+}
+
 /** Optional package lifecycle construction context; application business stays application-owned. */
 export interface ApplicationPackageRuntimeContext {
   readonly phase: 'prepare' | 'runtime'
@@ -32,7 +47,15 @@ export interface ApplicationPackageRuntimeContext {
   readonly appId: string
   /** Runtime client only; the host fixes the peer application and immutable package identity. */
   readonly channel?: ApplicationPackageChannel
-  /** Launches only this signed package's declared independent role. */
+  /** Available on the client for the service names declared in this package. */
+  readonly services?: Readonly<Record<string, ApplicationPackageService>>
+  /** The execution factory can distinguish managed services from standalone startup. */
+  readonly serviceId?: string
+  readonly dataDirectory?: string
+  /** Start this package's signed worker main. Cancellation before handoff joins its exit.
+   * After handoff the application owns its protocol and lifetime. */
+  readonly startIndependentWorker?: (args: readonly string[], signal: AbortSignal) => Promise<void>
+  /** Compatibility for existing signed computerWorker entries. */
   readonly startRole?: (role: 'computer-worker', input: { readonly args: readonly string[]; readonly ownership: 'independent' }) => Promise<void>
 }
 
@@ -46,6 +69,9 @@ export interface ApplicationHttpPort {
 }
 export interface ApplicationRegistration<Root = unknown> {
   readonly definition: ProductDefinition
+  /** Only for an application that predates durable per-application targets.
+   * A stored target always takes precedence over this one-time import. */
+  readonly legacyTarget?: { readonly fromCombinationV1: true; readonly enabledIfMigrated?: string }
   readonly capabilityRequirements?: ApplicationCapabilityRequirements
   readonly createRuntime?: (root: Root, context: ApplicationRuntimeContext) => ApplicationRuntime
   /** Pure declaration. The execution role invokes it without implicitly opening application business. */

@@ -6,6 +6,10 @@
 
 ## 入口与兼容
 
+`anybox host [命令]` 转发至通用宿主入口。源码开发可运行 `npm run host -- --help`，独立发行使用 `./host/anybox --help` 或 Debian 包的 `anybox-host --help`。不带命令时启动本机管理界面。应用安装与生效见[包管理](modules/package-management/installation.md)，无界面部署见[服务器部署](harness-server-deployment.md#用空宿主部署到无桌面的-linux)。
+
+`anybox migrate-desktop` 只属于含旧版兼容适配的 distribution。它核对旧桌面配置、身份和两份签名包，准备安装后仍需在目标宿主确认生效。纯宿主不打包这两个应用的迁移代码。命令与失败处理见[离线迁移](unified-application-host-migration.md#旧桌面离线迁移)。
+
 构建工作区后，distribution 的 npm bin 为 `anybox`，Harness 的独立 bin 为 `anybox-harness`。仓库内也可直接运行：
 
 ```sh

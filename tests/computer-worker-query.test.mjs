@@ -49,6 +49,8 @@ for (const mode of ['shutdown', 'dispose']) test(`worker ${mode} cancels stat an
   const query = f.query({ kind: 'stat', path: f.project }).finally(() => { queryExited = true }); void query.catch(() => {})
   try {
     await entered.promise
+    await assert.rejects(f.worker.prepareIdleStop('boot'), { code: 'worker-busy' })
+    assert.equal(queryExited, false)
     closing = (mode === 'shutdown' ? f.worker.shutdown() : f.fiber.dispose()).then(() => { closed = true })
     await tick(); await tick()
     assert.equal(closed, false, 'closing waits for the actual stat call')

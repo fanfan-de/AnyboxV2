@@ -111,6 +111,11 @@ for (const appId of ['agent', 'personal-agent']) test(`${appId} manages an indep
   await request('/attachments/remote-attachment/permissions', { ceiling })
   await f.submit('in-flight', 'op')
   const call = await until(() => f.calls[0])
+  const busy = await fetch(base + '/computer/stop', { method: 'POST', headers: { Origin: host.url, 'content-type': 'application/json' }, body: JSON.stringify({ expectedBootId: status.bootId }) })
+  assert.equal(busy.status, 409)
+  assert.equal((await busy.json()).error.code, 'worker-busy')
+  assert.equal((await request('/status')).bootId, status.bootId)
+  assert.equal(await Promise.race([call.cancelled.promise.then(() => 'cancelled'), tick().then(() => 'working')]), 'working')
   let returned = false
   const revoking = request('/attachments/remote-attachment/revoke', {}).then(value => { returned = true; return value })
   await call.cancelled.promise; await tick(); assert.equal(returned, false, 'revocation waits for actual tool exit')
@@ -121,6 +126,33 @@ for (const appId of ['agent', 'personal-agent']) test(`${appId} manages an indep
   assert.equal((await f.port.status()).state, 'running', 'client close only drops observers')
   assert.ok((await readdir(f.directory)).every(name => name === 'worker' || name.startsWith('client.sqlite')))
   assert.ok(!(await readFile(join(f.workerDirectory, 'worker.sqlite'))).includes(Buffer.from('secret-unit-credential')))
+})
+
+for (const product of ['harness', 'personal-agent']) test(`${product} local idle stop pins one boot, refuses open scopes and confirms the matching receipt`, { timeout: 15000 }, async t => {
+  const { openComputerWorker } = await import(`../packages/app-${product}/dist/core/computer/worker-server.js`)
+  const { connectLocalComputerWorker } = await import(`../packages/app-${product}/dist/core/computer/worker-client.js`)
+  const directory = await mkdtemp(join(tmpdir(), 'anybox-stop-worker-'))
+  const client = connectLocalComputerWorker({ directory, autoStart: true, launch() { assert.fail('stop must not start a worker') } })
+  let worker
+  t.after(async () => { await client.closeObserver(); await worker?.close(); await rm(directory, { recursive: true, force: true }) })
+  await assert.rejects(client.stopIfIdle('absent'), { code: 'worker-not-running' })
+  worker = await openComputerWorker(directory, { tools: [] })
+  const bootId = worker.endpoint.bootId
+  await assert.rejects(client.stopIfIdle('other'), { code: 'worker-instance-replaced' })
+  await assert.rejects(client.stopIfIdle(bootId, AbortSignal.abort()), { code: 'worker-observer-closed' })
+  const owner = { runId: 'open-scope', runOwnerEpoch: 1, attachmentId: 'local:computer' }
+  await client.claimRun(owner)
+  await assert.rejects(client.stopIfIdle(bootId), { code: 'worker-busy' })
+  const close = { ...owner, operationId: 'close', kind: 'close-scope', declarationDigest: 'close' }
+  await client.submit(close)
+  await until(async () => (await client.get(close))?.state === 'succeeded')
+  await client.stopIfIdle(bootId)
+  assert.equal((await client.status()).state, 'stopped')
+  assert.deepEqual(JSON.parse(await readFile(join(directory, 'shutdown.json'), 'utf8')), { bootId })
+  await worker.close()
+  worker = await openComputerWorker(directory, { tools: [] })
+  await assert.rejects(client.stopIfIdle(bootId), { code: 'worker-instance-replaced' })
+  assert.equal((await client.status()).bootId, worker.endpoint.bootId)
 })
 
 test('permission changes block admission and wait for actual exits; concurrent revoke cannot restore access', { timeout: 15000 }, async t => {

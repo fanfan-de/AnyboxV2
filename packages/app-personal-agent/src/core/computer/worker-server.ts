@@ -20,7 +20,7 @@ import type { WorkerAttachmentsOptions } from './worker-attachments.js'
 import { createWorkerDialoutComponent, workerDialoutServiceKey } from './worker-dialout.js'
 import type { WorkerDialoutOptions, WorkerDialoutPort } from './worker-dialout.js'
 import { computerWorkerServiceKey, workerError } from './worker-port.js'
-import type { ComputerWorkerPort, WorkerAuthorization, WorkerSubmission } from './worker-port.js'
+import type { ComputerWorkerExecutor, WorkerAuthorization, WorkerSubmission } from './worker-port.js'
 import { ensurePrivateDirectory } from '../platform/private-directory.js'
 import { resolveRuntimeDirectory } from '../platform/runtime-path.js'
 import { processRuntimeAvailable } from '@anybox/computer-tools/platform/process-runtime'
@@ -108,18 +108,25 @@ export async function openComputerWorker(directory: string, options: OpenCompute
 
 /** Loopback adapter: the owning process supplies the root and shutdown boundary. */
 export function createComputerWorkerHttpServer(root: Context, token: string, onShutdown: () => void) {
+  let stopping = false, changingAttachments = 0
   return createServer(async (request, response) => {
       if (!authentic(request.headers.authorization, token) || request.socket.remoteAddress !== '127.0.0.1') {
         response.writeHead(401).end(); return
       }
+      let changing = false
       try {
         if (request.method !== 'POST') throw workerError('worker-invalid')
         let size = 0
         const chunks: Buffer[] = []
         for await (const chunk of request) { const bytes = Buffer.from(chunk); size += bytes.length; if (size > 40 * 1024 * 1024) throw workerError('worker-invalid'); chunks.push(bytes) }
         const input: unknown = JSON.parse(Buffer.concat(chunks).toString('utf8'))
-        const worker = root.get<ComputerWorkerPort>(computerWorkerServiceKey)!
+        const worker = root.get<ComputerWorkerExecutor>(computerWorkerServiceKey)!
         const dialout = () => { const service = root.get<WorkerDialoutPort>(workerDialoutServiceKey); if (!service) throw workerError('worker-closing'); return service }
+        if (stopping) throw workerError('worker-closing')
+        if (request.url?.startsWith('/attachments/') && request.url !== '/attachments/list') {
+          changing = true
+          changingAttachments++
+        }
         let output: unknown
         switch (request.url) {
           case '/info': output = await worker.info(); break
@@ -131,7 +138,7 @@ export function createComputerWorkerHttpServer(root: Context, token: string, onS
             const disconnect = () => { if (!response.writableEnded) controller.abort('worker-query-disconnected') }
             request.once('aborted', disconnect); response.once('close', disconnect)
             if (request.aborted || response.destroyed) disconnect()
-            try { output = await worker.query(input as Parameters<ComputerWorkerPort['query']>[0], controller.signal) }
+            try { output = await worker.query(input as Parameters<ComputerWorkerExecutor['query']>[0], controller.signal) }
             finally { request.removeListener('aborted', disconnect); response.removeListener('close', disconnect) }
             break
           }
@@ -148,7 +155,15 @@ export function createComputerWorkerHttpServer(root: Context, token: string, onS
             if (typeof attachmentId !== 'string' || !attachmentId) throw workerError('worker-invalid')
             output = await dialout().revoke(attachmentId); break
           }
+          case '/shutdown-idle':
           case '/shutdown':
+            if (request.url === '/shutdown-idle') {
+              if (!input || typeof input !== 'object' || !('expectedBootId' in input) || typeof input.expectedBootId !== 'string' || !input.expectedBootId) throw workerError('worker-invalid')
+              if (changingAttachments) throw workerError('worker-busy')
+              stopping = true
+              try { await worker.prepareIdleStop(input.expectedBootId) }
+              catch (error) { stopping = false; throw error }
+            } else stopping = true
             // Even failed cleanup must close the listener, dispose the root and publish its shutdown receipt.
             try { await worker.shutdown() }
             finally { setImmediate(onShutdown) }
@@ -161,6 +176,6 @@ export function createComputerWorkerHttpServer(root: Context, token: string, onS
       } catch (error) {
         const code = error instanceof Error && 'code' in error && typeof error.code === 'string' ? error.code : 'worker-request-failed'
         response.writeHead(code === 'worker-owner-rejected' ? 409 : 400, { 'content-type': 'application/json', 'cache-control': 'no-store' }).end(JSON.stringify({ error: code }))
-      }
+      } finally { if (changing) changingAttachments-- }
     })
 }

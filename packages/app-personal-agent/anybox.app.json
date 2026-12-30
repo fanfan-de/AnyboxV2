@@ -2,14 +2,15 @@
   "schemaVersion": 1,
   "lifecycleVersion": 1,
   "appId": "personal-agent",
-  "version": "0.2.7",
+  "version": "0.2.8",
   "publisher": "anybox",
   "displayName": "Personal Agent",
   "applicationApi": "^0.1.0",
+  "services": ["agent"],
   "entries": {
     "client": "dist/package/client.js",
     "execution": "dist/package/execution.js",
-    "computerWorker": "dist/entrypoints/computer-worker-main.js"
+    "worker": "dist/entrypoints/computer-worker-main.js"
   },
   "web": {
     "entry": "dist/web/harness-app.js",
@@ -33,7 +34,7 @@
       "nodeApi": 9,
       "sqlite": true
     },
-    "computerWorker": {
+    "worker": {
       "profile": "anybox-node-runtime-1",
       "sharedRuntime": "nya-runtime-1",
       "node": ">=22.15.0",

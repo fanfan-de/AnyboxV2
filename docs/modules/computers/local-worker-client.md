@@ -6,7 +6,7 @@
 
 组件没有 inject。受信装配固定 `directory`，生产默认目录为业务库路径附加 `.computer-worker`，一个目录只归一个 worker，受信本机管理端共享同一 endpoint；可选 executable、startupTimeoutMs、requestTimeoutMs 用于指定启动设备的 Node 和连接期限。创建组件或查询 Session 不启动 worker。组件初始化用 `refreshInfo()` 读取已发布的本机 endpoint，若已有 worker 则通过认证的 `/info` 发现其工具。没有 worker 时不创建目录，直到首次需要计算资源才按需启动独立进程；之后每次调用先检查已连接 worker 的 PID 仍存活，worker 异常退出后下一次本地调用即重新查回或启动，而不是先失败一次。客户端只在有本地调用时才会这样做，不监督空闲 worker：仅为远端 harness server 服务的设备上，异常退出的 worker 直到下一次本地调用（例如执行端激活本机计算资源）才会重启，生产部署应由 systemd 等外部监督。worker 的 stdio 和进程组不依附 Runtime，Runtime 进程 PID 的 SIGKILL 不终止它。detached 不脱离 systemd cgroup，生产接续需预先启动独立 worker unit，见[部署说明](../../harness-server-deployment.md)。
 
-`connectLocalComputerWorker(options)` 是内部客户端工厂，返回同一端口、`control`、`status(signal?)`、`start()`、同步 `observedInfo()` 及 `closeObserver()`。`info` 返回稳定 workerId、本次 bootId、平台、架构及可选 `toolManifest`；`observedInfo()` 返回最近的有界 `ObservedWorkerInfo` 内存观察或 undefined；`claimRun` 设置单调 owner epoch；`submit` 持久接纳工具、取消或 scope 关闭声明；`get` 查询同一次执行事实；`query` 是不经账本的只读查询（stat、列目录、搜索、读取文本）。每个授权都带 `attachmentId`，本机 harness server 固定使用 `local:computer`；请求固定原 endpoint，不跨机器重试。声明 ID、摘要和 placement 由 Authority 固定，授权 owner 与附着都不进入不可变摘要。
+`connectLocalComputerWorker(options)` 是内部客户端工厂，返回同一端口、`control`、`status(signal?)`、`start()`、`stopIfIdle(expectedBootId,signal?)`、同步 `observedInfo()` 及 `closeObserver()`。`info` 返回稳定 workerId、本次 bootId、平台、架构及可选 `toolManifest`；`observedInfo()` 返回最近的有界 `ObservedWorkerInfo` 内存观察或 undefined；`claimRun` 设置单调 owner epoch；`submit` 持久接纳工具、取消或 scope 关闭声明；`get` 查询同一次执行事实；`query` 是不经账本的只读查询（stat、列目录、搜索、读取文本）。每个授权都带 `attachmentId`，本机 harness server 固定使用 `local:computer`；请求固定原 endpoint，不跨机器重试。声明 ID、摘要和 placement 由 Authority 固定，授权 owner 与附着都不进入不可变摘要。
 
 客户端保留已经成功接收且端点身份吻合的 `info` 内存观察，供 Computer 环境列表同步读取工具支持报告；工具报告仅作为有界、深冻结的不透明 JSON 保存，客户端不加载执行端目录或工具实现，目录格式由执行端的环境投影核验。该读取不触发 HTTP、endpoint 检查、worker 目录访问或按需启动；从未收到报告或旧 worker 没有清单时保持未知。报告固定所属 `workerId/bootId`，仅说明该 boot 支持的工具契约，不证明当前进程仍存活、依赖已就绪或操作已获授权，也不承担准入判断。刷新时按新 endpoint 的 bootId 重新核对，即便同一进程重新安装了 worker 也不会沿用旧目录。没有新增持久缓存或后台探测。
 
@@ -30,14 +30,16 @@ worker 启动与状态读取使用独立 `@anybox/computer-tools/platform/proces
 
 客户端与 CLI 使用 `autoStart: false`：附着、修改权限、撤销要求已运行，`status()` 无条件保持只读，不创建目录、不启动／重启 worker，最多等待状态 HTTP 5 秒。`start()` 才明确启动或复用实例。既有执行端适配器保留按需启动行为。管理观察支持 AbortSignal，关闭只终止 HTTP 等待，已被 worker 接纳的变更仍由 worker 完成。完整入口见 [独立管理](../../computer-worker-management.md)。
 
+`stopIfIdle(expectedBootId, signal?)` 从应用指定目录读取端点并核对启动身份。只向这个端点发送受信的 `/shutdown-idle`。请求得到接受后等待同一启动身份的端点撤下和 `shutdown.json` 清理回执。最长观察 120 秒。缺少回执、身份不符、清理错误或超时均不报告成功。即使观察结束，已接受的停止也不可自动重发。关闭或重建客户端本身不调用此操作。
+
 被动连接与显式启动不共享失败结果；同一观察端的并发启动合并为一次。跨进程启动使用目录内独立 `startup.sqlite` 的短期 SQLite 排他事务，取得锁后重新读取 endpoint，避免多个客户端或 CLI 同时生成 worker。协调文件限制为私有权限，不打开 worker 业务库；文件存在不表示锁，进程退出由操作系统释放锁，不删除或猜测残留 PID 文件。只有显式或执行端按需启动才创建这些资源。锁等待与启动共用 `startupTimeoutMs` 期限，仅 BUSY/LOCKED 异步重试，其他锁错误立即失败。endpoint 发布前生成的子进程属于本次启动，超时或失败须终止并等待其真实退出后才释放锁；endpoint 发布后由独立 worker 自己持有资源，观察关闭不会停止它。
 
 
 ## 安装包的独立角色启动
 
-`ComputerWorkerOptions.launch(directory)` 是应用私有的可选启动适配。客户端应用包与执行端应用包从 `ApplicationPackageRuntimeContext.startRole` 构造该回调，把 `['serve', directory]` 作为不透明参数交给通用生命周期入口；宿主不解释 endpoint、Computer 附着、工具或 Run。执行端由 `HarnessServerCoreOptions.localWorkerLaunch` 传到同一本机观察客户端。未提供回调的独立应用服务与静态组合使用应用包自己的直接启动入口和独立 Node；`launch` 优先于默认 Node 定位。宿主包管理 prepare 与 independent-role 的 Windows/Electron 限制仍保留，原生 worker 支持不解除该边界。
+`ComputerWorkerOptions.launch(directory, signal)` 是应用私有的可选启动适配。当前两款应用使用 `ApplicationPackageRuntimeContext.startIndependentWorker`，将 `['serve', directory]` 交给同包固定入口。执行端由 `HarnessServerCoreOptions.localWorkerLaunch` 传到同一本机观察客户端。未提供回调的静态组合和独立应用使用应用自己的直接入口和独立 Node。受信包加载范围见[独立工作进程](../package-management/activation.md#独立工作进程)。
 
-回调在取得 `startup.sqlite` 排他锁、二次确认没有存活 endpoint 后才调用，并发启动仍合并为一次；启动后的 endpoint 发布、认证、`/info` 确认与错误处理继续由应用拥有。观察关闭等待已接受的启动移交，不停止已经发布的独立 worker，也不取消其远端工作。
+应用取得 `startup.sqlite` 排他锁、二次确认端点后调用回调，并发启动合并为一次。交接前关闭观察端会请求取消启动并等待真实退出，交接成功后不再取消独立进程。启动后的端点发布、认证、`/info` 确认与错误处理继续由应用负责。
 
 正式加载带 worker 的安装包要求签名清单声明 `lifecycleVersion: 1`。固定宿主 bootstrap 在导入 worker 前持有该包的独立使用凭证和实际 SHARED 锚；就绪后断开父 IPC，worker 仍持有进程级代码使用锁。客户端、执行端及生命周期管理者退出均不释放这个子进程的锁。worker 实际退出后才可由注册库排他证明并撤销；仍运行的独立 worker 会阻止相关版本切换，宿主不自动停止它。旧签名包仍可查看与安装，但缺少该声明时需要更新后才能正式加载，不把它归为损坏。
 

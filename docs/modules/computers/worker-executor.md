@@ -76,6 +76,12 @@ v2 Computer 声明包含父 Run、项目工作区绑定和确切附着身份。�
 
 Effect 停止接纳，取消本机 scope/调用，等待执行和实际清理，再保存可证明的退出事实。即使取消标记写入失败，仍等待已登记的工具和查询退出。停止 worker 服务会关闭该根；整套应用关闭只取消并等待所属 Run，独立 idle worker 继续运行。Runtime 的 HTTP 观察消失不会触发 worker 的 Effect。显式撤销 Runtime 的 Nya 依赖仍会通过 Run 控制取消工具，不能等同于进程 SIGKILL 的接续窗口。
 
+## 空闲停止
+
+只有本机认证的控制端点可请求 `/shutdown-idle`。先阻止并发的附着变更，再由物理执行器的 `prepareIdleStop(expectedBootId)` 与 `claimRun`、`submit` 共用数据库串行顺序，核对启动身份、未关闭的 Run、未完成的操作及内存中的查询、scope 和调用。忙碌返回 `worker-busy`，换代返回 `worker-instance-replaced`。这两种拒绝都不进入关闭流程。
+
+检查通过后在同一次读取中关闭准入，再按已有流程关闭监听与根、记录清理回执。普通观察、远端附着请求和关闭面板都不能触发停止。原来的显式 `/shutdown` 保留取消并等待工具退出的语义。行为见[两个应用的管理测试](../../../tests/computer-worker-management.test.mjs)与[在途查询测试](../../../tests/computer-worker-query.test.mjs)。
+
 worker 异常重启将可能开始的 starting/running 操作转为 outcome-unknown，对其 Run 保留 uncertain。既有 queued 记录只有在可证明尚未启动且 scope 可用时才能继续。未知操作不重新 spawn/写入；无法证明 scope 已退出时拒绝新副作用和关闭成功，不释放原绑定。uncertain 的 Run 在本 worker 上不可能再执行，因此不参与“同一 workspace 的其他活动 Run 必须同代次”的栅栏，新 boot 上的后续 Run 以新 instanceGeneration 接纳；旧 boot 的孤儿进程不由新 boot 终止或接管，其后续文件改动属于未知外部副作用。Apply Patch 的部分结果在 worker 存活时可回传；worker 在未保存事实的逐文件窗口崩溃时保留未知范围，不能把未记录部分宣称回滚。
 
 不承诺任意 Shell 外部副作用 exactly-once，不迁移正在运行的进程，不支持 portable-managed、checkpoint 或独立模型 exchange。远端 harness server 的请求经[拨出](worker-dialout.md)循环到达同一端口，执行器不区分传输。这些边界详见[设计](../../computer-resource-design.md)。

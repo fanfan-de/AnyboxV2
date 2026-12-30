@@ -6,7 +6,7 @@
 
 本文描述受信静态组合与已安装角色目录共用的应用接入契约。D0a 已将每个正式应用拆为独立的 workspace 源码包，拥有自己的 `package.json`、依赖、公开入口、构建与测试；宿主仅保留最小接入与生命周期契约，D0b 已接入必需/可选能力的版本选择、缺失诊断、按消费者启停和通用桌面退出保护。SQL 与目录适配按明确能力需求使用，连接与凭据业务各归应用，纯界面应用无需后台或业务 HTTP。D1.3 已接入本地包安装，D1.4 已接入最小宿主的正式角色加载与受控生效，D1.5 已接入本机卸载、代码回收及显式恢复；D2 已接入[应用中心](modules/package-management/installation.md#应用中心)。完整目标生命周期见[宿主设计](products-v1.md)，能力差距与实施顺序见[模块化分发与按需安装设计](application-packages-design.md)。
 
-Anybox 是 NyaCore 应用的宿主应用。每个应用在 `packages/app-<name>/src/` 中组织注册入口、业务组件、HTTP/客户端适配器和自身界面。只有实际拥有服务、存储、请求或订阅资源的实现才是 Nya 组件；应用目录和运行时辅助函数不创建新 Context。
+根据[统一宿主的职责划分](runtime-roles-and-distribution.md#1-统一宿主与应用职责)，应用自行定义业务功能和设备分工。仓库内的正式应用在 `packages/app-<name>/src/` 中组织注册入口、业务组件、HTTP/客户端适配器和自身界面。只有实际拥有服务、存储、请求或订阅资源的实现才是 Nya 组件；应用目录和运行时辅助函数不创建新 Context。
 
 需要独立业务服务的应用按 [D0a.1](application-standalone-services.md)提供可复用业务装配及自己的服务入口、HTTP 和认证实现。业务装配只依赖应用自己的真实组件与所选提供方；`app.activity` 忙碌保护、应用注册和宿主启停留在 Anybox 接入适配。独立服务创建唯一根，Anybox 注册在已有根安装同一业务实现，不调用会另建根的独立服务工厂。
 
@@ -78,9 +78,23 @@ Agent 迭代时修改工作目录，提升 `manifest.version`，同步资源索�
 
 ## 安装角色与纯注册工厂
 
-签名包的 `createRegistration(context, config)` 只构造描述，`context.phase` 区分 prepare/runtime，`role` 区分 client/execution/computerWorker，不能在导入或构造时打开资源。配置由 `ANYBOX_APPLICATION_CONFIG` 指向的非秘密 JSON 按 `applications[appId][role]` 传入，应用自有 schema 和默认路径；宿主不解释这些业务配置，也不接收浏览器提供的配置或秘密。
+`role` 标识宿主装载的入口类型。包内服务名由应用决定。创建新业务角色无需扩展宿主的角色枚举，也无需在静态发行组合中注册已安装包。
 
-含 Computer worker 的包须声明 `lifecycleVersion: 1`。正式 runtime 上下文在确有同包声明时提供 `startRole('computer-worker', { ownership: 'independent', args })`；准备时没有该能力。它只启动签名包自己的 main，不接受命令、路径或其他包。调用须属于存活的应用受管运行入口；父子 usage 连续持实际锚，成功确认后 worker 独立拥有生命周期，关闭客户端不停止它。原 worker 协议、数据、附着和凭据仍由应用自己持有。旧未声明版本的 worker 包须重新构建升级，不能回退旧 spawn 路径；当前宿主包管理的独立角色启动仅支持 Unix Node；这与 Harness 自有入口的[Windows 原生 Computer](native-platform-support.md)支持分开，应用内部后端不会替代宿主的代码使用锁和角色适配。
+包的 `createRegistration(context, config)` 只构造描述，`context.phase` 区分 `prepare` 与 `runtime`。`client` 与 `execution` 均不得在导入或构造时打开资源。配置由启动器以非秘密 JSON 按 `applications[appId][role]` 传入。配置和存储边界见[按需服务](modules/package-management/activation.md#应用命名的按需服务)。
+
+下面是一个笔记应用的清单片段。`indexer` 和 `sync` 共用一个受信执行工厂，应用按需要选择服务。
+
+```json
+{
+  "lifecycleVersion": 1,
+  "entries": { "client": "payload/client.js", "execution": "payload/service.js" },
+  "services": ["indexer", "sync"]
+}
+```
+
+在客户端运行入口打开后，可通过 `context.services.indexer.getLocal(signal)` 只读查看，用户明确请求时调用 `start(signal)`。执行工厂按 `context.serviceId` 选择装配，按 `context.dataDirectory` 定位应用自己的文件。服务就绪后用 `request(payload, signal)` 向该服务发送有界 JSON，或在 Node 端用 `issue` 和 `reconcile` 管理同一服务的本机 HTTP 授权。按需服务不接收浏览器指定的命令或目标地址。普通无界面直启不提供 `serviceId`。可运行的契约测试见[多服务应用](../packages/host/tests/managed-service.test.mjs)。
+
+需要在客户端退出后继续工作的独立进程，可用 `entries.worker` 声明，并在运行阶段调用 `context.startIndependentWorker(args, signal)`。应用负责参数协议、资源目录、工作接管和主动停止。使用锁、取消边界与旧 `computerWorker` 兼容规则见[独立工作进程](modules/package-management/activation.md#独立工作进程)。独立 Node 是否可用与应用拥有的[各平台工具后端](native-platform-support.md)分别检查。
 
 同包本机角色需要内部通信时，可在正式 runtime 客户端上下文使用 `context.channel.request(payload, signal)`，由执行端注册的 `channel.handle(root, payload, context)` 接收。宿主固定同一 appId、确切包身份及实际 ready 的角色，转送有界 JSON 并传播取消；应用定义协议和业务路由，负责 handler 在取消后的实际退出。准备阶段不提供通道，纯注册不得初始化业务。通道不要求创建执行设备连接或发行长期令牌；远端地址、认证及连接管理继续属于应用。角色未 ready、冻结、退出或版本不匹配时应显示不可用，不回退旧服务。完整界限见[同包角色私有通道](modules/package-management/activation.md#同包角色私有通道)。
 
@@ -88,7 +102,7 @@ Agent 迭代时修改工作目录，提升 `manifest.version`，同步资源索�
 
 ## 声明目录
 
-从 `@anybox/application-api/node` 导入 `ApplicationRegistration`；使用 Nya 根的应用从 `/nya` 导入对应特化类型，将入口加入 `packages/distribution/src/entrypoints/` 的正式组合目录。通用客户端 `packages/host/src/client.ts` 与执行端 `packages/host/src/execution.ts` 显式接收 `applications`，空数组是合法空宿主；它们不选择具体应用。默认 CLI 入口保留 Anybox Harness 目录和配置兼容，harness server 默认包装器位于 `packages/distribution/src/composition/harness-server.ts`。保留 Anybox Harness 时加入 `harnessClientApplication(options)` 或 `harnessServerApplication(config,options)`；各入口的宿主资源仍只安装一次。Personal Agent（`personalAgentClientApplication` / `personalAgentServerApplication`）是正式目录里另一个完整示例：两侧分别注册，执行设备通过应用自己的连接存储、凭据、转发与管理界面访问，不依赖 Harness。正式安装的同包角色可经宿主私有通道衔接（见[正式加载与生效](modules/package-management/activation.md)）；旧 distribution 完整组合保留兼容连接路径，D3 迁入尚未完成。
+从 `@anybox/application-api/node` 导入 `ApplicationRegistration`；使用 Nya 根的应用从 `/nya` 导入对应特化类型，将入口加入 `packages/distribution/src/entrypoints/` 的正式组合目录。通用客户端 `packages/host/src/client.ts` 与执行端 `packages/host/src/execution.ts` 显式接收 `applications`，空数组是合法空宿主；它们不选择具体应用。默认 CLI 入口保留 Anybox Harness 目录和配置兼容，harness server 默认包装器位于 `packages/distribution/src/composition/harness-server.ts`。保留 Anybox Harness 时加入 `harnessClientApplication(options)` 或 `harnessServerApplication(config,options)`；各入口的宿主资源仍只安装一次。Personal Agent（`personalAgentClientApplication` / `personalAgentServerApplication`）是正式目录里另一个完整示例：两侧分别注册，执行设备通过应用自己的连接存储、凭据、转发与管理界面访问，不依赖 Harness。正式安装的同包角色可经宿主私有通道衔接（见[正式加载与生效](modules/package-management/activation.md)）；旧 distribution 完整组合保留兼容连接路径，可通过[离线迁移](unified-application-host-migration.md)过渡到按需安装。
 
 客户端工厂从 `packages/app-harness/src/client/registration.ts` 导入，服务端工厂从 `packages/app-harness/src/registration.ts` 导入。两侧只共享 `definition.ts` 的纯产品元数据；不要使用重新导出双方运行时的聚合入口，否则纯客户端也会加载执行端依赖。
 

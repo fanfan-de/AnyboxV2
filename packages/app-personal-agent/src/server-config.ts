@@ -19,6 +19,10 @@ function optionalValue(env: Environment, name: string): string | undefined {
   return value.trim()
 }
 
+export function installedPersonalAgentConfig(directory: string): HarnessServerConfig {
+  return parsePersonalAgentServerConfig({}, join(directory, 'client.sqlite'))
+}
+
 /** The existing Personal Agent Models JSON and Vault remain valid in the new execution role. */
 export function parsePersonalAgentServerConfig(env: Environment, clientDatabasePath = env.ANYBOX_CLIENT_DATABASE ?? './data/client.sqlite'): HarnessServerConfig {
   const port = Number(optionalValue(env, 'ANYBOX_PERSONAL_AGENT_EXECUTION_PORT') ?? 0)

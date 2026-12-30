@@ -46,7 +46,7 @@ const mcpControlPath = /^\/apps\/agent\/mcp-connections\/[^/]+\/(?:refresh|disab
 export async function forwardConnectionRequest(connections: ConnectionsPort, connectionId: string, path: string, query: string,
   request: IncomingMessage, response: ServerResponse, signal: AbortSignal, options: ConnectionForwardOptions = {}): Promise<void> {
   const search = new URLSearchParams(query), binding = requestBinding(request, search, options.allowQueryBinding === true)
-  const lease = await connections.acquire(connectionId)
+  const lease = await connections.acquire(connectionId, signal)
   signal.throwIfAborted()
   expectedConnection(binding, lease.connection)
   const suffix = search.toString()

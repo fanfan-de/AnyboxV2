@@ -161,3 +161,12 @@ test('disposing session protocol cancels waiting forwards, unregisters every hoo
   exited.resolve()
   for (const response of await completing) assert.equal(response.status, 499)
 })
+
+test('transport shutdown maps only a real Node abort to cancellation before the renderer notification', async t => {
+  let error = Object.assign(new Error('closed'), { name: 'AbortError', code: 'ABORT_ERR' })
+  const { fake } = installed(t, async () => { throw error })
+  const detail = details(92), headers = fake.before(detail).requestHeaders
+  assert.equal((await fake.handle(request(detail, headers))).status, 499)
+  error = new Error('ordinary error')
+  await assert.rejects(fake.handle(request(detail, headers)), /ordinary error/)
+})

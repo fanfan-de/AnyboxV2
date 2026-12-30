@@ -13,6 +13,8 @@ export interface PackageActivationIntent { readonly requestId: string; readonly 
 /** The trusted process owner freezes peer roles and holds launch reservations before restarting anything. */
 export interface PackageLifecycleManager {
   readonly roles: readonly PackageActivationRolePlan['role'][]
+  /** Protect only the services owned by a client application being explicitly disabled. */
+  prepareStop?(appId: string): Promise<(disabled: boolean) => Promise<void>>
   ownedUsageIds(): Promise<readonly string[]>
   desiredTargets?(): Promise<Readonly<Record<string, Readonly<Record<string, boolean>>>>>
   /** Saves closed targets in frozen peer roles without interpreting application state. */

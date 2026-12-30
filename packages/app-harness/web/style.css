@@ -1221,6 +1221,18 @@ details[open] > .environment-summary > .environment-chevron { transform: rotate(
 .harness-app>.app-shell { height: 100%; min-height: 0; }
 .harness-content { flex: 1; min-height: 0; overflow: auto; }
 .harness-content>.app-shell { height: 100%; }
+.service-choice { display: grid; min-height: 100%; place-items: center; padding: 24px; box-sizing: border-box; }
+.service-choice>div { width: min(100%, 420px); }
+.service-choice h1 { font-size: 24px; letter-spacing: -.6px; font-weight: 630; margin: 0 0 8px; }
+.service-choice p, .service-choice small { font-size: 13px; line-height: 1.6; color: var(--secondary); }
+.service-choice p { margin: 0 0 24px; }
+.service-choice button { display: flex; align-items: center; text-align: left; gap: 16px; width: 100%; padding: 18px; margin: 0 0 12px; background: white; color: var(--text); border: 1px solid var(--line); border-radius: 12px; box-shadow: 0 1px 3px #00000006; }
+.service-choice button:hover:not(:disabled), .service-choice button:focus-visible { background: var(--panel); border-color: var(--line-strong); filter: none; }
+.service-choice button>span { display: grid; gap: 3px; flex: 1; }
+.service-choice button strong { font-size: 15px; font-weight: 600; }
+.service-choice .icon:first-child { width: 23px; height: 23px; }
+.service-choice .icon:last-child { color: var(--secondary); width: 15px; }
+.service-choice [data-connection-progress] { min-height: 21px; margin: 16px 0 0; }
 
 .harness-surface { height: 100%; min-height: 0; }
 .project-environment-label { display: grid; gap: 6px; font-weight: 600; }

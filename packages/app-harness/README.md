@@ -1,5 +1,7 @@
 # Anybox Harness application package
 
+Version 0.1.18 lets users of an installed application [start locally or connect to another device](../../docs/modules/web/web-frontend.md#首次使用-anybox-harness). The local option starts this package's `agent` service, pairs in memory and opens the Agent. Computer can also run independently for a remote Agent. Use the local Computer controls to stop an idle worker before updating or removing the package.
+
 In the [Settings sidebar](../../docs/modules/web/web-frontend.md#anybox-harness-设置), click a section heading to expand its settings. Use the selectors under **Agent service** and **Work computer** to choose a service and inspect a computer it has approved. Choose **Set as default** to save the [default computer for new projects](../../docs/modules/computers/environments.md#默认工作电脑) for the current service in this browser. The client’s [local Computer worker controls](../../docs/computer-worker-management.md) remain available without a selected service.
 
 Version 0.1.9 adds stdio to the [multi-connection MCP environment](../../docs/modules/tools/mcp-environment.md), alongside Streamable HTTP. Each Run pins the tool target and grant generation. The execution server manages the owned stdio process tree and waits for its exit. Execution storage requires the layout-2 restore checkpoint and the host capability `storage.sqlite` 1.1.0. [Execution environments](../../docs/modules/tools/execution-environments.md)

@@ -24,14 +24,27 @@ function managedOwner(value: string): string {
   if (typeof value !== 'string' || !value.trim() || value.length > 200 || value.includes('\0')) throw hostFailure('invalid-input')
   return value.trim()
 }
-export function createHostAccessComponent(name = 'Anybox'): Component.Object<void, { [localStorageServiceKey]: LocalStoragePort }> {
+export async function existingHostInstanceId(storage: LocalStoragePort): Promise<string> {
+  const id = await storage.read(reader => reader.get('SELECT instance_id FROM host_identity WHERE id=1')?.instance_id)
+  if (typeof id !== 'string' || !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(id)) throw hostFailure('invalid-instance')
+  return id
+}
+
+export function createHostAccessComponent(name = 'Anybox', options: { readonly inheritIdentity?: string } = {}): Component.Object<void, { [localStorageServiceKey]: LocalStoragePort }> {
+  // Offline migration may split one trusted local instance into separately
+  // authenticated services. No token or token digest is copied across stores.
+  const inherited = options.inheritIdentity
+  if (inherited !== undefined && !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(inherited)) throw hostFailure('invalid-instance')
   return { name: 'host-access', inject: [localStorageServiceKey], async apply(ctx, _config, deps) {
     const db = deps[localStorageServiceKey]
     await db.migrate('host-access', migrations)
     let instanceId = await db.transaction(tx => {
       const existing = tx.get('SELECT instance_id FROM host_identity WHERE id=1')
-      if (existing) return String(existing.instance_id)
-      const id = randomUUID(); tx.execute('INSERT INTO host_identity VALUES(1,?)', [id]); return id
+      if (existing) {
+        if (inherited !== undefined && existing.instance_id !== inherited) throw hostFailure('instance-mismatch', 409)
+        return String(existing.instance_id)
+      }
+      const id = inherited ?? randomUUID(); tx.execute('INSERT INTO host_identity VALUES(1,?)', [id]); return id
     })
     const tokens = new Map((await db.read(r => r.all('SELECT id,digest FROM host_access_tokens WHERE revoked_at IS NULL'))).map(row => [String(row.id), String(row.digest)]))
     const listeners = new Set<(id: string) => void | Promise<void>>()

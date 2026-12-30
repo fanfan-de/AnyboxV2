@@ -1,10 +1,10 @@
-# Anybox：NyaCore 应用的宿主应用
+# Anybox 通用应用宿主与生命周期
 
 [文档首页](README.md) · [组件导航](modules/products/README.md) · [应用接入](application-development.md)
 
-Anybox 宿主负责应用从下载、校验、安装、版本生效、打开运行、关闭到卸载的生命周期，以及应用界面承载、宿主自己的身份、设置和管理记录。宿主不介入应用业务；应用负责自己的业务初始化、准入、运行和清理，通过通用契约向宿主报告就绪、忙碌、退出及错误。
+按照[统一宿主与应用职责](runtime-roles-and-distribution.md#1-统一宿主与应用职责)，应用决定本机启用的业务功能与跨设备分工。Anybox 宿主负责应用从下载、校验、安装、版本生效、打开运行、关闭到卸载的生命周期，以及可选的应用界面承载、宿主自己的身份、设置和管理记录。宿主不介入应用业务；应用负责自己的业务初始化、准入、运行和清理，通过通用契约向宿主报告就绪、忙碌、退出及错误。
 
-本文先定义目标生命周期，再说明当前实现。2026-10-17 已实施 D0a 源码拆包、D0a.1 应用业务服务独立运行、客户端业务独立归属、D0b 生命周期接入与基础能力按需装配，以及 D1.1 安装事实与操作账本基础；D1.2 已增加独立空宿主、完整签名应用包及只读验证/准备工具，见[归档与产物](modules/package-management/archives.md)。D1.3 已接入[本地文件安装与中断恢复](modules/package-management/installation.md)，提供文件导入、安装查询、取消和显式恢复，成功登记已安装待生效，不自动启动业务。D1.4 已接入最小宿主的正式角色加载、生效和全页面保护，D1.5 已接入本机卸载与代码回收，默认保留数据；D2 已接入[应用中心](modules/package-management/installation.md#应用中心)，旧 distribution 默认完整静态组合迁入由 D3 推进。源码包拆分和 Nya 组件装配不代表软件包安装已经完成。能力缺口、源码证据与实施顺序统一见[应用包设计](application-packages-design.md)。
+本文先定义目标生命周期，再说明当前实现。2026-10-17 已实施 D0a 源码拆包、D0a.1 应用业务服务独立运行、客户端业务独立归属、D0b 生命周期接入与基础能力按需装配，以及 D1.1 安装事实与操作账本基础；D1.2 已增加独立空宿主、完整签名应用包及只读验证/准备工具，见[归档与产物](modules/package-management/archives.md)。D1.3 已接入[本地文件安装与中断恢复](modules/package-management/installation.md)，提供文件导入、安装查询、取消和显式恢复，成功登记已安装待生效，不自动启动业务。D1.4 已接入最小宿主的正式角色加载、生效和全页面保护，D1.5 已接入本机卸载与代码回收，默认保留数据；D2 已接入[应用中心](modules/package-management/installation.md#应用中心)，旧 distribution 已提供[旧组合迁移](unified-application-host-migration.md)，历史版本与平台验收见[发行计划](anybox-distribution-plan.md)。源码包拆分和 Nya 组件装配不代表软件包安装已经完成。能力缺口、源码证据与实施顺序统一见[应用包设计](application-packages-design.md)。
 
 ## 宿主与应用的职责
 
@@ -14,7 +14,7 @@ Anybox 宿主负责应用从下载、校验、安装、版本生效、打开运�
 | 加载声明的入口、发起打开或关闭、等待就绪或实际退出、记录生命周期错误 | 初始化业务、判断能否关闭、停止接收业务、取消并排空自己的资源 |
 | 承载、切换和释放界面，协调未保存内容等关闭阻碍 | 内部页面、布局、草稿以及 `canClose`、`dispose` 的具体实现 |
 | 核对宿主管理的各角色和版本使用者，协调更新及整体退出 | 应用自己的连接、配对、访问凭据、转发、后台工作及独立服务 |
-| 宿主自己的身份、设置和管理元数据 | 应用业务设置、业务认证、密钥、数据库及恢复规则 |
+| 宿主自己的身份、设置和管理元数据，按应用提供配置入口 | 配置含义与校验、业务认证、密钥、数据库及恢复规则 |
 
 宿主只解释应用身份、版本、入口、生命周期阶段、通用阻碍和错误，不认识 Session、Run、Models、Computer、工具审批等业务概念。应用在通用关闭契约中决定如何停止内部工作；宿主不得通过查询业务表、调用业务取消接口或理解领域状态来实现停止和卸载。SQL、目录选择、系统凭据适配可以按消费者使用，复用不使其成为最小宿主必备能力，也不形成应用间共享业务层。
 
@@ -113,7 +113,9 @@ stateDiagram-v2
 
 ## 目录与进程边界
 
-当前 Anybox 按受信代码目录承载 NyaCore 应用，提供应用注册、组件装配、启停、静态资源和前端工作区。正式目录目前提供 Anybox Harness（稳定 ID `agent`）与 Personal Agent（稳定 ID `personal-agent`）；原 Claude Agent（`claude-agent`）已于 2026-12-16 退役，其遗留目标行按移出目录的规则保留但不装配；应用随项目构建，不从网络安装执行代码。客户端和执行端各有一个 Nya 根，分别注入 `ApplicationRegistration[]`。同一个 ID 可以在两个进程使用不同装配：Anybox Harness 客户端按需装配自身连接、凭据与网关，harness server 装配 Models、Prompt、Session、Run、工具和业务 HTTP 适配器；设备连接与凭据由各应用独立拥有，客户端打开时分别装配 `client.connections` 或 `personal-agent.client.connections`，停止时各自清理，不设应用间共享业务提供方。普通应用可以只注册在客户端。
+当前静态组合由 `distribution` 登记 Anybox Harness（稳定 ID `agent`）与 Personal Agent（稳定 ID `personal-agent`）。原 Claude Agent（`claude-agent`）已于 2026-12-16 退役，遗留目标行按移出目录的规则保留但不装配。最小宿主从[已验证的安装快照](modules/package-management/activation.md)加载相应入口。
+
+同一应用 ID 可在不同入口使用各自的 `ApplicationRegistration`。Harness 客户端装配连接、凭据和网关，harness server 装配 Models、Prompt、Session、Run 与业务 HTTP 适配器。两款应用分别拥有 `client.connections` 和 `personal-agent.client.connections`，随应用启停。客户端与执行端分进程时各有一个 Nya 根，单机 Web 则[共用一个根](harness-server-components.md#单机共根装配)。
 
 目录注册校验 ID、静态地址、MIME、Web 入口和兼容路由归属。列表顺序等于目录顺序。`ApplicationRegistration` 保存受信工厂、HTTP 服务键和本地资源清单；`ProductDefinition/ProductView` 只含名称、图标、说明、同源浏览器入口及状态，不含 Node 路径、凭据或运行句柄。新增应用无需改 Products、监听器、工作区管理或 Anybox Harness。
 

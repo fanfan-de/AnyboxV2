@@ -6,18 +6,20 @@ harness server 是 Anybox Harness 的通用服务端核心，可部署在本地�
 
 ## 用空宿主部署到无桌面的 Linux
 
-首轮使用[独立发行物](modules/package-management/archives.md#构建与使用)。服务器需要 Node ≥22.15、systemd 用户服务和可用的用户 D-Bus。支持一个服务目录运行一个已安装应用的执行端，无需源码、npm 安装、图形会话或客户端进程。桌面端和执行端的运行方式相互独立。
+可使用[携带独立 Node 的宿主目录](desktop-packaging.md#linux-自包含预览)，也可给[普通目录](modules/package-management/archives.md#构建与使用)提供 Node ≥22.15。每个服务目录运行一个已安装应用的执行端，无需客户端、桌面会话、源码或 npm 安装。用户级 systemd 管理另需可用的用户 D-Bus。
 
 **安装和配置。** 将匹配平台的 `host/`、签名应用包和已独立核对发布者公钥及别名的信任策略放在固定发行目录。示例从该目录执行，使用全新私有数据目录，信任策略需保留。按实际文件名替换版本和架构。
 
 ```sh
 umask 077
 root="$HOME/.local/share/Anybox/primary"
-trust="$PWD/publisher-policy.example.json"
-anybox() { node "$PWD/host/anybox.mjs" "$@"; }
-anybox install agent-0.1.17-linux-x64.anybox-app --directory "$root" --trust "$trust" --request-id first-install
+trust="$PWD/host/application-trust.json"
+anybox() { "$PWD/host/anybox" "$@"; }
+anybox install agent-0.1.18-linux-x64.anybox-app --directory "$root" --trust "$trust" --request-id first-install
 anybox server setup --directory "$root" --app agent --trust "$trust" --port 3001
 ```
+
+上例使用包含管理员策略的 `--bundle-node` 产物。普通目录使用 `node "$PWD/host/anybox.mjs"` 作为命令入口，并把 `trust` 设为独立核验过的策略路径。
 
 若信任文件已配置[应用中心](modules/package-management/installation.md#应用中心)，可省去手工复制应用包，将上面的文件安装命令替换为以下两行，再运行同一个 `server setup`。这些命令在服务器上执行，桌面业务连接没有远程安装权限。
 

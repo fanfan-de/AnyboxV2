@@ -19,6 +19,8 @@ export interface ExecutionHostOptions {
   readonly serviceBindings?: Readonly<Record<string, string>>
   readonly applications: readonly ApplicationRegistration[]
   readonly databasePath: string
+  /** A migrated service may only resume the verified original identity. */
+  readonly expectedInstanceId?: string
   readonly port?: number
   readonly name?: string
   readonly host?: string
@@ -77,8 +79,11 @@ export async function createExecutionHost(options: ExecutionHostOptions) {
   try {
     await install(createLocalSqliteComponent(options.databasePath))
     await install(createHostAccessComponent(options.name))
+    if (options.expectedInstanceId !== undefined && root.get<HostAccessPort>(key(hostAccessServiceKey))?.instance.instanceId !== options.expectedInstanceId) {
+      throw Object.assign(new Error('Service identity mismatch'), { code: 'instance-mismatch' })
+    }
     await install(createProductActivityComponent())
-    await install(createProductsComponent({ directory: catalog.applications.map(app => app.definition), runtime: id => runtime.get(id), capabilities: id => runtime.capabilities(id) }))
+    await install(createProductsComponent({ directory: catalog.applications, runtime: id => runtime.get(id), capabilities: id => runtime.capabilities(id) }))
     products = root.get<ProductsPort>(key(productsServiceKey))!
     await install(createApplicationApiComponent(root, catalog, options.port, { authenticated: true, host: options.host }))
     restoring = products.restore()

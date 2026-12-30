@@ -15,7 +15,7 @@ async function fixture(t) {
   const runtime = fakeRuntime(), calls = runtime.calls
   await root.installComponent(createLocalSqliteComponent(join(directory, 'state.sqlite')))
   await root.installComponent(createProductActivityComponent())
-  await root.installComponent(createProductsComponent({ directory: [definition], runtime: () => runtime }))
+  await root.installComponent(createProductsComponent({ directory: [{ definition }], runtime: () => runtime }))
   const products = root.get('app.products'), activity = root.get('app.activity'), db = root.get('local-storage')
   await products.restore()
   t.after(async () => {

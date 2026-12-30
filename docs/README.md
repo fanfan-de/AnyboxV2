@@ -1,19 +1,20 @@
 # Anybox 文档
 
-Anybox 是 NyaCore 应用的宿主产品，Anybox Harness 是其中的 Agent 产品；harness server 是 Anybox Harness 可部署到本地或远端服务器的通用服务端核心。Personal Agent 是另一个正式应用；原直接消费 Claude Agent SDK 的 Claude Agent 已退役，由[开发工作台计划](coding-workbench-plan.md)接续。完整命名及兼容标识见 [命名与边界](naming.md)。项目文档保留组件手册、跨组件设计、部署指南与待实施方案。开发时从 [模块与组件手册](./modules/README.md) 进入：每个实际 Nya 组件有独立 Markdown 文档，协作完成同一职责的组件归入同一模块目录。
+Anybox 是通用应用平台。[统一应用宿主与运行方式](runtime-roles-and-distribution.md)说明 Host、应用与 NyaCore 的职责，以及当前实现与目标的差距。开发时从[模块与组件手册](modules/README.md)查阅现有接口、资源归属和退出行为。
 
-通用宿主、应用和默认组合入口分别位于 `packages/host/src/`、`packages/app-harness/`/`packages/app-personal-agent/` 与 `packages/distribution/src/entrypoints/`；当前目录和依赖约定见 [Anybox 宿主与 Anybox Harness 应用边界](./harness-module-boundary.md)。宿主只管理应用的下载、安装、使版本生效、打开运行、关闭、卸载及界面承载；应用自己负责业务初始化、取消、清理与数据迁移。完整目标状态图和当前运行状态的区别见[宿主目标生命周期](products-v1.md#目标生命周期)，源码对照与实施顺序见[应用包设计](application-packages-design.md)。
+Anybox Harness 与 Personal Agent 是两个独立应用。harness server 是 Anybox Harness 可部署在本机或远端的服务端核心。原 Claude Agent 已退役，由[开发工作台计划](coding-workbench-plan.md)接续。产品名与稳定标识见[命名与边界](naming.md)，源码与依赖方向见[模块边界](harness-module-boundary.md)。
 
-- [Anybox 产品设计草案](./anybox-product-design.md)：产品定位、跨领域应用、用户创作流程、首期范围与待决定事项；区分已明确方向、建议方案和当前实现。
-- [通用应用宿主与目标生命周期](products-v1.md)：包与运行两层状态图、宿主只管生命周期的职责边界、应用通用接入和界面承载；标明当前启停状态与目标的区别。
-- [Anybox 发行与服务器部署计划](anybox-distribution-plan.md)列出本机使用、连接已有服务器和自建服务器的目标体验，以及五轮交付与验收标准。
-- [应用模块化分发与按需安装](application-packages-design.md)：源码证据与能力缺口、D0b 按消费者装配、D1 本地安装至卸载闭环的分步依赖、D2 在线下载及后续升级/平台验收；D0a、D0a.1、客户端业务独立归属、D0b、D1.1 账本、D1.2 独立产物与归档验证、D1.3 本地文件安装及恢复和 D1.4 正式角色加载及生效、D1.5 本机卸载及代码回收已接入；D2 [应用中心](modules/package-management/installation.md#应用中心)已接入，旧默认发行迁入仍待完成。
+- [Anybox 产品设计](./anybox-product-design.md)说明已确认的定位、用户创作流程建议及首期范围。
+- [通用应用宿主与目标生命周期](products-v1.md)说明包与运行两层状态、应用接入和可选界面承载，区分现有启停状态与目标。
+- [Anybox 发行与服务器部署计划](anybox-distribution-plan.md)列出 Harness 本机使用、连接其他设备和自建服务器的目标体验，以及五轮交付与验收标准。
+- [统一宿主迁移和复验](unified-application-host-migration.md)说明已安装包的运行方式、旧桌面迁移、失败处理及安装版验收。
+- [桌面构建与安装](desktop-packaging.md)包括 Linux 自包含预览、空宿主开发入口与旧 macOS Forge 组合。
+- [应用模块化分发与按需安装](application-packages-design.md)说明应用包、按需装配、本机与在线安装、版本交接、卸载与数据保留。D3 已接入显式离线迁移，D4 已有 Linux 预览，正式发行仍需逐平台验收。
 - [应用归档、准备验证与独立产物（D1.2）](modules/package-management/archives.md)：最小宿主、完整应用包、发布者信任、受限 ZIP、静态资源和独立准备进程；不包含安装或卸载入口。
 - [本地与在线安装、中断恢复（D1.3、D2）](modules/package-management/installation.md)：预身份接收、独立暂存、不可变提交、工作退出证明、取消和显式恢复；成功仅登记已安装待生效，不自动打开或卸载。
 - [正式加载、生效与卸载（D1.4/D1.5）](modules/package-management/activation.md)：精确快照、连续使用锁、受控角色重启、全部页面 guard/dispose、安全 reload 与显式恢复；默认保留数据的本机卸载、排他文件回收与原批次恢复；宿主不介入业务，新装生效保持关闭。
 - [应用业务服务独立运行（D0a.1）](application-standalone-services.md)：应用自己的业务装配、HTTP、认证和服务入口；Anybox 复用相同实现，保持数据、命令、进程与清理兼容，先于 D0b 按消费者装配实施。
 - [应用客户端业务独立归属](application-client-isolation.md)：取消应用间共享连接业务层；各应用拥有连接、凭据、配对、转发和管理 UI，含旧共享数据迁入及生命周期边界。
-- [发行与独立运行角色](runtime-roles-and-distribution.md)：统一产品与宿主入口、应用按需交付、四种运行角色独立进程与部署、按需启用和生命周期归属；列明当前实现差距与完成条件。
 - [harness server 独立部署与多设备接入](harness-server-deployment.md)：启动、配对、发行物、HTTPS、服务与恢复。
 - [Computer worker 独立管理](computer-worker-management.md)：无本机 harness server 的客户端与 CLI 附着、权限、状态和撤销。
 - [统一 CLI 与 Harness 终端客户端](cli.md) 提供交互、脚本、本机服务、远程目标和命令契约说明，另见[实施计划](harness-cli-plan.md)。

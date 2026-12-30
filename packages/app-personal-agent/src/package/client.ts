@@ -1,11 +1,13 @@
 import type { ApplicationPackageRuntimeContext } from '@anybox/application-api/node'
 import { personalAgentClientApplication } from '../client/registration.js'
 import type { PersonalAgentClientRuntimeOptions } from '../client/runtime.js'
-import { parsePersonalAgentServerConfig } from '../server-config.js'
+import { installedPersonalAgentConfig, parsePersonalAgentServerConfig } from '../server-config.js'
 
 export function createRegistration(context?: ApplicationPackageRuntimeContext, config: PersonalAgentClientRuntimeOptions = {}) {
-  const startRole = context?.phase === 'runtime' ? context.startRole : undefined
-  const defaultDirectory = parsePersonalAgentServerConfig({}).harnessDatabasePath + '.computer-worker'
-  return personalAgentClientApplication(startRole ? { ...config, computer: { directory: defaultDirectory, ...config.computer,
-    launch: directory => startRole('computer-worker', { ownership: 'independent', args: ['serve', directory] }) } } : config)
+  const startWorker = context?.phase === 'runtime' ? context.startIndependentWorker : undefined
+  const localPairing = context?.services?.agent
+  const directory = (localPairing ? installedPersonalAgentConfig(localPairing.dataDirectory) : parsePersonalAgentServerConfig({})).harnessDatabasePath + '.computer-worker'
+  return personalAgentClientApplication({ ...config, ...(localPairing ? { localPairing } : {}),
+    ...(startWorker ? { computer: { directory, ...config.computer,
+      launch: (directory, signal) => startWorker(['serve', directory], signal) } } : {}) })
 }

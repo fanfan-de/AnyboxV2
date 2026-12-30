@@ -74,20 +74,21 @@ export async function loadServerCatalog(options: ServerCatalogOptions, mode: Mod
   const credential = await registry.prepareUse({ ...plan, expectedRegistryRevision: (await registry.inspect()).revision,
     holderId: 'configure' in mode ? 'server-setup' : 'server-execution', generation: randomUUID() })
   const launches = new Set<Promise<void>>()
-  const launch: NonNullable<InstalledApplicationLoaderOptions['startRole']> = async (pkg, request) => {
-    if (signal.aborted || identityKey(pkg) !== identityKey(selected)) serverFailure('role-launch-unavailable')
+  const launch: NonNullable<InstalledApplicationLoaderOptions['startRole']> = async (pkg, request, requestSignal) => {
+    const launching = AbortSignal.any([signal, requestSignal])
+    if (launching.aborted || identityKey(pkg) !== identityKey(selected)) serverFailure('role-launch-unavailable')
     const source = await registry.validateUse(credential)
     if (source.role !== 'execution' || !source.entries.some(entry => identityKey(entry.package) === identityKey(pkg))) serverFailure('role-launch-unavailable')
     const current = await registry.inspect()
     const [worker] = await planInstalledRoles({ ...current, applications: current.applications.filter(app => app.appId === appId) },
       { directory, verification, roles: ['computer-worker'] })
     if (!worker || worker.entries.length !== 1 || identityKey(worker.entries[0].package) !== identityKey(pkg)) serverFailure('role-entry-missing')
-    signal.throwIfAborted()
+    launching.throwIfAborted()
     const reservation = await registry.prepareUse({ ...worker, expectedRegistryRevision: current.revision, holderId: 'independent-role', generation: randomUUID() })
     const confirm = () => registry.confirmExit({ usageId: reservation.usageId })
-    if (signal.aborted) { await confirm(); signal.throwIfAborted() }
+    if (launching.aborted) { await confirm(); launching.throwIfAborted() }
     try {
-      const child = await launchIndependentInstalledRole({ directory, credential: reservation, trustPolicyPath, args: request.args, verification, registry })
+      const child = await launchIndependentInstalledRole({ directory, credential: reservation, trustPolicyPath, args: request.args, verification, registry, signal: launching })
       // A detached worker may outlive us. The next owner also reconciles its physical lock.
       void child.exited.then(confirm).catch(() => {})
     } catch (error) {
@@ -97,8 +98,8 @@ export async function loadServerCatalog(options: ServerCatalogOptions, mode: Mod
   }
   const loaded = await loadInstalledApplicationCatalog({ directory, registry, credential, verification, trustedAliases: policy?.trustedAliases,
     ...('configure' in mode ? { configureServer: mode.configure } : { roleConfig: { [appId]: mode.execution },
-      startRole: async (pkg: PackageIdentity, request: Parameters<typeof launch>[1]) => {
-        const task = launch(pkg, request)
+      startRole: async (pkg: PackageIdentity, request: Parameters<typeof launch>[1], requestSignal: AbortSignal) => {
+        const task = launch(pkg, request, requestSignal)
         launches.add(task)
         try { await task } finally { launches.delete(task) }
       } }) })

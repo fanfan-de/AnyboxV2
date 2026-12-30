@@ -11,6 +11,7 @@ export const harnessClientHttp = Object.freeze({ service: clientGatewayServiceKe
   { prefix: '/api/connections', stripPrefix: '/api' },
 ] })
 export function harnessClientApplication(options: HarnessClientRuntimeOptions = {}): ApplicationRegistration {
-  return { capabilityRequirements: { required: { 'storage.sqlite': '^1.0.0' }, optional: { 'system.directory-picker': '^1.0.0' } }, definition: { ...harnessDefinition, web: { entry: '/applications/harness/web/harness-app.js', styles: ['/apps/agent/style.css'], legacyRoutes: ['#/harness/', '#/products/agent', '#/projects/'] } },
+  return { legacyTarget: { fromCombinationV1: true },
+    capabilityRequirements: { required: { 'storage.sqlite': '^1.0.0' }, optional: { 'system.directory-picker': '^1.0.0' } }, definition: { ...harnessDefinition, web: { entry: '/applications/harness/web/harness-app.js', styles: ['/apps/agent/style.css'], legacyRoutes: ['#/harness/', '#/products/agent', '#/projects/'] } },
     createRuntime: (root, context) => createHarnessClientRuntime(root, options, context), http: harnessClientHttp, assets: harnessAssets }
 }

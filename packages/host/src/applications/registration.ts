@@ -53,13 +53,18 @@ export function createApplicationCatalog(input: readonly ApplicationRegistration
     if (!/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/.test(id) || ids.has(id) || !name.trim() || !icon.trim()) throw new TypeError(`invalid or duplicate application: ${id}`)
     ids.add(id)
     if (value.createRuntime !== undefined && typeof value.createRuntime !== 'function') throw new TypeError(`invalid application runtime: ${id}`)
+    const legacy = value.legacyTarget
+    if (legacy !== undefined && (!value.createRuntime || !legacy || legacy.fromCombinationV1 !== true ||
+        Object.keys(legacy).some(key => key !== 'fromCombinationV1' && key !== 'enabledIfMigrated') ||
+        legacy.enabledIfMigrated !== undefined && (typeof legacy.enabledIfMigrated !== 'string' || !legacy.enabledIfMigrated.trim() ||
+          legacy.enabledIfMigrated.length > 128 || legacy.enabledIfMigrated.includes('\0')))) throw new TypeError(`invalid legacy target: ${id}`)
     if (value.channel !== undefined && (!value.channel || typeof value.channel.handle !== 'function' || Object.keys(value.channel).some(key => key !== 'handle'))) throw new TypeError(`invalid application channel: ${id}`)
     if (value.http && !value.createRuntime) throw new TypeError(`application HTTP entry requires a runtime: ${id}`)
     if (!value.createRuntime && !web) throw new TypeError(`application entry required: ${id}`)
     const definition: ProductDefinition = Object.freeze({ id, name, icon, runtime: !!value.createRuntime, http: !!value.http, ...(description ? { description } : {}), ...(web ? { web: Object.freeze({ entry: web.entry,
       ...(web.styles ? { styles: Object.freeze([...web.styles]) } : {}), ...(web.legacyRoutes ? { legacyRoutes: Object.freeze([...web.legacyRoutes]) } : {}) }) } : {}) })
     const requirements = capabilityRequirements(value.capabilityRequirements)
-    const application = Object.freeze({ ...value, definition, ...(requirements ? { capabilityRequirements: requirements } : {}), assets: Object.freeze([...(value.assets ?? [])]),
+    const application = Object.freeze({ ...value, definition, ...(legacy ? { legacyTarget: Object.freeze({ ...legacy }) } : {}), ...(requirements ? { capabilityRequirements: requirements } : {}), assets: Object.freeze([...(value.assets ?? [])]),
       ...(value.channel ? { channel: Object.freeze({ ...value.channel }) } : {}),
       ...(value.http ? { http: Object.freeze({ ...value.http,
         ...(value.http.capabilities ? { capabilities: Object.freeze([...value.http.capabilities]) } : {}),

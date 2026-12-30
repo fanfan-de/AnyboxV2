@@ -25,7 +25,7 @@ export interface PreparedRole {
 export interface PreparedApplicationArchive {
   readonly identity: PackageIdentity
   readonly web?: PreparedWebDeclaration
-  readonly roles: Readonly<Partial<Record<'client' | 'execution' | 'computerWorker' | 'web', PreparedRole>>>
+  readonly roles: Readonly<Partial<Record<'client' | 'execution' | 'worker' | 'computerWorker' | 'web', PreparedRole>>>
 }
 export interface ApplicationPreparationOptions {
   readonly signal?: AbortSignal
@@ -203,7 +203,7 @@ export async function prepareApplicationArchive(archive: VerifiedApplicationArch
   if (!Number.isInteger(timeoutMs) || timeoutMs < 10 || timeoutMs > 120_000) fail('package-preparation-timeout-invalid')
   checkAbort(options.signal)
   const web = verifyPackageWebResources(archive, options.trustedAliases)
-  const roles: Partial<Record<'client' | 'execution' | 'computerWorker' | 'web', PreparedRole>> = {}
+  const roles: Partial<Record<'client' | 'execution' | 'worker' | 'computerWorker' | 'web', PreparedRole>> = {}
   const chosen = options.roles ? new Set(options.roles) : new Set(['client', 'execution'])
   if ([...chosen].some(role => role !== 'client' && role !== 'execution')) fail('package-preparation-role-invalid')
   if (web) {
@@ -212,11 +212,11 @@ export async function prepareApplicationArchive(archive: VerifiedApplicationArch
     roles.web = { status: 'prepared', reasons: [] }
   }
   const selected: ('client' | 'execution')[] = []
-  for (const role of ['client', 'execution', 'computerWorker'] as const) {
+  for (const role of ['client', 'execution', 'worker', 'computerWorker'] as const) {
     if (!archive.manifest.entries?.[role]) continue
     const compatibility = archive.roleCompatibility[role]
     if (!compatibility?.compatible) { roles[role] = { status: 'unsupported', reasons: compatibility?.reasons ?? ['runtime-profile-unavailable'] }; continue }
-    if (role === 'computerWorker') { roles[role] = { status: 'compatible', reasons: [] }; continue }
+    if (role === 'worker' || role === 'computerWorker') { roles[role] = { status: 'compatible', reasons: [] }; continue }
     if (!chosen.has(role)) { roles[role] = { status: 'unselected', reasons: [] }; continue }
     if (!runtimeAvailable()) { roles[role] = { status: 'unsupported', reasons: ['preparation-node-runtime-unavailable'] }; continue }
     selected.push(role)

@@ -34,11 +34,27 @@ D1.4 将 `host-package-registry` 原地升级至 v3，新增 `package_registry_a
 
 [loader.ts](../../../packages/host/src/package-management/loader.ts) 在导入前持 SHARED 锚并 claim 精确凭证，重新检查不可变目录、原始来源快照、发布者签名或独立的本地受信身份、索引字节、目标运行条件、能力版本及资源/路由闭包。本地身份不冒充发布者签名，受控安装回执与快照决定来源模式，不能由应用自行改写授权。Node 入口经固定公共 Nya/API/SQL 解析器加载；不得回退到宿主搜索路径、包外模块或包私有共享运行时。损坏身份可隔离，但信任策略变化、平台不兼容或能力缺失不冒充文件损坏。加载失败保留安装、指针和诊断，不能伪造当前版本或删除现场。
 
+[容器检查](../../../packages/host/src/package-management/loader-files.ts)独占读取来源快照，向校验器转交完整缓冲区并使原视图失效。展开后的文件逐个分块计算摘要，读取前后检查文件身份和大小。取消仍等待文件关闭，不把取消归为内容损坏。句柄和通道只捕获已验证的包身份，避免服务空闲时长期持有归档。懒加载仍按签名索引复验实际模块。
+
 完整应用归档可以携带供独立进程使用的共享库物理副本。托管加载以实际 resolve/load 为校验边界：公共裸入口固定到宿主实例，相对路径或直接路径绕入私有共享运行时仍拒绝；不因归档含有独立运行所需文件而拒绝完整包。
 
-加载器只调用纯 `createRegistration(context, config)`。运行上下文声明 `phase: 'runtime'`、角色、appId，以及可用时的通用私有 `channel` 和确有声明时的 `startRole`；准备阶段为 `phase: 'prepare'`，不提供私有通道或进程启动。应用自有配置是受信启动器提供的非秘密 JSON，宿主按 appId/角色分发但不解释业务。所有业务初始化仍在用户打开后、由 Products 与 Nya 驱动的应用运行入口中发生。
+加载器只调用纯 `createRegistration(context, config)`。准备阶段不提供本机服务句柄、私有通信和进程启动。运行时按已验证的声明提供对应能力。非秘密业务配置从 `ANYBOX_APPLICATION_CONFIG` 指定的本机文件读取，未指定时查找包管理目录的 `managed-applications.json`。配置格式为 `{ schemaVersion: 1, applications: { [appId]: { client, execution, services } } }`。前两项分别传给对应工厂。宿主只解释自己的存储和实例约束，应用在 Products 打开后通过 Nya 初始化业务。
 
-含独立 Computer worker 的受信应用包须声明 `lifecycleVersion: 1`，发布者签名与显式本地受信目录遵守相同规则。旧包仍可验证或保留安装记录，但正式加载报告 `package-lifecycle-upgrade-required`，需要重新构建受支持产物；不回退旧的应用目录进程启动路径。`startRole('computer-worker', { ownership: 'independent', args })` 只允许启动同一受信包声明的 main，不能提供路径、命令或另一应用。请求只在本代应用受管运行入口存活时准入。父 reservation 和子进程实际 SHARED 使用锁连续交接后，独立 worker 才确认启动；此后关闭客户端或桌面不停止它，仍由应用自己的 worker 协议管理。当前独立启动适配仅支持 Unix Node，Electron/Windows 如实报告运行时不可用。
+## 应用命名的按需服务
+
+[声明规则](archives.md#按需服务与独立入口)适用于签名包和显式本地受信目录。受管客户端只为声明的服务提供 [ApplicationPackageService](../../../packages/application-api/src/node.ts)。`getLocal(signal)` 仅查询，服务就绪后返回回环地址、实例 ID 和本代 generation。`start(signal)` 与 `stop(signal)` 按应用和服务名串行。应用运行入口关闭时停止准入，取消并等待句柄上的操作。进程就绪后，业务可用性仍由应用通过自己的接口确认。
+
+[父监督器](../../../packages/host/src/package-management/managed-process.ts)和[角色入口](../../../packages/host/src/package-management/role-process.ts)共同核对源使用凭证、确切包身份与签名声明。独占账本的客户端登记单应用、单服务的执行快照。父锚与子锚连续交接，每个服务进程只有一个 Nya 根。受管启动计划省略这些按需执行入口。无界面服务器仍可显式直启执行工厂，未声明服务的旧包继续按原计划启动。
+
+服务默认存储见 [service.ts](../../../packages/host/src/package-management/service.ts)。服务目录为 `<client.sqlite>.services/<SHA-256(JSON.stringify([appId, serviceId]))>`，跨版本保持不变。客户端句柄和执行工厂收到同一 `dataDirectory`，执行工厂另得 `serviceId`。默认服务库为目录中的 `service.sqlite`。管理员可通过 `services[serviceId].databasePath` 指定独立的绝对路径。若同时指定 `expectedInstanceId`，库缺失或身份不符即拒绝启动。旧业务路径由迁移工具显式传给应用。
+
+每个服务有自己的回环监听和 [Host Access](../web/host-access.md)。`issue` 与 `reconcile` 只管理本服务的启动器授权。进程新代清除旧代受管授权。`request` 指向确切服务，沿用下述有界 JSON 和取消规则。未就绪、退出中和身份不符的服务不可用。服务异常只影响该服务，实际退出证明确立后，可由应用显式请求重启。不得重试未知结果的业务调用。
+
+显式停止客户端时，先阻止该应用新建服务，再逐一冻结其受管服务。发现忙碌就释放已取得的保护，保留原运行目标。确认可停后关闭目标和相关进程，拿到实际退出与使用释放回执。更新或移除由批次统一协调。独立 worker 仅由其所有者停止。
+
+## 独立工作进程
+
+新包使用 `startIndependentWorker(args, signal)`。旧包使用 `startRole('computer-worker', { ownership: 'independent', args })`。只能运行同包声明的入口，不能指定命令或改指另一包。旧工作进程包缺少生命周期声明时，正式加载报告 `package-lifecycle-upgrade-required`。启动取消发生在交接前时，启动器负责取消并等待整个启动组退出。成功交接后，独立进程持有自己的版本使用锁，关闭客户端或桌面不会停止它。当前支持 Unix 独立 Node，包括带该运行时的 Linux 桌面。Windows 和单独的 Electron utility process 仍需相应适配。
 
 启动前的信任策略读取、运行环境拒绝、参数校验或同步 fork 失败没有创建子进程，启动器明确标记该事实并释放本次父 SHARED 锁。原 reservation 仍由账本按真实 EXCLUSIVE 证明退出，不保留虚假的独立 worker 占用。已创建进程的失败继续核对实际子进程及进程组退出；未知退出或锁释放失败不能套用启动前失败路径。
 
@@ -50,13 +66,13 @@ D1.4 将 `host-package-registry` 原地升级至 v3，新增 `package_registry_a
 
 客户端仅在所属运行入口存活时可发起请求；停止、关闭准入和角色交接会撤销准入并取消已接受请求，等待接收方 handler 实际退出。父监督器与两侧角色都跟踪在途调用，取消不能用超时或仅收到 ACK 代替退出。对端尚未 ready、退出、冻结或包身份变化时失败，不回退到旧版本、公开 HTTP、长期访问令牌或另一应用。独立部署与旧 distribution 默认组合不因此自动获得此通道；其迁入仍属 D3。
 
-当前正式目录中没有应用消费该通道。已退役的 Claude Agent 曾在其上实现自己的本机请求与 SSE 协议（[历史实现](https://github.com/fanfan-de/AnyboxV2/blob/5e3abcd7c980d8ed1d099e071c75a967e8120d16/docs/modules/claude-agent/local-execution.md)）；宿主通道契约与测试保留，后续应用自行定义协议，宿主仍不解析业务。
+Harness 与 Personal Agent 使用按需服务句柄完成控制和本机配对，业务请求与 SSE 继续使用自己的 HTTP 协议。通用有界消息通道的验证见[应用自定义服务测试](../../../packages/host/tests/managed-service.test.mjs)。
 
 ## 进程所有者与稳定连接
 
 [startManagedApplicationHost](../../../packages/host/src/package-management/managed-process.ts) 是不创建 Nya 根、不打开注册库/业务库、不导入应用包的父进程辅助函数。客户端子进程独占包管理写锁；execution 子进程通过私有 RPC 查询同一账本，不成为第二写入者。固定 bootstrap 只消费已登记角色及确切凭证。父进程先持交接锚，旧角色关闭并实际退出后才启动新客户端；新管理者取得写锁、登记新 reservation 并获父确认，再交给相应新角色。原路径、身份和后台目标保留，不恢复整份业务 SQLite 备份。
 
-父进程保持固定回环 HTTP 代理 origin。子进程换端口时，浏览器继续向原 origin 查询原操作；交接期间返回 503，不重试已接受的 mutation。最小 Electron 主进程复用同一监督器，默认通过固定 `utilityProcess` 入口和私有端口传递角色启动；不使用 RunAsNode，不让渲染器获得内部传输秘密。桌面协议继续使用 `anybox-app://app`，外部回环调用必须通过额外 transport secret。退出检查使用全部受管角色的 Activity/Products 保护；仅在用户明确退出并同意取消时执行根关闭。
+父进程保持固定回环 HTTP 代理 origin。子进程换端口时，浏览器继续向原 origin 查询原操作。交接期间返回 503，不重试已接受的变更。Electron 主进程复用同一监督器。Linux 自包含桌面只启动包内固定 Node 和入口，未配置独立运行时的桌面使用 `utilityProcess`。渲染器通过 `anybox-app://app` 访问应用，传输秘密只在受信端。退出检查覆盖全部受管角色的 Activity 和 Products。
 
 在未打包的 Unix 桌面中，启动器可显式指定 `ANYBOX_DEVELOPMENT_NODE_EXECUTABLE` 为独立 Node ≥22.15 的绝对路径，例如在发行目录运行下列命令。桌面主进程固定可执行文件和受信角色入口，客户端与执行端均按需使用该 Node，通过私有 JSON IPC 通信，避免不同 V8 版本的二进制序列化不兼容。安装器可沿用 Node 的独立准备进程和监护进程。未指定时继续使用 Electron utility process，只有纯界面应用可以跳过后台准备需求。该开发入口不解决 Windows 或打包后 ASAR 内代码的运行时限制。
 

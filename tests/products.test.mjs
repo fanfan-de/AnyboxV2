@@ -8,13 +8,15 @@ import { createLocalSqliteComponent } from '../packages/storage-sqlite/dist/sqli
 import { createProductActivity, createProductActivityComponent } from '../packages/host/dist/applications/activity.js'
 import { createProductsComponent } from '../packages/host/dist/applications/component.js'
 
+import { harnessServerApplication } from '../packages/app-harness/dist/registration.js'
+import { parseHarnessServerConfig } from '../packages/app-harness/dist/server-config.js'
 import { fakeRuntime, definition } from './helpers/application-runtime.mjs'
 async function open(path, runtime = fakeRuntime(), legacy = false) {
   const root = new Context()
   await root.installComponent(createLocalSqliteComponent(path))
   if (legacy) await root.get('local-storage').migrate('run-state', [{ version: 1, up() {} }])
   await root.installComponent(createProductActivityComponent())
-  await root.installComponent(createProductsComponent({ directory: [definition], runtime: () => runtime }))
+  await root.installComponent(createProductsComponent({ directory: [{ definition, legacyTarget: harnessServerApplication(parseHarnessServerConfig({})).legacyTarget }], runtime: () => runtime }))
   const products = root.get('app.products'), activity = root.get('app.activity')
   await products.restore()
   return { root, products, activity, runtime, async close() { activity.stop(); await products.stop(); await root.fiber.dispose() } }
@@ -101,6 +103,27 @@ test('legacy combination v1 migrates only the builtin target and preserves busin
     assert.equal(reader.get('SELECT definition_json FROM app_products WHERE id=?', ['custom']).definition_json, raw)
     assert.equal(reader.get('SELECT value FROM business_evidence').value, 'retained')
   })
+}))
+
+test('an empty host defers legacy targets until their owner registers, and never revives a disabled target', () => fixture(async (path, start) => {
+  const root = new Context()
+  try {
+    await root.installComponent(createLocalSqliteComponent(path))
+    const db = root.get('local-storage')
+    await db.migrate('app-products', [{ version: 1, up(tx) {
+      tx.execute('CREATE TABLE app_products (id TEXT PRIMARY KEY, desired_enabled INTEGER)')
+      tx.execute('INSERT INTO app_products VALUES(?, 1), (?, 1)', ['agent', 'custom'])
+    } }])
+    await root.installComponent(createProductActivityComponent())
+    await root.installComponent(createProductsComponent({ directory: [], runtime: () => undefined }))
+    assert.deepEqual(await db.read(reader => reader.all('SELECT * FROM app_product_targets')), [])
+  } finally { await root.fiber.dispose() }
+  const restored = await start(path)
+  assert.equal(restored.products.get('agent').state, 'running')
+  assert.equal(restored.products.get('custom'), undefined)
+  await restored.products.disable('agent')
+  await restored.close()
+  assert.equal((await start(path)).products.get('agent').state, 'disabled')
 }))
 
 test('startup can explicitly retry and cleanup failure requires a fresh host', () => fixture(async (path, start) => {

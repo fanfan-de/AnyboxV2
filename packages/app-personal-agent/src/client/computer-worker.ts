@@ -3,7 +3,7 @@ import { connectLocalComputerWorker } from '../core/computer/worker-client.js'
 import type { ComputerWorkerOptions, LocalComputerWorkerStatus } from '../core/computer/worker-port.js'
 
 export const clientComputerServiceKey = 'personal-agent.client.computer'
-export type ClientComputerPort = Pick<ReturnType<typeof connectLocalComputerWorker>, 'status' | 'start' | 'control'>
+export type ClientComputerPort = Pick<ReturnType<typeof connectLocalComputerWorker>, 'status' | 'start' | 'stopIfIdle' | 'control'>
 export type { LocalComputerWorkerStatus }
 
 /** Owns only loopback observations. Client startup and disposal never start/stop the independent worker. */

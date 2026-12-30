@@ -19,10 +19,10 @@ const hash = value => createHash('sha256').update(value).digest('hex')
 const live = pid => { try { process.kill(pid, 0); return true } catch { return false } }
 const wait = ms => new Promise(resolve => setTimeout(resolve, ms))
 const joinRole = async role => { let timer; try { return await Promise.race([role.exited, new Promise((_, reject) => { timer = setTimeout(() => reject(Error('independent role exit timed out')), 5000) })]) } finally { clearTimeout(timer) } }
-async function setup(t, source) {
+async function setup(t, source, entry = 'computerWorker') {
   const directory = await mkdtemp(join(tmpdir(), 'anybox-independent-role-')), uses = [], children = []
   t.after(async () => { for (const child of children) { if (live(child.pid)) process.kill(child.pid, 'SIGTERM'); await joinRole(child) } await rm(directory, { recursive: true, force: true }) })
-  const bytes = createApplicationArchive({ keyId: 'fixture', privateKey: keys.privateKey, manifest: { schemaVersion: 1, lifecycleVersion: 1, appId: 'calculator', version: '1.0.0', publisher: 'fixture', displayName: 'Calculator', applicationApi: '^0.1.0', target: verification.target, entries: { computerWorker: 'payload/main.js' }, runtimeRequirements: { computerWorker: { profile: 'anybox-node-runtime-1', sharedRuntime: 'nya-runtime-1', node: '>=22.15.0' } } }, files: [{ path: 'payload/main.js', bytes: Buffer.from(source) }, { path: 'payload/package.json', bytes: Buffer.from('{"type":"module"}') }, { path: 'licenses/LICENSE', bytes: Buffer.from('MIT test fixture') }] }), archive = verifyApplicationArchive(bytes, verification)
+  const bytes = createApplicationArchive({ keyId: 'fixture', privateKey: keys.privateKey, manifest: { schemaVersion: 1, lifecycleVersion: 1, appId: 'calculator', version: '1.0.0', publisher: 'fixture', displayName: 'Calculator', applicationApi: '^0.1.0', target: verification.target, entries: { [entry]: 'payload/main.js' }, runtimeRequirements: { [entry]: { profile: 'anybox-node-runtime-1', sharedRuntime: 'nya-runtime-1', node: '>=22.15.0' } } }, files: [{ path: 'payload/main.js', bytes: Buffer.from(source) }, { path: 'payload/package.json', bytes: Buffer.from('{"type":"module"}') }, { path: 'licenses/LICENSE', bytes: Buffer.from('MIT test fixture') }] }), archive = verifyApplicationArchive(bytes, verification)
   const container = join(directory, 'packages', 'calculator', '1.0.0', archive.identity.digest), application = join(container, 'application')
   await mkdir(application, { recursive: true })
   for (const file of [...archive.files, ...['manifest.json', 'files.json', 'signature.json'].map(path => ({ path, mode: 420 }))]) { const path = join(application, file.path); await mkdir(dirname(path), { recursive: true }); await writeFile(path, archive.readFile(file.path)); await chmod(path, file.mode) }
@@ -35,7 +35,9 @@ async function setup(t, source) {
 
 test('independent signed worker keeps its actual process pin after parent IPC is detached and releases only at real process exit', { skip: !isUnix }, async t => {
   const env = await setup(t, "import{writeFileSync}from'node:fs';export async function main(args){const timer=setInterval(()=>{},1000);process.once('SIGTERM',()=>clearInterval(timer));writeFileSync(args[0],JSON.stringify({pid:process.pid,args}));process.once('disconnect',()=>writeFileSync(args[1],'independent'))}"), marker = join(env.directory, 'worker-started.json'), disconnected = join(env.directory, 'disconnected')
-  const role = await env.launch([marker, disconnected])
+  const cancellation = new AbortController()
+  const role = await env.launch([marker, disconnected], { signal: cancellation.signal })
+  cancellation.abort()
   assert.deepEqual(env.uses, ['claim', 'ready']); assert.equal(JSON.parse(await readFile(marker, 'utf8')).pid, role.pid)
   for (let i = 0; i < 100; i++) { try { assert.equal(await readFile(disconnected, 'utf8'), 'independent'); break } catch (error) { if (i === 99) throw error; await wait(5) } }
   assert.equal(live(role.pid), true); assert.equal(env.proof(), undefined)
@@ -80,4 +82,27 @@ test('startup timeout joins the actual worker process group before returning con
   const env = await setup(t, 'export async function main(){await new Promise(()=>{})}')
   await assert.rejects(env.launch([], { startupTimeoutMs: 100 }), error => error.code === 'package-role-startup-timeout' && error.exitConfirmed === true)
   const proof = env.proof(); assert.ok(proof); proof.revoke(); await proof.release()
+})
+
+test('cancelling a generic signed worker before handoff joins its real group exit and cleanup', { skip: !isUnix }, async t => {
+  const env = await setup(t, `import { writeFileSync } from 'node:fs'
+    export async function main([marker]) {
+      process.once('SIGTERM', () => setTimeout(() => { writeFileSync(marker, 'closed'); process.exit(0) }, 60))
+      writeFileSync(marker, String(process.pid))
+      await new Promise(() => {})
+    }`, 'worker')
+  const controller = new AbortController(), marker = join(env.directory, 'marker')
+  const pending = env.launch([marker], { signal: controller.signal })
+  let pid
+  for (let i = 0; i < 300 && !pid; i++) { pid = Number(await readFile(marker, 'utf8').catch(() => '')); if (!pid) await wait(10) }
+  assert.ok(pid && live(pid))
+  assert.equal(env.proof(), undefined)
+  controller.abort()
+  await assert.rejects(pending, error => error.code === 'cancelled' && error.exitConfirmed === true)
+  assert.equal(await readFile(marker, 'utf8'), 'closed')
+  assert.equal(live(pid), false)
+  assert.deepEqual(env.uses, ['claim'])
+  const proof = env.proof()
+  assert.ok(proof)
+  await proof.release()
 })

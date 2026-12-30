@@ -9,12 +9,13 @@ D1.2 的归档验证器和准备工具属于宿主生命周期边界，不创建
 | 入口 | 职责与资源 |
 | --- | --- |
 | `@anybox/host/main` | `createMinimumHost` 与 `anybox-host` CLI，选择空应用目录，保留宿主控制、注册库和外壳 |
-| `@anybox/host/desktop/main` | 固定 Electron 主入口，只持有窗口、协议桥和客户端 utility process；不选择业务应用或本机执行服务 |
+| `@anybox/host/desktop/main` | 固定 Electron 主入口，持有窗口、协议桥和通用进程监督器。由所选应用的声明和请求决定是否启动服务 |
 | `@anybox/host/package-management/archive` | 目录快照与受限 ZIP、静态清单、显式本地信任或发布者签名、摘要与运行条件；返回不可变验证结果，不写磁盘 |
 | `@anybox/host/package-management/directory` | 有界读取本地应用文件夹，拒绝链接、特殊文件和读取中变化，返回固定的无压缩内容快照 |
 | `@anybox/host/package-management/preparation` | 静态 Web 闭包及所选 Node 注册工厂检查，独占临时目录、准备子进程和退出清理 |
 | `@anybox/host/package-management/verify-command` | 有界文件读取、外部信任策略和只读 CLI 编排 |
 | `scripts/application-artifacts.mjs` | 构建时复制实际生产依赖闭包、原生载荷、许可证及归档签名；不属于宿主运行时 |
+| [scripts/portable-host.mjs](../../../scripts/portable-host.mjs) | 可选的独立 Node、Linux Electron 目录、管理员信任策略与 Debian 预览包构建，详见[桌面打包](../../desktop-packaging.md) |
 
 通用宿主不导入具体应用、连接、Models、Vault 或目录提供方。两个应用各自在 `src/package/` 导出纯 `createRegistration(context, config?)` 工厂，复用已有业务注册实现；准备阶段不调用 `createRuntime`、`open`、业务迁移或凭据接口。工作进程的原始 main 入口只检查文件及运行条件，不在准备时执行。
 
@@ -36,9 +37,13 @@ licenses/<许可证和归属记录>
 
 `.anybox-app` 是同一签名目录的可选 ZIP 分发形式，使用固定子集：UTF-8 文件名、普通文件、Store 或 Deflate；不接受 ZIP64、加密、数据描述符、额外字段、注释、前后附加数据、链接或设备。归档目录由文件路径推导，不接受目录条目。ZIP 仍须发布者签名，不能使用本地目录信任跳过。
 
-`manifest.json` 固定 `schemaVersion: 1`、`appId`、SemVer `version`、`publisher`、`displayName`、`applicationApi` 范围和 `target: { os, arch }`。`entries` 的 `client`、`execution`、`computerWorker` 均可选；`web` 可独立存在，包含归档内的 `entry`、可选 `styles` 文件列表和 `assets` 索引路径。纯界面包无需 Node、Nya、SQL、HTTP、数据兼容或后台入口。
+`manifest.json` 固定 `schemaVersion: 1`、`appId`、SemVer `version`、`publisher`、`displayName`、`applicationApi` 范围和 `target: { os, arch }`。`entries` 可声明 `client`、`execution`、`worker`。`web` 可独立存在，包含归档内的 `entry`、可选 `styles` 文件列表和 `assets` 索引路径。纯界面包无需 Node、Nya、SQL、HTTP、数据兼容或后台入口。
 
-D1.4 增加可选 `lifecycleVersion: 1` 声明；其他值拒绝。声明 `computerWorker` 的新完整应用产物必须带该字段，表示应用使用受管的同包角色启动契约。旧未声明的签名包仍可只读验证或保留安装，但正式加载要求更新，不能回退无使用账本的旧 spawn。运行期可选 `startRole`、独立所有权及实际使用锁见[正式加载与生效](activation.md)；声明不改变发布者信任或授予应用业务权限。正式受管客户端还可通过 runtime-only 的 `channel.request` 与同包 execution 的 `channel.handle` 交换有界 JSON，准备阶段不提供通道，工厂只构造声明；协议、业务打开与资源清理由应用拥有，见[同包角色私有通道](activation.md#同包角色私有通道)。
+## 按需服务与独立入口
+
+`lifecycleVersion` 仅接受 `1`。新声明 `services` 或 `entries.worker` 时必须提供。`services` 还要求同时有 `entries.client` 和 `entries.execution`，是 1 至 32 个互异的应用内名称，满足 `^[a-z][a-z0-9-]{0,62}$` 并排除 `constructor`。声明随清单一起验签。名称不解析成可执行路径，服务共用本包的执行工厂与执行运行条件。省略时沿用旧包启动计划。示例见[应用接入](../../application-development.md#安装角色与纯注册工厂)。
+
+独立入口 `worker` 在 `entries`、`runtimeRequirements`、`capabilityRequirements` 使用同一拼写。旧 `computerWorker` 仍可读取，两种入口不能并列声明。旧工作进程包缺少 `lifecycleVersion` 时可检查或保留安装，正式装载要求升级。准备阶段不运行独立入口，也不发放服务句柄。可用操作及关闭边界见[服务进程与通信](activation.md#应用命名的按需服务)。
 
 升级旧包时由发布者使用新的应用版本号重新发布；同一应用、版本与目标的不同摘要继续拒绝覆盖，不能用重建同版本绕过身份冲突。
 
@@ -86,6 +91,8 @@ npm run artifacts:build -- --out /absolute/empty-output \
 
 构建机器先准备当前目标系统、架构和 libc 对应的生产依赖。工具只复制已构建的公开文件，保留物理版本冲突的嵌套依赖，检查声明范围，排除开发依赖、工作区链接和不使用的 Claude SDK 平台可执行包。宿主仅携带自身七个生产包；应用各自携带完整依赖、目标原生模块和许可证，不借用仓库根 `node_modules`。第三方包的非默认源代码条件不属于本阶段 JS 运行配置。
 
+`--signing-key -` 可从标准输入读取不超过 64 KiB 的 PEM。`--bundle-policy` 只接收构建者独立核验的公开策略，解析校验后随所选宿主打包。构建应用时产生的示例策略不会自动受信。`--bundle-node`、`--bundle-desktop`、`--deb` 的依赖、产物与验证方式见[桌面构建与安装](../../desktop-packaging.md)。
+
 ```sh
 # 无应用、无签名私钥的最小宿主
 npm run artifacts:build -- --out /absolute/empty-output --host-only
@@ -121,6 +128,6 @@ Node 和 Electron 运行时在 D1.2 外部提供，自包含无头运行时与�
 
 行为入口：[目录快照与本地信任](../../../packages/host/tests/package-directory.test.mjs)、[归档](../../../packages/host/tests/package-archive.test.mjs)、[准备进程与资源图](../../../packages/host/tests/package-preparation.test.mjs)、[最小宿主](../../../packages/host/tests/minimum-host.test.mjs)、[生产闭包](../../../tests/application-artifacts.test.mjs)。[受管宿主集成](../../../packages/host/tests/package-managed-process.test.mjs)覆盖 Agent 创建无签名目录、在线安装、生效、删除源目录后重启及卸载；[安装故障进程](../../../packages/host/tests/package-installer-process.test.mjs)覆盖目录快照的 SIGKILL 恢复边界。全量运行 `npm run check`，真实仓库外 Node/Electron 及原生实验另记[阶段验收](../../harness-server-plan.md)。
 
-D1.3 已由独立[文件安装器](installation.md)接入真实本地文件安装、不可变目录提交及中断恢复，复用本页的验证与准备工具；`verify` 继续只读。安装器把准备载荷放在任务私有暂存下，并通过独立监护进程及实际工作锚等待准备进程组退出；未知退出保留载荷，之后显式恢复。D1.4 已接入正式角色快照、版本激活和启闭，D1.5 已由[卸载协调](activation.md#d15-本机卸载与代码回收)接入代码回收与本机卸载；verify 自身仍不修改安装事实。现有默认 `distribution`、CLI 和桌面命令仍保留完整静态组合，旧发行迁入留在 D3。宿主不读取应用业务库，不执行数据迁移、不使用应用凭据，也不代替应用判断业务就绪；内容签名、平台签名、公证和第三方隔离分别验收。
+[安装器](installation.md)复用这里的验证与准备工具。准备载荷在任务私有暂存下，独立监护进程及实际工作锚用于等待准备进程组退出。未知退出保留载荷，之后显式恢复。`verify` 只读。[生效与卸载](activation.md)负责正式快照、交接与代码回收。旧桌面的过渡由[发行组合迁移命令](../../unified-application-host-migration.md)执行。
 
 格式和运行时依据：[PKWARE APPNOTE](https://pkware.cachefly.net/webdocs/casestudies/APPNOTE.TXT)、[Node 模块定制钩子](https://nodejs.org/download/release/v22.15.0/docs/api/module.html#customization-hooks)。

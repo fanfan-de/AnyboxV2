@@ -4,7 +4,7 @@
 
 ## 工厂、服务与依赖
 
-`packages/host/src/applications/component.ts` 的 `createProductsComponent({directory,runtime,capabilities?,restoreLegacyAgent?})` 创建 `app-products`，提供 `app.products: ProductsPort`。注入 `local-storage` 和 `app.activity`，不注入受其控制的执行或连接服务。运行端口提供 open、stop、retry、inspect、closeAdmission、awaitIdle。runtime(id) 延迟取得各应用生命周期适配，capabilities(id) 只查询安全兼容性诊断，不初始化提供方或业务。
+`packages/host/src/applications/component.ts` 的 `createProductsComponent({directory,runtime,capabilities?,prepareStop?})` 创建 `app-products`，提供 `app.products: ProductsPort`。注入 `local-storage` 和 `app.activity`，不注入受其控制的执行或连接服务。运行端口提供 open、stop、retry、inspect、closeAdmission、awaitIdle。runtime(id) 延迟取得各应用生命周期适配，capabilities(id) 只查询安全兼容性诊断，不初始化提供方或业务。
 
 目录经 host 的 registration.ts 校验并注入；注册、状态、HTTP 和 Nya 适配契约由独立 application-api 提供；Anybox Harness 元数据在 packages/app-harness/src/registration.ts，稳定 ID 为 agent。没有动态下载代码、应用包安装、组件配置、应用定义修订或用户产品写入；能力提供方由受信组合显式声明，宿主仅按生命周期进行版本选择和资源协调。
 
@@ -12,9 +12,9 @@ D1.4 的正式加载器可以根据已验证安装快照构造该进程的只读
 
 ## 数据与迁移
 
-组件拥有注入 `local-storage` 连接上的 `app-products` v2 迁移域和 `app_product_targets` 表，保存期望打开状态，不新建 SQLite 连接。新执行库默认关闭；首次登记发现 `run-state` 域可保留 Anybox Harness 已打开。客户端传入 restoreLegacyAgent:false，默认关闭。
+组件拥有注入 `local-storage` 连接上的 `app-products` v2 迁移域和 `app_product_targets` 表，保存每个应用的打开目标。每一代装配只为当前目录中有后台的应用补齐记录。已有目标优先，新安装默认关闭。
 
-旧 v1 组合库跳过新 v1 建表，由 v2 创建目标表并迁入旧内置 agent 行的 desired_enabled。自定义组合不再恢复；旧定义 JSON 与领域历史保留，旧 app_products 不再写入。只读应用目录由当前代码提供。纯界面应用不写后台目标记录，也不创建模拟后台；其 required 诊断可使目录状态显示 blocked，诊断不会初始化能力。
+旧 v1 组合库由 v2 补建目标表。注册项可声明 `legacyTarget.fromCombinationV1`。缺少本应用目标时，只读旧 `app_products` 同 ID 的 `desired_enabled`。若旧表不存在，注册项还可用 `enabledIfMigrated` 指定要核对的迁移域。Harness 客户端只声明前者，执行工厂另声明 `run-state`。空宿主启动不会提前消费尚未注册的应用目标。旧定义、未注册组合与历史记录原样保留。纯界面应用不建后台记录。
 
 ## 接口与执行
 
@@ -26,13 +26,15 @@ D1.5 的受信 `setClosedTargets?(ids)` 只在已持有并排空 freezeControls 
 
 同一 ID 控制串行，不同 ID 独立执行。停止与重新装配的重试先同步取得 Activity 冻结，忙碌拒绝不保存目标。冻结成功后提交目标、关闭并等待观察实际退出，再调用装配端口。提交失败释放冻结并保留原目标。打开已运行应用幂等，不重复装配；控制请求断连不取消已接受工作。
 
+受管客户端的 `prepareStop(id)` 由进程所有者提供。显式停用时先保护本应用的全部按需服务，拒绝时释放保护并保留目标。目标提交和本代运行入口停止后，调用返回的完成函数收尾相关服务，等待清理与退出。独立工作进程的生命周期归应用管理，见[受管进程边界](../package-management/activation.md#应用命名的按需服务)。
+
 准入保护获取失败时会释放已取得的保护；若回退或最终释放失败，应用进入 cleanup 失败并要求重启。忙碌或普通存储失败仍不改变保存目标。行为验证见 `tests/product-control-races.test.mjs`。
 
 状态为 disabled、applying、running、blocked、failed，运行取决于实际 Nya 服务状态。依赖恢复自动投影为 running；启动失败可明确重试。清理失败禁止再次打开或覆盖安装，要求新宿主。DTO 包含固定名称、状态、安全错误码及能力诊断，不含模块、路径句柄、原生历史或 Key。能力诊断只含能力 ID、SemVer 范围、是否必需、ready/missing/unsupported/incompatible/conflict/failed 和可选的具体版本。
 
 ## 资源与关闭
 
-实际 Fiber 由同一应用根所有。执行端打开 harness server 装配完整 Agent 能力；客户端打开 Anybox Harness 装配自身连接、凭据、代理与 Computer 管理；目录能力由 distribution 声明惰性提供方，首次兼容消费者打开时安装；客户端不安装执行服务。Effect 停止并等待控制操作；整根关闭由宿主先关闭控制和业务准入，再卸载组件并等待实际退出。
+实际 Fiber 由当前进程的唯一 Nya 根持有。执行端打开 harness server 装配完整 Agent 能力；客户端打开 Anybox Harness 装配自身连接、凭据、代理与 Computer 管理；目录能力由 distribution 声明惰性提供方，首次兼容消费者打开时安装；客户端不安装执行服务。Effect 停止并等待控制操作；整根关闭由宿主先关闭控制和业务准入，再卸载组件并等待实际退出。
 
 停止和重新打开不删除领域数据、连接或系统凭据。旧应用控制门面在根关闭后不可复用。
 

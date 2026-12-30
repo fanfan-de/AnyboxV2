@@ -35,7 +35,7 @@ function button(label: string, className: string, handler: () => void, symbol?: 
   return node
 }
 
-export function setupConnections(root: HTMLElement, api: HarnessClient, selectedId: string | undefined, messageFor: (error: unknown) => string, canLeave: () => boolean, changed: (connection?: HarnessConnection, cleared?: boolean) => void, apiBase: string, targetChanged: () => void, services: readonly SettingsService[]) {
+export function setupConnections(root: HTMLElement, api: HarnessClient, selectedId: string | undefined, messageFor: (error: unknown) => string, canLeave: () => boolean, changed: (connection?: HarnessConnection, cleared?: boolean) => void, apiBase: string, targetChanged: () => void, services: readonly SettingsService[], enterLocal?: (status: LocalPairingStatus) => Promise<void>) {
   const lifetime = new AbortController()
   const owned = createPageRequests((path, body, signal) => requestJSON(path, body, signal))
   const targets: ReturnType<typeof createPageRequests>[] = []
@@ -109,7 +109,7 @@ export function setupConnections(root: HTMLElement, api: HarnessClient, selected
     field('token').required = !connection
     panel.querySelector('[data-heading]')!.textContent = connection ? '编辑连接' : '添加连接'
     panel.querySelector('[data-hint]')!.textContent = connection
-      ? '留空可继续使用原令牌。如需连接其他服务，请添加新连接。'
+      ? '地址不变时可留空并使用原令牌。更换地址请重新输入令牌。'
       : '使用服务初始化时生成的令牌，或由已连接的设备发行新令牌。'
     displayEditor(true)
     if (api.connections.length) field('name').focus()
@@ -157,7 +157,10 @@ export function setupConnections(root: HTMLElement, api: HarnessClient, selected
       renderLocal({ enabled: true, state: 'pending', instanceId: null, connectionId: null })
       const value = await control<LocalPairingStatus>(`${apiBase}/local/retry`, {})
       renderLocal(value)
-      if (value.state === 'ready') changed()
+      if (value.state === 'ready') {
+        if (enterLocal) await enterLocal(value)
+        else changed()
+      }
     })
   }, { signal: lifetime.signal })
   void refreshLocal()
@@ -288,7 +291,7 @@ export function setupConnections(root: HTMLElement, api: HarnessClient, selected
     root.querySelector<HTMLButtonElement>('[data-settings-section="connections"]')!.click()
   }
   return {
-    open, selectConnection: requestConnection, canLeave: canLeaveConnection, isBusy: () => busy,
+    open, addConnection() { open(); showEditor(add); field('name').focus() }, selectConnection: requestConnection, canLeave: canLeaveConnection, isBusy: () => busy,
     setActive(active: boolean) {
       suspended = !active; clearTimeout(localTimer); localTimer = undefined
       if (active) void refreshLocal()

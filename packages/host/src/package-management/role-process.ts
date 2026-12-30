@@ -1,10 +1,13 @@
 /** Fixed private role bootstrap. A package can select only its declared registration, never this entry. */
+import { lstat } from 'node:fs/promises'
 import { randomUUID } from 'node:crypto'
 import { dirname, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { createPrivateRpc } from '../desktop/rpc.js'
 import { createClientHost } from '../client.js'
 import { createExecutionHost } from '../execution.js'
+import { hostAccessServiceKey, type HostAccessPort } from '../access.js'
+import { isServiceId, serviceStorage, type ServiceOperation } from './service.js'
 import { freezeApplicationRole } from '../applications/lifecycle.js'
 import { productActivityServiceKey, type ActivityFreeze, type ProductActivityPort } from '@anybox/application-api'
 import { parseApplicationArchiveJson } from './archive.js'
@@ -19,6 +22,7 @@ import { tryAcquirePackageUsageExitLock } from './usage-locks.js'
 import { reclaimRemovedApplicationPackages } from './reclamation.js'
 import type { ManagedRoleReady, ManagedRoleStart } from './managed-protocol.js'
 
+const localOwner = 'managed-local-service'
 const allowed = new Set(['claim', 'ready', 'inspect', 'getActivation', 'listActivations', 'prepareUse', 'confirmExit', 'recordActivationRoleReady', 'completeActivation', 'quarantineInstallation'])
 function fail(code: string): never { throw Object.assign(new Error(code), { code }) }
 export interface ManagedRoleRuntimeOptions {
@@ -53,16 +57,23 @@ export function installManagedRoleRpc(rpc: ReturnType<typeof createPrivateRpc>, 
     return startup = (async () => {
       const policy = input.trustPolicyPath ? await readApplicationTrustPolicy(input.trustPolicyPath) : undefined
       const profile = currentApplicationRuntimeProfile(), verification = { trustedPublishers: policy?.trustedPublishers ?? [], target: { os: process.platform, arch: process.arch }, applicationApiVersion: '0.1.0', runtimeProfiles: { client: profile, execution: profile, computerWorker: profile } }
+      let applicationsConfig: unknown
       let roleConfig: Readonly<Record<string, unknown>> | undefined
       if (input.roleConfigPath) {
         const config = parseApplicationArchiveJson(await readApplicationPackageFile(input.roleConfigPath, 1024 * 1024)) as { schemaVersion?: unknown; applications?: unknown }
         if (!config || config.schemaVersion !== 1 || !config.applications || typeof config.applications !== 'object' || Array.isArray(config.applications)) fail('invalid-role-config')
+        applicationsConfig = config.applications
         roleConfig = Object.fromEntries(Object.entries(config.applications).map(([id, options]) => [id, options && typeof options === 'object' ? (options as Record<string, unknown>)[input.role] : undefined]))
       }
       if (input.role === 'client') {
         client = await (options.createClient ?? createClientHost)({ path: input.path, port: 0, packageDirectory: input.packageDirectory, packageTrustPolicy: policy,
           applications: [], transportSecret: input.transportSecret, packageRoleConfig: roleConfig, packageManagementOnly: input.managementOnly,
-          packageManager: { roles: input.roles, freeze: () => rpc.call('peers.freeze'), release: () => rpc.call('peers.release'), ownedUsageIds: () => rpc.call('peers.owned'), desiredTargets: () => rpc.call('peers.targets'), closeTargets: appIds => rpc.call('peers.close-targets', { appIds }), handoff: launch => rpc.call('activation.stage', launch) },
+          packageManager: { roles: input.roles,
+            prepareStop: async appId => {
+              await rpc.call('services.prepare-stop', { appId })
+              return disabled => rpc.call('services.finish-stop', { appId, disabled })
+            },
+            freeze: () => rpc.call('peers.freeze'), release: () => rpc.call('peers.release'), ownedUsageIds: () => rpc.call('peers.owned'), desiredTargets: () => rpc.call('peers.targets'), closeTargets: appIds => rpc.call('peers.close-targets', { appIds }), handoff: launch => rpc.call('activation.stage', launch) },
           packageBootstrap: async packages => {
             startupRegistry = packages
             // Reconcile only an OS-proven exit. A disconnected independent
@@ -98,13 +109,17 @@ export function installManagedRoleRpc(rpc: ReturnType<typeof createPrivateRpc>, 
             return credential
           },
           packageOnCredential: credential => { sourceCredential = credential },
+          packageService: input.roles.includes('execution') ? (identity, serviceId, operation, signal) => {
+            if (!sourceCredential || channelFrozen || closing) fail('application-service-unavailable')
+            return rpc.call('service.call', { source: { usageId: sourceCredential.usageId, secret: sourceCredential.secret }, identity, serviceId, operation }, signal)
+          } : undefined,
           packageChannel: (identity, payload, signal) => {
             if (!sourceCredential || channelFrozen || closing) fail('application-channel-unavailable')
             return rpc.call('channel.request', { source: { usageId: sourceCredential.usageId, secret: sourceCredential.secret }, identity, payload }, signal)
           },
-          packageStartRole: async (identity, request) => {
+          packageStartRole: async (identity, request, signal) => {
             if (!sourceCredential) fail('role-launch-unavailable')
-            await rpc.call('role.launch', { source: { usageId: sourceCredential.usageId, secret: sourceCredential.secret }, identity, ...request })
+            await rpc.call('role.launch', { source: { usageId: sourceCredential.usageId, secret: sourceCredential.secret }, identity, ...request }, signal)
           },
           packageOnReady: async actual => { usageId = actual.usage.id },
         })
@@ -112,10 +127,16 @@ export function installManagedRoleRpc(rpc: ReturnType<typeof createPrivateRpc>, 
         return { role: input.role, generation: input.generation, url: client.url, ...(usageId ? { usageId } : {}) }
       }
       if (!input.credential || input.credential.snapshot.role !== 'execution') fail('invalid-startup')
-      loaded = await loadInstalledApplicationCatalog({ directory: input.packageDirectory, credential: input.credential, registry: remoteRegistry, verification, trustedAliases: policy?.trustedAliases, roleConfig,
-        startRole: async (identity, request) => { await rpc.call('role.launch', { source: { usageId: input.credential!.usageId, secret: input.credential!.secret }, identity, ...request }) } })
-      execution = await createExecutionHost({ databasePath: input.executionPath ?? resolve(dirname(input.path), 'execution.sqlite'), applications: loaded.applications, port: 0, name: 'Anybox execution' })
+      loaded = await loadInstalledApplicationCatalog({ directory: input.packageDirectory, credential: input.credential, clientPath: input.path, registry: remoteRegistry, verification, trustedAliases: policy?.trustedAliases, roleConfig,
+        startRole: async (identity, request, signal) => { await rpc.call('role.launch', { source: { usageId: input.credential!.usageId, secret: input.credential!.secret }, identity, ...request }, signal) } })
+      const entry = loaded.snapshot.entries[0]
+      const storage = entry?.serviceId
+        ? serviceStorage(input.path, entry.package.appId, entry.serviceId, applicationsConfig)
+        : { databasePath: input.executionPath ?? resolve(dirname(input.path), 'execution.sqlite') }
+      if (storage.expectedInstanceId && !(await lstat(storage.databasePath).catch(() => undefined))?.isFile()) fail('service-data-missing')
+      execution = await createExecutionHost({ ...storage, applications: loaded.applications, port: 0, host: '127.0.0.1', name: entry?.serviceId ?? 'Anybox execution' })
       await execution.ready
+      if (entry?.serviceId) await execution.root.get<HostAccessPort>(hostAccessServiceKey)!.reconcileManaged(localOwner, undefined)
       const actual = await loaded.ready(); usageId = actual.usage.id
       return { role: input.role, generation: input.generation, url: execution.url, instanceId: execution.instance.instanceId, usageId }
     })()
@@ -133,6 +154,18 @@ export function installManagedRoleRpc(rpc: ReturnType<typeof createPrivateRpc>, 
     const selected = identity(input.identity)
     if (!sourceCredential.snapshot.entries.some(entry => entry.entry === 'client' && identityKey(entry.package) === identityKey(selected))) fail('application-channel-identity-mismatch')
     return true
+  })
+  rpc.handle('service.access', async (raw, signal) => {
+    const input = raw as { usageId?: unknown; operation?: ServiceOperation }
+    if (current?.role !== 'execution' || channelFrozen || closing || !execution || !loaded?.snapshot.entries[0]?.serviceId ||
+        !usageId || input?.usageId !== usageId || signal.aborted) fail('application-service-unavailable')
+    const access = execution.root.get<HostAccessPort>(hostAccessServiceKey)
+    if (!access) fail('application-service-unavailable')
+    if (input.operation?.type === 'reconcile') return access.reconcileManaged(localOwner, input.operation.retained)
+    if (input.operation?.type !== 'issue') fail('invalid-input')
+    const { token, record } = await access.issueManaged(localOwner, 'Local application')
+    if (signal.aborted) { await access.revoke(record.id); fail('cancelled') }
+    return token
   })
   rpc.handle('channel.request', (raw, signal) => {
     const input = raw as { usageId?: unknown; identity?: unknown; payload?: unknown }
@@ -157,24 +190,28 @@ export function installManagedRoleRpc(rpc: ReturnType<typeof createPrivateRpc>, 
     const packages = registry(), unresolved = (await packages.listActivations()).some(item => item.phase !== 'completed' && item.phase !== 'cancelled')
     if (unresolved) return undefined
     const view = await packages.inspect(), policy = current.trustPolicyPath ? await readApplicationTrustPolicy(current.trustPolicyPath) : undefined, profile = currentApplicationRuntimeProfile()
-    const plans = await planInstalledRoles(view, { directory: current.packageDirectory, verification: { trustedPublishers: policy?.trustedPublishers ?? [], target: { os: process.platform, arch: process.arch }, applicationApiVersion: '0.1.0', runtimeProfiles: { client: profile, execution: profile, computerWorker: profile } }, roles: [role] })
+    const plans = await planInstalledRoles(view, { directory: current.packageDirectory, verification: { trustedPublishers: policy?.trustedPublishers ?? [], target: { os: process.platform, arch: process.arch }, applicationApiVersion: '0.1.0', runtimeProfiles: { client: profile, execution: profile, computerWorker: profile } }, roles: [role], execution: 'startup' })
     const plan = plans[0]
     if (!plan?.entries.length) return undefined
     return packages.prepareUse({ ...plan, expectedRegistryRevision: view.revision, holderId: 'managed-execution', generation: randomUUID() })
   })
   rpc.handle('role.reserve-related', async raw => {
-    const input = raw as { source: { usageId: string; secret: string }; identity: PackageIdentity; role: string; senderRole: string }
-    if (!input || input.role !== 'computer-worker' || !['client', 'execution'].includes(input.senderRole) || !current) fail('invalid-input')
+    const input = raw as { source: { usageId: string; secret: string }; identity: PackageIdentity; role: string; senderRole: string; serviceId?: string }
+    if (!input || !current || !['client', 'execution'].includes(input.senderRole)) fail('invalid-input')
+    const serviceId = input.serviceId
+    if (serviceId === undefined ? input.role !== 'computer-worker' :
+        !isServiceId(serviceId) || input.role !== 'execution' || input.senderRole !== 'client' || !current.roles.includes('execution')) fail('invalid-input')
     const packages = registry(), source = await packages.validateUse(input.source)
-    if (source.role !== input.senderRole || !source.entries.some(entry => identityKey(entry.package) === identityKey(input.identity))) fail('role-launch-unavailable')
+    if (source.role !== input.senderRole || !source.entries.some(entry => entry.entry === input.senderRole && identityKey(entry.package) === identityKey(input.identity))) fail('role-launch-unavailable')
     const view = await packages.inspect(), facts = view.applications.find(app => app.appId === input.identity.appId)
     if (!facts?.selected || identityKey(facts.selected) !== identityKey(input.identity)) fail('role-launch-unavailable')
     const policy = current.trustPolicyPath ? await readApplicationTrustPolicy(current.trustPolicyPath) : undefined, profile = currentApplicationRuntimeProfile()
     const plans = await planInstalledRoles({ ...view, applications: [facts] }, { directory: current.packageDirectory,
-      verification: { trustedPublishers: policy?.trustedPublishers ?? [], target: { os: process.platform, arch: process.arch }, applicationApiVersion: '0.1.0', runtimeProfiles: { computerWorker: profile } }, roles: ['computer-worker'] })
+      verification: { trustedPublishers: policy?.trustedPublishers ?? [], target: { os: process.platform, arch: process.arch }, applicationApiVersion: '0.1.0', runtimeProfiles: { computerWorker: profile, execution: profile } },
+      roles: [serviceId ? 'execution' : 'computer-worker'], ...(serviceId ? { execution: { serviceId } } : {}) })
     const plan = plans[0]
     if (!plan || plan.entries.length !== 1) fail('role-entry-missing')
-    return packages.prepareUse({ ...plan, expectedRegistryRevision: view.revision, holderId: 'independent-role', generation: randomUUID() })
+    return packages.prepareUse({ ...plan, expectedRegistryRevision: view.revision, holderId: serviceId ? 'managed-service' : 'independent-role', generation: randomUUID() })
   })
   rpc.handle('activation.finish', async raw => {
     const input = raw as { id: string; previousUsageIds: readonly string[] }, packages = registry()

@@ -1,4 +1,4 @@
-import { fork } from 'node:child_process'
+import { spawn } from 'node:child_process'
 import { accessSync, constants, realpathSync, statSync } from 'node:fs'
 import { isAbsolute } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -46,5 +46,15 @@ export function createDesktopNodeLauncher(executable: string, cwd: string) {
   if (!statSync(execPath).isFile() || process.versions.electron && execPath === realpathSync(process.execPath)) throw rpcFailure('invalid-startup')
   accessSync(execPath, constants.X_OK)
   // The two processes may embed different V8 versions. The private role protocol uses JSON values.
-  return (entry: URL) => fork(fileURLToPath(entry), [], { execPath, cwd, stdio: ['ignore', 'pipe', 'pipe', 'ipc'], serialization: 'json', execArgv: [] })
+  const env = { ...process.env }
+  delete env.NODE_OPTIONS; delete env.NODE_PATH; delete env.ELECTRON_RUN_AS_NODE
+  // Electron's RunAsNode fuse stays disabled. Launch the fixed standalone
+  // binary with a private IPC descriptor, including for detached workers.
+  return Object.assign((entry: URL) => spawn(execPath, [fileURLToPath(entry)], {
+    cwd, env, stdio: ['ignore', 'pipe', 'pipe', 'ipc'], serialization: 'json',
+  }), {
+    independent: (entry: URL) => spawn(execPath, [fileURLToPath(entry)], {
+      cwd, env, detached: true, stdio: ['ignore', 'ignore', 'ignore', 'ipc'], serialization: 'json',
+    }),
+  })
 }

@@ -8,6 +8,7 @@ import type { MountedPage } from './page-lifecycle.js'
 import type { AgentMountedPage } from './agent-client.js'
 import { settingsServices } from './settings-client.js'
 import type { SettingsViewState, LocalServiceInfo } from './settings-client.js'
+import type { LocalPairingStatus } from '../client/connections.js'
 import type { ProductView } from '@anybox/application-api/contracts'
 import { migrateLegacyState } from './legacy-state.js'
 import type { ApplicationHttpWebContext, ApplicationActivation } from '@anybox/application-api/web'
@@ -68,6 +69,19 @@ export async function mountHarnessPage(root: HTMLElement, options: { context: Ap
       const notice = content.querySelector<HTMLElement>('#agent--workspace-notice')
       if (notice) { notice.textContent = message; notice.hidden = !message }
     }
+    const enterLocal = async (status: LocalPairingStatus) => {
+      if (status.state !== 'ready') throw Object.assign(new Error(), { status: 503, code: status.error?.code ?? 'connection-unavailable' })
+      const current = await requestJSON<readonly HarnessConnection[]>(`${options.context.apiBase}/connections`, undefined, lifetime.signal)
+      const paired = current.find(item => item.id === status.connectionId && item.instanceId === status.instanceId && item.revision === status.connectionRevision)
+      if (!paired) throw Object.assign(new Error(), { status: 409, code: 'connection-changed' })
+      if (!await running(paired, true)) throw Object.assign(new Error(), { status: 503, code: 'product-unavailable' })
+      if (disposed || lifetime.signal.aborted) return
+      rememberSelection(paired.id)
+      writeHash(harnessHash(harnessTargetRoute(route(), paired.instanceId)), true)
+      content.querySelector<HTMLDialogElement>('#agent--settings-dialog[open]')?.close()
+      rebuilding = true
+      options.connectionsChanged()
+    }
     async function mountWorkspace(activate = false) {
       if (disposed || busy) return
       busy = true
@@ -110,7 +124,7 @@ export async function mountHarnessPage(root: HTMLElement, options: { context: Ap
           if (busy || rebuilding) return false
           if (child?.canLeave() === false) { child.showSettingsBlocked(); return false }
           return true
-        }, refreshConnections, options.context.apiBase, () => refreshConnections(), services)
+        }, refreshConnections, options.context.apiBase, () => refreshConnections(), services, local.status?.canStart ? enterLocal : undefined)
         api = createHarnessClient(active, selectedId ?? null)
         if (active.some(item => item.instanceId === local.instanceId)) await migrateLegacyState(sessionStorage, local.instanceId!, async (id, project) => {
           const localConnection = active.find(item => item.instanceId === local.instanceId)!
@@ -145,7 +159,40 @@ export async function mountHarnessPage(root: HTMLElement, options: { context: Ap
       } finally { busy = false }
     }
     const schedule = (activate: boolean) => { transitions = transitions.then(() => mountWorkspace(activate)).catch(error => { if (!disposed) show(messageFor(error)) }) }
-    await mountWorkspace()
+    // A saved local identity is a navigation hint only. Starting a new
+    // generation and switching to another device are both explicit choices.
+    let choosing = !!local.status?.canStart && (!connections.length ||
+      (connections.length === 1 && local.status.ownedConnectionId === connection?.id && !!connection))
+    if (choosing) {
+      const template = options.templates.querySelector<HTMLTemplateElement>('#agent--service-choice-template')!
+      content.append(template.content.cloneNode(true))
+      const start = content.querySelector<HTMLButtonElement>('[data-use-local]')!
+      const remote = content.querySelector<HTMLButtonElement>('[data-use-remote]')!
+      const notice = content.querySelector<HTMLElement>('[data-connection-progress]')!
+      const choose = (here: boolean) => {
+        if (!choosing || busy || disposed || rebuilding) return
+        start.disabled = remote.disabled = true
+        busy = true
+        notice.textContent = here ? '正在启动本机 Agent…' : '正在打开连接设置…'
+        transitions = transitions.then(async () => {
+          if (here) {
+            const status = await requestJSON<LocalPairingStatus>(`${options.context.apiBase}/local/retry`, {}, lifetime.signal)
+            await enterLocal(status)
+          } else {
+            choosing = busy = false
+            await mountWorkspace()
+            if (!disposed && options.isActive()) connectionUI?.addConnection()
+          }
+        }).catch(error => {
+          if (!disposed) {
+            notice.textContent = messageFor(error)
+            if (!choosing) content.replaceChildren(notice)
+          }
+        }).finally(() => { busy = false; start.disabled = remote.disabled = false })
+      }
+      start.addEventListener('click', () => choose(true), { signal: lifetime.signal })
+      remote.addEventListener('click', () => choose(false), { signal: lifetime.signal })
+    } else await mountWorkspace()
     const canonical = harnessHash(route())
     if (readHash() !== canonical) writeHash(canonical, true)
     return {
@@ -154,6 +201,7 @@ export async function mountHarnessPage(root: HTMLElement, options: { context: Ap
         if (disposed) return
         connectionUI?.setActive(active); child?.setActive?.(active)
         if (!active) for (const dialog of root.querySelectorAll<HTMLDialogElement>('dialog[open]')) dialog.close()
+        if (choosing) return
         if (reason === 'open') { schedule(true); await transitions; if (active && !connections.length) child?.openSettings() }
       },
       canLeave: () => !busy && !rebuilding && (child?.canLeave() ?? true) && (connectionUI?.canLeave() ?? true),

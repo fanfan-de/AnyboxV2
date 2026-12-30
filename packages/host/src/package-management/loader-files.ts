@@ -1,9 +1,9 @@
 import { packageFileModeMatches } from './filesystem-platform.js'
 import { constants } from 'node:fs'
-import { lstat, open, readdir, realpath } from 'node:fs/promises'
+import { lstat, open, readdir, realpath, type FileHandle } from 'node:fs/promises'
 import { createHash } from 'node:crypto'
 import { join, relative, resolve, sep } from 'node:path'
-import { defaultApplicationArchiveLimits, verifyApplicationPackage, isApplicationDirectorySnapshot, type VerifiedApplicationArchive, type VerifyApplicationArchiveOptions } from './archive.js'
+import { defaultApplicationArchiveLimits, consumeApplicationPackage, isApplicationDirectorySnapshot, type VerifiedApplicationArchive, type VerifyApplicationArchiveOptions } from './archive.js'
 import { identityKey, identity as captureIdentity } from './domain.js'
 import type { PackageIdentity } from './port.js'
 import { packageSourceFilename } from './package-source.js'
@@ -60,6 +60,7 @@ export async function verifyInstalledApplicationContainer(directory: string, ide
   }
 }
 async function verifyContainer(directory: string, identity: PackageIdentity, options: VerifyApplicationArchiveOptions): Promise<{ readonly directory: string; readonly archive: VerifiedApplicationArchive }> {
+  options.signal?.throwIfAborted()
   const rootPath = await realpath(resolve(directory)), root = await lstat(rootPath)
   if (!root.isDirectory() || root.isSymbolicLink() || await realpath(rootPath) !== rootPath) fail('package-loader-directory-unsafe')
   const container = join(rootPath, 'packages', identity.appId, identity.version, identity.digest)
@@ -73,27 +74,54 @@ async function verifyContainer(directory: string, identity: PackageIdentity, opt
       if (!info.isDirectory() || info.isSymbolicLink()) fail('package-loader-path-unsafe')
     }
   }
-  async function read(path: string, maximum: number): Promise<Buffer> {
+  async function checkedFile<T>(path: string, maximum: number, consume: (file: FileHandle, size: number) => Promise<T>): Promise<T> {
     await directoryAt(join(path, '..'))
     const file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW)
     try {
       const before = await file.stat()
       if (!before.isFile() || before.nlink !== 1 || before.size > maximum) fail('package-loader-file-unsafe')
-      const bytes = await file.readFile(), after = await file.stat()
-      if (!same(before, after) || before.size !== bytes.length || after.size !== bytes.length || before.ctimeMs !== after.ctimeMs || before.mtimeMs !== after.mtimeMs) fail('package-loader-file-changed')
-      return bytes
+      const result = await consume(file, before.size), after = await file.stat()
+      if (!same(before, after) || before.size !== after.size || after.nlink !== 1 || before.ctimeMs !== after.ctimeMs || before.mtimeMs !== after.mtimeMs) fail('package-loader-file-changed')
+      return result
     } finally { await file.close() }
+  }
+  function read(path: string, maximum: number): Promise<Buffer<ArrayBuffer>> {
+    return checkedFile(path, maximum, async (file, size) => {
+      const bytes = Buffer.from(new ArrayBuffer(size))
+      for (let offset = 0; offset < size;) {
+        options.signal?.throwIfAborted()
+        const { bytesRead } = await file.read(bytes, offset, Math.min(512 * 1024, size - offset), offset)
+        if (!bytesRead) fail('package-loader-file-changed')
+        offset += bytesRead
+      }
+      return bytes
+    })
+  }
+  // The tree walk is serial. Keep one bounded buffer for all expanded files,
+  // including native binaries that can be larger than the rest of a package.
+  const scratch = Buffer.allocUnsafe(128 * 1024)
+  async function fileDigest(file: FileHandle, size: number): Promise<string> {
+    const digest = createHash('sha256')
+    for (let offset = 0; offset < size;) {
+      options.signal?.throwIfAborted()
+      const { bytesRead } = await file.read(scratch, 0, Math.min(scratch.length, size - offset), offset)
+      if (!bytesRead) fail('package-loader-file-changed')
+      digest.update(scratch.subarray(0, bytesRead))
+      offset += bytesRead
+    }
+    return digest.digest('hex')
   }
   await directoryAt(container)
   let receipt: { schemaVersion: number; identity: PackageIdentity; archiveDigest: string; archiveSize: number; sourceFormat?: 'archive' | 'directory' }
-  try { receipt = JSON.parse((await read(join(container, 'receipt.json'), 16_384)).toString('utf8')) } catch { return fail('package-loader-receipt-invalid') }
+  try { receipt = JSON.parse((await read(join(container, 'receipt.json'), 16_384)).toString('utf8')) }
+  catch { options.signal?.throwIfAborted(); return fail('package-loader-receipt-invalid') }
   if (receipt.sourceFormat !== undefined && receipt.sourceFormat !== 'archive' && receipt.sourceFormat !== 'directory') fail('package-loader-receipt-invalid')
   const sourceName = packageSourceFilename(receipt)
   const bytes = await read(join(container, sourceName), options.limits?.archiveBytes ?? defaultApplicationArchiveLimits.archiveBytes)
   if (isApplicationDirectorySnapshot(bytes) !== (receipt.sourceFormat === 'directory')) fail('package-loader-receipt-invalid')
   // Local unsigned content has its own identity domain. The exact trusted
   // snapshot identity below prevents removing a signed package's signature.
-  const archive = verifyApplicationPackage(bytes, { ...options, allowUnsignedLocal: receipt.sourceFormat === 'directory' })
+  const archive = consumeApplicationPackage(bytes.buffer, { ...options, allowUnsignedLocal: receipt.sourceFormat === 'directory' })
   if (identityKey(archive.identity) !== identityKey(identity)) fail('package-loader-identity-mismatch')
   if (receipt.schemaVersion !== 1 || identityKey(receipt.identity) !== identityKey(identity) || receipt.archiveDigest !== archive.archiveDigest || receipt.archiveSize !== archive.archiveSize) fail('package-loader-receipt-invalid')
   const expected = new Map(archive.files.map(file => [file.path, { size: file.size, sha256: file.sha256, mode: file.mode }]))
@@ -102,19 +130,21 @@ async function verifyContainer(directory: string, identity: PackageIdentity, opt
   async function tree(path: string, prefix = ''): Promise<void> {
     await directoryAt(path)
     for (const name of await readdir(path)) {
+      options.signal?.throwIfAborted()
       const local = prefix ? `${prefix}/${name}` : name, child = join(path, name), info = await lstat(child)
       if (info.isSymbolicLink()) fail('package-loader-file-unsafe')
       if (info.isDirectory()) { if (![...expected.keys()].some(path => path.startsWith(local + '/'))) fail('package-loader-unindexed-content'); await tree(child, local) }
       else {
         const item = expected.get(local)
         if (!item || !info.isFile() || info.nlink !== 1 || info.size !== item.size || !packageFileModeMatches(info.mode, item.mode)) fail('package-loader-content-changed')
-        if (hash(await read(child, item.size)) !== item.sha256) fail('package-loader-content-changed')
+        if (await checkedFile(child, item.size, fileDigest) !== item.sha256) fail('package-loader-content-changed')
         seen.add(local)
       }
     }
   }
   if (JSON.stringify((await readdir(container)).sort()) !== JSON.stringify(['application', sourceName, 'receipt.json'].sort())) fail('package-loader-unindexed-content')
   const application = join(container, 'application'); await tree(application)
+  options.signal?.throwIfAborted()
   if (seen.size !== expected.size) fail('package-loader-content-missing')
   return Object.freeze({ directory: application, archive })
 }

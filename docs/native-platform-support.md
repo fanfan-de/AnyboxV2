@@ -33,7 +33,7 @@ Worker endpoint 目录在 Windows 使用当前账户与 SYSTEM 的受保护 DACL
 
 Worker CLI 仍是 Harness 应用的 `entrypoints/computer-worker-main`，distribution 只提供兼容命令转交。客户端关闭只结束观察，已经发布的 idle worker 继续运行；启动失败在发布前终止并等待子进程退出，再释放启动协调锁。系统服务进程的直接启动保护继续保留，系统托管 worker 应属于独立停止范围。本次没有加入系统服务安装器、后台服务账户管理或新桌面目录选择器。
 
-完整 Electron 成品会将 JS 放入 ASAR，独立 Node 不能读取其中的 worker 入口及依赖；仅提供 Node 路径并不足以支持该发行形态。监督器按 `computer-tools/dist/platform/native` 进入所属应用的 ASAR 解包资源，但完整桌面仍需独立物理应用副本或受信角色启动适配，不能由本轮源码 Web/独立包测试推定可用。
+[Linux 自包含宿主](desktop-packaging.md#linux-自包含预览)将受信引导入口放入 ASAR，把独立 Node 和宿主代码放在物理目录。后装应用及工具依赖也保存在磁盘上，Node 可按固定入口启动 worker。旧 macOS 全量 Forge 组合仍将应用 JS 放入 ASAR，独立 Node 路径不足以使其直接读取归档代码。Windows 工具后端与通用宿主进程启动适配分别验收。
 
 ## 与宿主包管理的区别
 

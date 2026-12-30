@@ -45,7 +45,7 @@ test('Personal Agent owns all browser assets and declares independent client, ex
   assert.equal(metadata.dependencies['@anybox/app-harness'], undefined)
   assert.equal(metadata.dependencies['@anybox/host'], undefined)
   assert.equal(recipe.lifecycleVersion, 1)
-  assert.deepEqual(Object.keys(recipe.entries).sort(), ['client', 'computerWorker', 'execution'])
+  assert.deepEqual(Object.keys(recipe.entries).sort(), ['client', 'execution', 'worker'])
   await Promise.all(Object.values(recipe.entries).map(file => readFile(new URL('../' + file, import.meta.url))))
   await verifyWebAssets(createApplicationCatalog([registration], shellAssets))
 

@@ -34,7 +34,7 @@ import { workerAttachmentsServiceKey } from './worker-attachments.js'
 import type { WorkerAttachmentsPort } from './worker-attachments.js'
 import { computerWorkerServiceKey, workerError } from './worker-port.js'
 import { workerBuildId, workerRuntimeHealth } from './worker-runtime.js'
-import type { ComputerWorkerPort, WorkerAuthorization, WorkerSubmission, WorkerOperation, WorkerImage } from './worker-port.js'
+import type { ComputerWorkerExecutor, WorkerAuthorization, WorkerSubmission, WorkerOperation, WorkerImage } from './worker-port.js'
 
 const migrations: readonly StorageMigration[] = [{ version: 1, up(tx) {
   tx.execute('CREATE TABLE computer_worker_runs (run_id TEXT PRIMARY KEY, owner_epoch INTEGER NOT NULL, binding_json TEXT, image_input INTEGER NOT NULL DEFAULT 0, closed INTEGER NOT NULL DEFAULT 0, has_processes INTEGER NOT NULL DEFAULT 0, uncertain INTEGER NOT NULL DEFAULT 0, cancelled INTEGER NOT NULL DEFAULT 0, cleanup_json TEXT)')
@@ -306,7 +306,7 @@ export function createComputerWorkerExecutorComponent(identity: { readonly worke
       }
       const unsubscribe = attachments.onChanged((attachment, change) => attachment.state === 'revoked' || change === 'permissions' ? revokeRuns(attachment.attachmentId) : undefined)
       ctx.effect(() => () => unsubscribe(), 'stop observing attachment revocations')
-      const service: ComputerWorkerPort = {
+      const service: ComputerWorkerExecutor = {
         info: async () => ({ ...identity, platform: process.platform, architecture: process.arch, toolManifest,
           ...(workerBuildId === undefined ? {} : { buildId: workerBuildId }), runtime: workerRuntimeHealth(bundled) }),
         claimRun(input) {
@@ -432,6 +432,19 @@ export function createComputerWorkerExecutorComponent(identity: { readonly worke
           pendingQueries.add(pending)
           void done.finally(() => pendingQueries.delete(pending)).catch(() => {})
           return done
+        },
+        prepareIdleStop(expectedBootId) {
+          return db.read(reader => {
+            assertOpen()
+            if (identity.bootId !== expectedBootId) throw workerError('worker-instance-replaced')
+            // Serialize this check with claim/submit and close admission before leaving the read.
+            if (pendingQueries.size || scopes.size || active.size || running.size ||
+              reader.get('SELECT 1 FROM computer_worker_runs WHERE closed = 0 LIMIT 1') ||
+              reader.get("SELECT 1 FROM computer_worker_operations WHERE state IN ('accepted','queued','starting','running') LIMIT 1")) {
+              throw workerError('worker-busy')
+            }
+            accepting = false
+          })
         },
         async shutdown() {
           accepting = false; queries.abort(workerError('worker-closing'))

@@ -78,6 +78,10 @@ export interface ComputerWorkerPort {
   /** Explicit application shutdown, separate from closing the local proxy observer. */
   shutdown(): Promise<void>
 }
+/** Only the physical worker owns the local idle-stop gate. Remote attachments cannot invoke it. */
+export interface ComputerWorkerExecutor extends ComputerWorkerPort {
+  prepareIdleStop(expectedBootId: string): Promise<void>
+}
 /** Device-owner control of the worker's own attachments, reachable only over the loopback bootstrap. */
 export interface LocalComputerWorkerControl {
   listAttachments(signal?: AbortSignal): Promise<readonly JsonValue[]>
@@ -89,7 +93,7 @@ export interface ComputerWorkerOptions {
   readonly directory: string
   readonly executable?: string
   /** Package lifecycle adapter; the application retains endpoint and startup coordination. */
-  readonly launch?: (directory: string) => Promise<void>
+  readonly launch?: (directory: string, signal: AbortSignal) => Promise<void>
   readonly startupTimeoutMs?: number
   readonly requestTimeoutMs?: number
   /** Management observers never start a worker implicitly. Execution clients retain demand startup. */

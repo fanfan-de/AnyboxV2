@@ -2,20 +2,20 @@
 
 [文档首页](README.md) · [宿主与应用边界](harness-module-boundary.md) · [harness server 部署](harness-server-deployment.md)
 
-本项目统一使用以下三层名称。`server` 表达服务端职责，本地设备上的服务端也称为 harness server。
+[统一宿主](runtime-roles-and-distribution.md)沿用以下产品与服务名称。Anybox Host 指任一设备上的通用应用宿主。“客户端”“执行端”描述应用职责或既有运行入口，不给整台设备分类。本机运行的 Harness 服务端仍称为 harness server。
 
 | 名称 | 定位 | 当前实现 |
 | --- | --- | --- |
-| **Anybox** | 外层宿主产品，承载受信应用，管理目录、生命周期、访问、HTTP 分派和前端外壳 | `packages/host/src/`；正式组合及进程入口在 `packages/distribution/src/entrypoints/` |
+| **Anybox** | 通用应用平台，管理本机应用的安装、版本和运行，按需承载界面 | `packages/host/src/`；正式组合及进程入口在 `packages/distribution/src/entrypoints/` |
 | **Anybox Harness** | Anybox 内的 Agent 产品，包含项目与会话工作区、客户端连接和服务端执行能力 | `packages/app-harness/src/`；稳定应用 ID 为 `agent` |
 | **harness server** | Anybox Harness 的通用服务端核心，可部署在本地设备或远端服务器 | `server.ts`、`server-runtime.ts`、`server-config.ts`、`server-models.ts`、`core/` 和 `http/` |
-| **Anybox Harness 客户端** | 产品的同源网关、目录选择和浏览器工作区；执行设备连接与凭据归各应用私有实现，随应用装配和清理 | 应用的 `client/`、`web/` 和 `packages/app-harness/web/`；运行在独立客户端进程及浏览器中 |
+| **Anybox Harness 客户端** | 产品的同源网关、目录选择和浏览器工作区；执行设备连接与凭据归各应用私有实现，随应用装配和清理 | 应用的 `client/`、`web/` 和 `packages/app-harness/web/`；可独立运行，也可在 `web:local` 中与服务端共用进程 |
 
 Anybox Harness 是完整产品名。描述一次部署、执行设备上的 API、模型与工具资源、持久会话或 Run 时使用 harness server；描述界面和连接管理时使用 Anybox Harness 或 Anybox Harness 客户端。Claude Agent 也是完整产品名：它的界面与文案不出现“Claude Code”字样（提示用户运行 `claude` 命令除外），可使用“Powered by Claude”；它的线程就是 Claude 环境自己的会话。Agent、Session、Run、RunRuntime、Models 等领域名称继续表达各自职责。
 
 ## 文件、标识与命令
 
-当前宿主源码位于 `packages/host/src/`，产品目录短名保留 `harness`；D0a Package 边界见[最小宿主与应用包设计](application-packages-design.md)，源码迁移不改变下述产品名称和稳定身份。默认服务端组合入口位于 `packages/distribution/src/composition/harness-server.ts`，配置、装配与模型接入使用 `server-config.ts`、`server-runtime.ts`、`server-models.ts`；CLI 入口为 `packages/distribution/src/entrypoints/harness-server-main.ts`。产品和客户端文件继续使用 `harness-*` 表达所属产品，例如 `harness-client.ts`；通用宿主的 `execution.ts` 仍表达可承载不同应用的执行宿主。
+当前宿主源码位于 `packages/host/src/`，产品目录短名保留 `harness`；D0a Package 边界见[最小宿主与应用包设计](application-packages-design.md)，源码迁移不改变下述产品名称和稳定身份。默认服务端组合入口位于 `packages/distribution/src/composition/harness-server.ts`，配置、装配与模型接入使用 `server-config.ts`、`server-runtime.ts`、`server-models.ts`；CLI 入口为 `packages/distribution/src/entrypoints/harness-server-main.ts`。产品和客户端文件继续使用 `harness-*` 表达所属产品，例如 `harness-client.ts`；宿主的 `client.ts`、`execution.ts` 仍是可承载不同应用的兼容入口。
 
 服务端类型、工厂和核心安装入口使用 `HarnessServer*`、`createHarnessServer*`、`installHarnessServer*`，例如 `HarnessServerApi`、`createHarnessServer` 和 `installHarnessServerCore`。核心安装句柄通过 `api` 暴露服务端 API。客户端标识 `HarnessClient`、`HarnessGateway` 表达产品内部的客户端职责。`RunHost` 是协议 Loop 使用的运行操作契约，不表示部署宿主，不因产品改名而改写。
 
