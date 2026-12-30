@@ -13,6 +13,18 @@ export interface ApplicationPackageChannelContext {
   readonly appId: string
 }
 
+/** Optional setupServer export of a verified execution entry. Only non-secret
+ * construction data and operator diagnostics may cross this boundary. */
+export type ApplicationServerSetup = (input: {
+  readonly directory: string
+  readonly databasePath: string
+  readonly publicUrl: string
+  readonly signal: AbortSignal
+}) => Promise<{
+  readonly execution: unknown
+  readonly checks: readonly { readonly id: string; readonly status: 'ok' | 'blocked' | 'unknown'; readonly detail: string }[]
+}>
+
 /** Optional package lifecycle construction context; application business stays application-owned. */
 export interface ApplicationPackageRuntimeContext {
   readonly phase: 'prepare' | 'runtime'

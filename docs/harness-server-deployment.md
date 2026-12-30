@@ -1,10 +1,38 @@
 # harness server 独立部署与多设备连接
 
-[应用模块化分发与按需安装](application-packages-design.md)已确定最小宿主、可选公共能力与具体应用独立安装的方向；SQL 业务存储、设备连接和目录能力按实际消费者选择；客户端服务、harness server 与 Computer worker 继续遵守[运行角色和生命周期约定](runtime-roles-and-distribution.md)。下文记录当前静态目录的 Node 发行和部署步骤；应用包管理、随包无头运行时及三平台服务管理仍待补齐，现有平台限制继续适用。
+[应用模块化分发与按需安装](application-packages-design.md)已确定最小宿主、可选公共能力与具体应用独立安装的方向；SQL 业务存储、设备连接和目录能力按实际消费者选择；客户端服务、harness server 与 Computer worker 继续遵守[运行角色和生命周期约定](runtime-roles-and-distribution.md)。Linux 最小宿主可使用本地签名包安装后启动执行端。本文也保留静态组合和独立业务服务的部署方式。自包含运行时及三平台正式发行仍待完成。
 
-harness server 是 Anybox Harness 的通用服务端核心，可部署在本地设备或远端服务器。执行端支持 macOS / Linux，要求 Node.js >=22.13.0。命名与客户端边界见 [命名规范](naming.md)。每台设备独立运行一个应用宿主，在同一个根上按 Anybox Harness 打开目标装配内部 Models、Prompt 和 Agent 能力，并独立保存配置、业务数据库与附件目录。本机客户端拥有独立 `client.sqlite` 与系统凭据命名空间，不需要本机 harness server 在线。
+harness server 是 Anybox Harness 的通用服务端核心，可部署在本地设备或远端服务器。静态组合执行端支持 macOS / Linux，要求 Node.js >=22.13.0。命名与客户端边界见 [命名规范](naming.md)。每台设备独立运行一个应用宿主，在同一个根上按 Anybox Harness 打开目标装配内部 Models、Prompt 和 Agent 能力，并独立保存配置、业务数据库与附件目录。本机客户端拥有独立 `client.sqlite` 与系统凭据命名空间，不需要本机 harness server 在线。
 
-D1.2 的最小宿主与完整 `.anybox-app` 构建、离线验证命令见[产物手册](modules/package-management/archives.md)。它们不替换下文当前组合发行，也不在验证时启动 harness server；应用安装和受控生效仍待 D1.3/D1.4。
+## 用空宿主部署到无桌面的 Linux
+
+首轮使用[独立发行物](modules/package-management/archives.md#构建与使用)。服务器需要 Node ≥22.15、systemd 用户服务和可用的用户 D-Bus。支持一个服务目录运行一个已安装应用的执行端，无需源码、npm 安装、图形会话或客户端进程。桌面端和执行端的运行方式相互独立。
+
+**安装和配置。** 将匹配平台的 `host/`、签名应用包和已独立核对发布者公钥及别名的信任策略放在固定发行目录。示例从该目录执行，使用全新私有数据目录，信任策略需保留。按实际文件名替换版本和架构。
+
+```sh
+umask 077
+root="$HOME/.local/share/Anybox/primary"
+trust="$PWD/publisher-policy.example.json"
+anybox() { node "$PWD/host/anybox.mjs" "$@"; }
+anybox install agent-0.1.17-linux-x64.anybox-app --directory "$root" --trust "$trust" --request-id first-install
+anybox server setup --directory "$root" --app agent --trust "$trust" --port 3001
+```
+
+宿主只监听 `127.0.0.1`。同机反向代理已就绪时，可在 setup 传入 `--url https://agent.example.com` 检查外部地址，代理要求见[HTTPS 和进程服务](#https-和进程服务)。首次启动前地址可能尚无响应。查看 [Harness 检查结果](modules/web/harness-http.md#无界面服务器的安装检查)，特别注意默认凭据集合是否锁定。仅有进程或开机启动成功，不能证明模型密钥可用。密钥由应用写入系统 Vault，禁止写入命令行、服务文件或配置文件。
+
+**授权和启动。** 在停服时运行下列授权命令，标准输出只显示一次设备令牌，标准错误输出实例与设备 ID。仅在私有终端查看或直接传给受信客户端，避免录屏、日志和重定向到文件。每台设备使用不同名称。已运行时可通过[访问令牌管理](#令牌管理与恢复)增发、撤销。
+
+```sh
+anybox server issue-token --directory "$root" --name laptop
+anybox server start --directory "$root"
+anybox server enable --directory "$root"
+anybox server status --directory "$root"
+```
+
+在桌面 Harness 的「添加连接」中填写 HTTPS 地址并完成设备授权。也可在本地电脑使用 `ssh -NT -L 127.0.0.1:13001:127.0.0.1:3001 user@server`，连接 `http://127.0.0.1:13001`。重启后用同一设备和会话再次调用模型。需在无人登录时运行的机器还要确认服务账户的 Linger 和凭据库可用，宿主不替管理员更改这两项设置。
+
+**维护。** 将上述动作替换为 `stop`、`restart` 或 `disable`。开机设置与当前启停分开。前台调试可用 `anybox server run --directory "$root"`，先停掉同目录后台服务。安装或修改设置前也要停服。注册库独占、启动恢复和适用边界见[无界面执行端](modules/package-management/registry.md#无界面执行端)。
 
 ## 只运行一个应用的业务服务
 

@@ -112,3 +112,14 @@ D1.4 的 [package-activation-ledger.test.mjs](../../../packages/host/tests/packa
 D1.3 的 [package-install-ledger.test.mjs](../../../packages/host/tests/package-install-ledger.test.mjs) 另覆盖预身份接收、v1→v2 保留迁移、绑定与原子安装、锚历史、重复导入、应用修订及文件任务恢复；文件效果与准备进程的测试入口见[安装组件](installation.md#测试入口)。
 
 另在真实 macOS Node 与 Electron utility process 间验证同一 usage 的占用：Node 子进程持锁时，Electron 管理者关闭重开后仍不能确认退出；实际释放并退出后才确认，旧凭证不可重新获取。范围与版本见[阶段记录](../../harness-server-plan.md#d11-安装事实与操作账本2026-10-17)，不扩大为签名成品或其他平台验收。
+
+## 无界面执行端
+
+[服务器命令](../../../packages/host/src/package-management/server-command.ts)是最小宿主的本机管理入口，[部署示例](../../harness-server-deployment.md#用空宿主部署到无桌面的-linux)使用同一安装目录。每个服务目录固定一个执行应用。运行进程在唯一 Nya 根内持有注册库和执行宿主，使用独立 SQLite 服务键。没有客户端进程、管理网页或远程安装接口。安装、配置、离线授权和前台运行互斥，冲突时报 `occupied`。
+
+- `server setup` 按应用 ID 查找已安装的执行入口。首次仅在无在用版本、无未完成生效批次时选择待生效包。宿主核验包、能力和使用凭证后调用应用导出的 [ApplicationServerSetup](../../../packages/application-api/src/node.ts)，不接受任意模块路径。非秘密配置与精确版本身份原子写入根下的 `server.json`，应用数据位于 `server-<appId>/`。重新配置保留未指定的端口、外部地址和策略路径。首次设置失败可能已选中版本，未生成配置时不能运行，可显式修正参数再设置。
+- `server run` 只加载配置固定、注册库仍选中的版本。服务重启不接受待更新包，也不接管桌面批次。安装记录停在选中阶段时，只有已确认由所有者重启引起的恢复才可继续。执行服务和应用实际运行、角色报告就绪后才完成该安装操作。已导入的代码持有使用锁直到进程退出，下次取得唯一写入权时按物理锁核对退出。独立工具入口沿用包内声明及精确版本凭证，未调用不启动。
+- `server issue-token` 只在本机停服时打开同一执行数据库与宿主访问服务，拒绝重复有效设备名。首次授权后如丢失输出，可用另一个名称授权并撤销原设备。授权不会打开应用。
+- [Linux 服务适配](../../../packages/host/src/package-management/server-service.ts)使用真实目录生成用户单元名，锁定 Node 与宿主入口的绝对路径。单元使用 `Type=notify`，应用就绪后通知 systemd。拒绝覆盖外部或手改的单元。停止先关闭准入、等待已接受的启动，再释放根和等待 HTTP 退出。清理失败不会报告成功。取消管理命令只停止本次观察，请用 status 核对已提交的系统任务。该单元按控制组停止进程，未提供独立工具单元的跨重启续接保证。
+
+[首次安装和重启测试](../../../packages/host/tests/server-command.test.mjs)与[用户服务测试](../../../packages/host/tests/server-service.test.mjs)覆盖配置失败重试、执行端独立启动、排他所有权、身份复用和命令中断。

@@ -29,6 +29,9 @@ const usage = `Usage: anybox-host [serve]
        anybox-host apply --endpoint <loopback-origin> --request-id <id> [--app <appId>]
        anybox-host uninstall <appId> --endpoint <loopback-origin> --request-id <id>
        anybox-host activation <id> --endpoint <loopback-origin> [--action inspect|resume|cancel]
+       anybox-host server setup --directory <root> --app <id> [--port <port>] [--url <https-origin>] [--trust <policy>]
+       anybox-host server issue-token --directory <root> --name <device>
+       anybox-host server run|start|stop|restart|status|enable|disable --directory <root>
 
 serve   Start the managed lifecycle host. Configure ANYBOX_CLIENT_DATABASE,
         ANYBOX_APPLICATION_DIRECTORY, ANYBOX_APPLICATION_TRUST and ANYBOX_WEB_PORT.
@@ -41,10 +44,17 @@ install Snapshot a folder or optional ZIP; installation remains pending until ap
 recover Resume retains stored local trust; signed package recovery requires --trust.
 apply   Activate through the running manager, preserving role/page guards and origin.
 uninstall Remove installed code through the running manager; application data is preserved.
+server  Configure one installed execution app per offline root. Run in the foreground
+        or use Linux systemd --user. Issue device access only while stopped.
 `
 
 export async function main(args: readonly string[] = process.argv.slice(2)): Promise<void> {
   if (args.length === 1 && ['--help', '-h'].includes(args[0]!)) { process.stdout.write(usage); return }
+  if (args[0] === 'server') {
+    const { runServerCommand } = await import('./package-management/server-command.js')
+    process.exitCode = await runServerCommand(args.slice(1))
+    return
+  }
   if (args[0] === 'verify') {
     const { verifyCommand } = await import('./package-management/verify-command.js')
     await verifyCommand(args.slice(1))

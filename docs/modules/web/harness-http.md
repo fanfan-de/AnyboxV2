@@ -22,6 +22,17 @@ Effect 停止新业务，取消并等待受管资源请求和 SSE、释放目录
 
 验证：`tests/application-optional-capabilities.test.mjs` 覆盖可选目录的显式禁用与跨版本隔离；`harness-server-http.test.mjs`、`remote-harness-server.test.mjs`、`products-api.test.mjs`、`products-host.test.mjs`，根入口 npm run check。
 
+## 无界面服务器的安装检查
+
+已安装应用的[执行入口](../../../packages/app-harness/src/package/execution.ts)导出 [`setupServer`](../../../packages/app-harness/src/package/server-setup.ts)。宿主显式调用时，Harness 按宿主提供的执行数据库路径和应用私有目录生成执行配置。私有目录内分别保存图片和 Models 配置、旧库及目录缓存。[系统凭据库](../models/vault.md)的命名空间由该目录的绝对路径稳定派生。更换目录会改变命名空间，迁移时须核对凭据。安装检查本身不启动应用、不写业务数据。
+
+| 检查 | 结果含义 |
+| --- | --- |
+| `endpoint` | 接受 HTTPS 根地址，只有显式 `127.0.0.1` 或 `[::1]` 允许 HTTP。向该地址发送一次不带凭据的 `HEAD /api/v1/instance`，不跟随重定向。401 只表明未授权请求被拒绝，须经设备配对确认实例。未收到响应时应在启动后检查监听地址、代理和证书。 |
+| `vault` | Linux 通过 `busctl` 查询当前用户 Secret Service 的默认集合及其锁定状态，不激活服务、解锁或读取条目。集合锁定、缺失或服务不可用时检查受阻。缺少检测工具时报告未知。即使集合未锁定，也须另行验证服务账户能在无人登录重启后完成模型调用。 |
+
+[配置检查测试](../../../packages/app-harness/tests/server-setup.test.mjs)覆盖地址限制、配置信息隔离、锁定和缺失状态、重定向拒绝及请求取消。
+
 ## API：项目、会话与 Run
 
 以下路径统一以 `/api/v1/apps/agent` 为前缀（旧 `/api/v1` 为兼容别名），动态 ID 经 URL 编解码。

@@ -2,7 +2,7 @@ import { createPublicKey } from 'node:crypto'
 import { isAbsolute, relative, resolve, sep } from 'node:path'
 import { lstatSync, realpathSync } from 'node:fs'
 import { satisfies } from 'semver'
-import type { ApplicationAsset, ApplicationPackageRuntimeContext, ApplicationRegistration as RegistrationDeclaration } from '@anybox/application-api/node'
+import type { ApplicationAsset, ApplicationPackageRuntimeContext, ApplicationServerSetup, ApplicationRegistration as RegistrationDeclaration } from '@anybox/application-api/node'
 import type { ApplicationRegistration } from '@anybox/application-api/nya'
 import { createApplicationCatalog } from '../applications/registration.js'
 import { captureCommand, identityKey } from './domain.js'
@@ -22,6 +22,8 @@ export interface InstalledApplicationLoaderOptions {
   readonly trustedAliases?: PackageAliasPolicies
   /** Application-owned construction data, opaque to the host lifecycle loader. */
   readonly roleConfig?: Readonly<Record<string, unknown>>
+  /** Only an explicit, offline administrator command may invoke the selected entry's setup. */
+  readonly configureServer?: (setup: ApplicationServerSetup) => Promise<unknown>
   /** Generic launch reservation is scoped by this loader to one signed package identity. */
   readonly startRole?: (identity: PackageIdentity, input: { readonly role: 'computer-worker'; readonly args: readonly string[]; readonly ownership: 'independent' }) => Promise<void>
   /** Private transport supplied only by the trusted role owner; identity is fixed by this loader. */
@@ -135,6 +137,7 @@ export async function loadInstalledApplicationCatalog(options: InstalledApplicat
   const roleConfig = { ...options.roleConfig }, existing = [...(options.existingApplications ?? [])], commonAssets = [...(options.commonAssets ?? [])]
   const { credential, snapshot } = await claimUse(options)
   if (snapshot.role !== 'client' && snapshot.role !== 'execution' && snapshot.role !== 'web') fail('package-loader-role-invalid')
+  if (options.configureServer && (snapshot.role !== 'execution' || snapshot.entries.length !== 1)) fail('package-loader-role-invalid')
   const applications: ApplicationRegistration[] = [], roleGates: { close(): Promise<void> }[] = []
   const referenced = new Set(snapshot.entries.map(entry => identityKey(entry.package)))
   for (const capability of snapshot.capabilities) if (capability.package && !referenced.has(identityKey(capability.package))) {
@@ -189,6 +192,10 @@ export async function loadInstalledApplicationCatalog(options: InstalledApplicat
           if (requested !== 'computer-worker' || command.ownership !== 'independent' || !Array.isArray(command.args) || command.args.length > 1024 || command.args.some(value => typeof value !== 'string' || value.includes('\0')) || Buffer.byteLength(JSON.stringify(command.args)) > 65_536) fail('package-role-invalid-input')
           return startRole(archive.identity, Object.freeze({ role: requested, ownership: command.ownership, args: Object.freeze([...command.args]) }))
         } } : {}) })
+      if (options.configureServer) {
+        if (typeof module.setupServer !== 'function') fail('server-setup-unavailable')
+        roleConfig[archive.manifest.appId] = await options.configureServer(module.setupServer as ApplicationServerSetup)
+      }
       registration = await module.createRegistration(context, roleConfig[archive.manifest.appId]) as ApplicationRegistration
       checkRegistration(archive, role, registration, directory, web, aliases)
       if (!registration.createRuntime && entry.desiredEnabled !== undefined) fail('package-loader-interface-target-invalid')
