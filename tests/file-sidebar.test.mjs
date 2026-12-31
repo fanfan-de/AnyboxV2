@@ -15,7 +15,19 @@ const preview = (selection, text = '<script>plain text</script>') => ({ path: se
 // This fixture implements only the DOM operations used by the sidebar, including event bubbling.
 function documentFixture() {
   const document = { activeElement: undefined }
-  const match = (node, selector) => selector.startsWith('#') ? node.id === selector.slice(1)
+  const popovers = new Set()
+  function toggle(node, open) {
+    if (open === popovers.has(node)) return
+    const newState = open ? 'open' : 'closed'
+    node.dispatch('beforetoggle', { newState, bubbles: false })
+    if (open) {
+      for (const active of popovers) if (!active.contains(node)) active.hidePopover()
+      popovers.add(node)
+    } else popovers.delete(node)
+    queueMicrotask(() => { if (open === popovers.has(node)) node.dispatch('toggle', { newState, bubbles: false }) })
+  }
+  const match = (node, selector) => selector === ':popover-open' ? popovers.has(node)
+    : selector.startsWith('#') ? node.id === selector.slice(1)
     : selector.startsWith('.') ? node.className.split(/\s+/).includes(selector.slice(1))
     : selector.startsWith('[data-') ? selector.slice(6, -1).replace(/-([a-z])/g, (_, letter) => letter.toUpperCase()) in node.dataset
     : node.tagName === selector.toLowerCase()
@@ -24,22 +36,39 @@ function documentFixture() {
     const node = {
       ownerDocument: document, tagName, className: '', dataset: {}, children: [], parentElement: undefined,
       attributes: {}, listeners: new Map(), style: { values: {}, setProperty(name, value) { this.values[name] = value } }, scrollTop: 0, scrollLeft: 0, value: '', hidden: false, disabled: false,
-      width: 600, getBoundingClientRect() { return { width: this.width } },
+      width: 600, getBoundingClientRect() { return { width: this.width, height: 40, left: 0, right: this.width, top: 0, bottom: 40 } },
       setPointerCapture(id) { this.pointerId = id }, releasePointerCapture() { delete this.pointerId },
       classList: { add(name) { this.toggle(name, true) }, toggle(name, force) { const values = new Set(node.className.split(/\s+/).filter(Boolean)); if (force ?? !values.has(name)) values.add(name); else values.delete(name); node.className = [...values].join(' ') }, contains(name) { return node.className.split(/\s+/).includes(name) } },
-      setAttribute(name, value) { this.attributes[name] = value }, getAttribute(name) { return this.attributes[name] }, removeAttribute(name) { delete this.attributes[name] },
+      setAttribute(name, value) { this.attributes[name] = value }, getAttribute(name) { return this.attributes[name] },
+      removeAttribute(name) { delete this.attributes[name]; if (name === 'popover') this.hidePopover() },
       append(...children) { for (const child of children) { child.remove(); child.parentElement = this; this.children.push(child) } },
       prepend(child) { child.remove(); child.parentElement = this; this.children.unshift(child) },
       insertBefore(child, target) { child.remove(); const index = this.children.indexOf(target); child.parentElement = this; if (index < 0) this.children.push(child); else this.children.splice(index, 0, child) },
       replaceChildren(...children) { for (const child of this.children) child.parentElement = undefined; this.children = []; ownText = ''; this.append(...children) },
       remove() { if (this.parentElement) this.parentElement.children = this.parentElement.children.filter(child => child !== this); this.parentElement = undefined },
       contains(child) { return child === this || this.children.some(node => node.contains(child)) },
+      matches(selector) { return match(this, selector) },
       closest(selector) { return match(this, selector) ? this : this.parentElement?.closest(selector) },
       querySelectorAll(selector) { return this.children.flatMap(child => [...(match(child, selector) ? [child] : []), ...child.querySelectorAll(selector)]) },
       querySelector(selector) { return this.querySelectorAll(selector)[0] },
       addEventListener(type, callback, options) { const list = this.listeners.get(type) ?? []; list.push({ callback, signal: options?.signal }); this.listeners.set(type, list) },
-      dispatch(type, extra = {}) { const event = { type, target: this, preventDefault() {}, ...extra }; for (let current = this; current; current = current.parentElement) for (const listener of current.listeners.get(type) ?? []) if (!listener.signal?.aborted) listener.callback(event) },
-      click() { if (!this.disabled) this.dispatch('click') }, focus() { document.activeElement = this },
+      dispatch(type, extra = {}) {
+        const event = { type, target: this, preventDefault() { this.defaultPrevented = true }, stopPropagation() { this.stopped = true }, ...extra }
+        const path = []
+        for (let current = this; current; current = current.parentElement) path.push(current)
+        for (const current of path) {
+          for (const listener of current.listeners.get(type) ?? []) if (!listener.signal?.aborted) listener.callback(event)
+          if (event.stopped || event.bubbles === false) break
+        }
+        return event
+      },
+      showPopover() { toggle(this, true) }, hidePopover() { toggle(this, false) },
+      click() {
+        if (this.disabled || this.dispatch('click').defaultPrevented) return
+        const target = this.popoverTargetElement
+        if (target) toggle(target, !popovers.has(target))
+      },
+      focus() { document.activeElement = this },
     }
     Object.defineProperty(node, 'textContent', { get: () => ownText + node.children.map(child => child.textContent).join(''), set(value) { ownText = String(value); for (const child of node.children) child.parentElement = undefined; node.children = [] } })
     return node
@@ -50,6 +79,8 @@ function documentFixture() {
 }
 function fixture({ read, treeApi, session = {}, projectLabel, messageFor = error => error.message } = {}) {
   const dom = documentFixture(), changed = [], requests = [], applied = [], treeRequests = []
+  const toolbar = dom.document.createElement('div'), content = dom.document.createElement('div')
+  dom.container.append(toolbar, content)
   const state = { session: { id: 'a', projectId: 'p-a', historyMode: 'native-local-v1', ...session }, position: { viewNodeId: null }, draft: '', files: [], loading: false, busy: false }
   const controller = {
     snapshot: () => state,
@@ -63,13 +94,13 @@ function fixture({ read, treeApi, session = {}, projectLabel, messageFor = error
       return true
     },
   }
-  const sidebar = createFileSidebar(dom.container, { api: async (url, body, signal) => {
+  const sidebar = createFileSidebar(content, { toolbar, api: async (url, body, signal) => {
     treeRequests.push({ url, body, signal })
     if (treeApi) return treeApi(url, body, signal)
     if (url.endsWith('/open')) return { cursorId: 'tree', page: 0, path: body.path, entries: [], nextPage: null }
   }, projectLabel, messageFor, changed: (sessionId, value) => changed.push({ sessionId, value: JSON.parse(JSON.stringify(value)) }) })
   sidebar.setSession(ref('a'), controller)
-  return { ...dom, sidebar, controller, state, changed, requests, applied, treeRequests,
+  return { ...dom, toolbar, content, sidebar, controller, state, changed, requests, applied, treeRequests,
     open: (kind, item, extra = {}) => sidebar.open({ ref: ref('a'), parentNodeId: state.position.viewNodeId, kind, item, ...extra }) }
 }
 
@@ -118,6 +149,82 @@ test('composer history and draft previews never capture an unrelated active ment
   }
 })
 
+test('the file toolbar sits outside the reader and refreshing its directory does not replace the preview', async t => {
+  const f = fixture({ projectLabel: () => '设备 A · 工作区' })
+  t.after(() => f.sidebar.dispose())
+  f.open('current', { id: 'ts', selection: { kind: 'project-file', path: 'src/a.ts' } })
+  await tick()
+  assert.ok(f.toolbar.querySelector('.file-preview-toolbar'))
+  assert.ok(f.toolbar.querySelector('.file-picker-trigger'))
+  assert.ok(f.content.querySelector('.file-preview-body'))
+  assert.match(f.toolbar.querySelector('.file-picker-trigger').title, /设备 A · 工作区.*src\/a\.ts/)
+  const refresh = f.content.querySelector('.file-tree-filter').querySelector('button')
+  assert.equal(refresh.getAttribute('aria-label'), '刷新项目文件树')
+  refresh.click(); await tick()
+  assert.equal(f.treeRequests.filter(request => request.url.endsWith('/open')).length, 2)
+  assert.equal(f.requests.length, 1)
+  assert.equal(f.content.querySelector('.file-preview-text').textContent, '<script>plain text</script>')
+})
+
+test('the file picker moves focus without changing previews, supports Escape and restores focus on selection', async t => {
+  const f = fixture()
+  t.after(() => f.sidebar.dispose())
+  for (const path of ['src/index.ts', 'tests/index.ts']) {
+    f.open('current', { id: path, selection: { kind: 'project-file', path } })
+    await tick()
+  }
+  const trigger = f.toolbar.querySelector('.file-picker-trigger'), tabs = f.toolbar.querySelector('.file-tabs')
+  const selected = f.sidebar.snapshot().activeTabId
+  assert.equal(trigger.getAttribute('aria-expanded'), 'false')
+  trigger.dispatch('keydown', { key: 'ArrowDown' }); await tick()
+  assert.equal(trigger.getAttribute('aria-expanded'), 'true')
+  assert.ok(tabs.matches(':popover-open'))
+  const [first, second] = tabs.querySelectorAll('.file-tab')
+  assert.match(first.getAttribute('aria-label'), /src\/index\.ts/)
+  assert.match(second.getAttribute('aria-label'), /tests\/index\.ts/)
+  assert.equal(f.document.activeElement, second)
+  second.dispatch('keydown', { key: 'ArrowUp' })
+  assert.equal(f.document.activeElement, first)
+  assert.equal(f.sidebar.snapshot().activeTabId, selected)
+  first.dispatch('keydown', { key: 'Escape' })
+  assert.equal(trigger.getAttribute('aria-expanded'), 'false')
+  assert.equal(f.document.activeElement, trigger)
+  assert.equal(f.requests.length, 2)
+  trigger.click(); await tick()
+  trigger.focus()
+  const escape = trigger.dispatch('keydown', { key: 'Escape' })
+  assert.ok(escape.stopped, 'Escape on the trigger closes the menu before the outer drawer')
+  assert.equal(tabs.matches(':popover-open'), false)
+  trigger.click(); await tick()
+  tabs.querySelector('.file-tab').click(); await tick()
+  assert.equal(tabs.matches(':popover-open'), false)
+  assert.equal(f.document.activeElement, trigger)
+  assert.equal(f.sidebar.snapshot().activeTabId, f.sidebar.snapshot().tabs[0].id)
+  assert.match(trigger.title, /src\/index\.ts/)
+})
+
+test('toolbar popovers are transient when the panel hides or changes sessions', async t => {
+  const f = fixture()
+  t.after(() => f.sidebar.dispose())
+  f.open('current', { id: 'ts', selection: { kind: 'project-file', path: 'src/a.ts' } })
+  await tick()
+  const trigger = f.toolbar.querySelector('.file-more-trigger'), menu = f.toolbar.querySelector('.file-more-popover')
+  trigger.click(); await tick()
+  assert.ok(menu.matches(':popover-open'))
+  assert.ok(menu.querySelector('.file-preview-range'))
+  f.sidebar.setVisible(false)
+  assert.equal(trigger.getAttribute('aria-expanded'), 'false')
+  f.sidebar.setVisible(true); await tick()
+  assert.equal(menu.matches(':popover-open'), false)
+  assert.equal(f.sidebar.snapshot().tabs.length, 1)
+  const picker = f.toolbar.querySelector('.file-picker-trigger')
+  picker.click(); await tick()
+  assert.equal(picker.getAttribute('aria-expanded'), 'true')
+  f.sidebar.setSession(ref('b'), { ...f.controller })
+  assert.equal(picker.getAttribute('aria-expanded'), 'false')
+  assert.equal(f.toolbar.querySelectorAll('.file-tab').length, 0)
+})
+
 test('same current file deduplicates, snapshot purposes stay separate, and closing the active tab returns focus', async () => {
   const f = fixture()
   try {
@@ -126,13 +233,21 @@ test('same current file deduplicates, snapshot purposes stay separate, and closi
     const original = { id: 'draft', file, selection: { kind: 'snapshot', snapshotId: file.snapshotId } }
     f.state.files = [original]; f.open('history', original); f.open('draft', original)
     await tick(); assert.equal(f.sidebar.snapshot().tabs.length, 3)
-    const tabs = f.container.querySelectorAll('.file-tab')
-    f.container.querySelectorAll('.file-tab-close').at(-1).click()
+    assert.match(f.toolbar.querySelector('.file-picker-trigger').textContent, /已固定快照/)
+    f.toolbar.querySelector('.file-picker-trigger').click(); await tick()
+    const tabs = f.toolbar.querySelectorAll('.file-tab')
+    f.toolbar.querySelectorAll('.file-tab-close').at(-1).click()
     await tick()
     assert.equal(f.sidebar.snapshot().tabs.length, 2)
+    assert.match(f.toolbar.querySelector('.file-picker-trigger').textContent, /发送时快照/)
     assert.equal(f.document.activeElement.getAttribute('aria-selected'), 'true')
     assert.equal(f.container.querySelector('.file-preview-text').textContent, 'immutable bytes')
     assert.equal(tabs.length, 3)
+    f.toolbar.querySelector('.file-tab-close').click()
+    f.toolbar.querySelector('.file-tab-close').click()
+    assert.equal(f.toolbar.querySelector('.file-tabs').matches(':popover-open'), false)
+    assert.equal(f.document.activeElement, f.toolbar.querySelector('.file-pathbar-actions').children.at(-1))
+    assert.equal(f.content.querySelector('.file-preview-empty').hidden, false)
   } finally { await f.sidebar.dispose() }
 })
 
@@ -166,24 +281,33 @@ test('clearing a range previews and references the whole file, and current-file 
   try {
     f.open('current', { id: 'range', selection: { kind: 'project-file', path: 'src/a.ts', range: { start: 1, end: 2 } } })
     await tick()
-    const range = f.container.querySelector('.file-preview-range'), [start, end] = range.querySelectorAll('input')
+    const more = f.toolbar.querySelector('.file-more-trigger')
+    more.click(); await tick()
+    const range = f.toolbar.querySelector('.file-preview-range'), [start, end] = range.querySelectorAll('input')
     start.value = '1'; start.dispatch('input'); end.value = '1'; end.dispatch('input'); range.querySelector('button').click()
     await tick()
-    assert.equal(f.container.querySelector('.file-tab').textContent, 'a.ts')
+    assert.equal(more.getAttribute('aria-expanded'), 'false')
+    assert.equal(f.document.activeElement, more)
+    assert.equal(f.container.querySelector('.file-tab').querySelector('span').textContent, 'src/a.ts')
+    assert.equal(f.toolbar.querySelector('.file-tab-context').textContent, 'L1–1')
     assert.match(f.container.querySelector('.file-tab').title, /L1–1/)
     assert.match(f.container.querySelector('.file-tab').getAttribute('aria-label'), /src\/a.ts · L1–1/)
     assert.match(f.container.querySelector('.file-tab-close').getAttribute('aria-label'), /L1–1/)
     assert.equal(f.container.querySelector('.file-preview-heading').title, 'src/a.ts · L1–1')
-    assert.deepEqual(f.container.querySelectorAll('.file-preview-breadcrumb').map(crumb => crumb.textContent), ['项目', 'src', 'a.ts'])
+    assert.deepEqual(f.toolbar.querySelectorAll('.file-preview-breadcrumb').map(crumb => crumb.textContent), ['项目', 'a.ts'])
+    assert.match(f.toolbar.querySelector('.file-picker-trigger').title, /src\/a\.ts · L1–1/)
     assert.match(f.container.querySelector('.file-preview-text').getAttribute('aria-label'), /L1–1/)
     assert.deepEqual(f.sidebar.snapshot().tabs[0].item.selection.range, { start: 1, end: 2 }, 'display ranges do not rewrite the original chip guard')
+    more.click(); await tick()
     start.value = ''; start.dispatch('input'); end.value = ''; end.dispatch('input'); range.querySelector('button').click()
     await tick()
     assert.deepEqual(f.requests.at(-1).selection, { kind: 'project-file', path: 'src/a.ts' })
-    assert.equal(f.container.querySelector('.file-tab').textContent, 'a.ts')
+    assert.equal(f.container.querySelector('.file-tab').textContent, 'src/a.ts')
+    assert.equal(f.toolbar.querySelector('.file-tab-context').hidden, true)
     assert.equal(f.container.querySelector('.file-preview-heading').title, 'src/a.ts · 整文件')
     assert.match(f.container.querySelector('.file-tab-close').getAttribute('aria-label'), /整文件/)
     f.state.position = { viewNodeId: 'next-parent' }; f.sidebar.refresh()
+    more.click(); await tick()
     f.container.querySelector('.file-preview-actions').children.at(-1).click()
     assert.equal(f.applied.at(-1).parentNodeId, 'next-parent')
     assert.deepEqual(f.applied.at(-1).item.selection, { kind: 'project-file', path: 'src/a.ts' })
@@ -246,11 +370,15 @@ test('directory split fitting preserves session widths, supports keyboard and po
     observe(target) { this.target = target }
     disconnect() { this.disconnected = true }
   }
-  const f = fixture({ projectLabel: current => `设备 · ${current.projectId}` })
+  const f = fixture({ projectLabel: current => `设备 · ${current.projectId}`, treeApi(url, body) {
+    if (url.endsWith('/open')) return { cursorId: 'root', page: 0, path: body.path, nextPage: null,
+      entries: [{ name: 'next.ts', path: 'next.ts', kind: 'file' }] }
+    return {}
+  } })
   try {
     const split = f.container.querySelector('.file-sidebar-split'), separator = f.container.querySelector('.file-tree-separator')
-    const collapse = f.container.querySelector('.file-pathbar-actions').children.at(-1)
-    assert.equal(f.container.querySelector('.file-preview-heading').textContent, '设备 · p-a', 'scope is visible before a file opens')
+    const collapse = f.toolbar.querySelector('.file-pathbar-actions').children.at(-1)
+    assert.equal(f.toolbar.querySelector('.file-preview-heading').textContent, '设备 · p-a', 'scope is visible before a file opens')
     assert.equal(clampFileTreeWidth(360, 500), 219)
     separator.dispatch('keydown', { key: 'ArrowLeft' })
     assert.equal(f.sidebar.snapshot().treeWidth, 230)
@@ -274,15 +402,36 @@ test('directory split fitting preserves session widths, supports keyboard and po
     f.sidebar.setVisible(true); split.width = 390; separator.focus(); observers[0].callback()
     assert.equal(separator.hidden, true); assert.equal(f.document.activeElement, collapse)
     separator.dispatch('keydown', { key: 'Home' })
-    assert.equal(f.sidebar.snapshot().treeWidth, 240, 'stacked layout ignores inner resizing')
-    split.width = 600; observers[0].callback(); collapse.click()
-    assert.equal(f.container.querySelector('.file-tree-section').hidden, true)
+    assert.equal(f.sidebar.snapshot().treeWidth, 240, 'narrow layout ignores inner resizing')
+    const tree = f.content.querySelector('.file-tree-section')
+    assert.equal(tree.hidden, false, 'with no file open the narrow panel starts in the directory')
+    f.open('current', { id: 'first', selection: { kind: 'project-file', path: 'first.ts' } })
+    await tick()
+    assert.equal(tree.hidden, true)
+    assert.equal(collapse.getAttribute('aria-expanded'), 'false')
+    assert.equal(f.sidebar.snapshot().treeCollapsed, false, 'narrow reading mode keeps the wide directory preference')
+    collapse.click(); await tick()
+    assert.equal(tree.hidden, false)
+    assert.equal(collapse.getAttribute('aria-expanded'), 'true')
+    tree.querySelector('input').dispatch('keydown', { key: 'Escape' })
+    assert.equal(tree.hidden, true)
+    assert.equal(f.document.activeElement, collapse)
+    collapse.click(); await tick()
+    tree.querySelector('.file-tree-entry').click(); await tick()
+    assert.equal(tree.hidden, true)
+    assert.equal(f.requests.at(-1).selection.path, 'next.ts')
+    split.width = 600; observers[0].callback()
+    assert.equal(tree.hidden, false)
+    assert.equal(separator.hidden, false)
+    assert.equal(f.sidebar.snapshot().treeWidth, 240)
+    collapse.click()
+    assert.equal(tree.hidden, true)
     assert.equal(separator.hidden, true)
     assert.equal(split.classList.contains('tree-collapsed'), true)
     collapse.click(); assert.equal(separator.hidden, false)
     f.sidebar.setSession(ref('b'), { ...f.controller })
     assert.equal(f.sidebar.snapshot().treeWidth, 220)
-    assert.equal(f.container.querySelector('.file-preview-heading').textContent, '设备 · p-b')
+    assert.equal(f.toolbar.querySelector('.file-preview-heading').textContent, '设备 · p-b')
     f.sidebar.setSession(ref('a'), f.controller, saved)
     assert.equal(f.sidebar.snapshot().treeWidth, 319)
     await f.sidebar.dispose(); assert.equal(observers[0].disconnected, true)
@@ -498,13 +647,23 @@ test('HTML previews keep the query off disk reads, run only in a sandbox and dis
     assert.equal(f.find('.file-preview-range').hidden, true)
     assert.equal(f.find('.file-preview-text').hidden, true)
     assert.equal(f.page.getAttribute('aria-pressed'), 'true')
-    f.sidebar.refresh(); f.sidebar.refresh(); f.find('.file-tab').click()
+    f.sidebar.refresh(); f.sidebar.refresh(); f.find('.file-picker-trigger').click(); f.find('.file-tab').click()
     assert.equal(f.frame(), frame, 'ordinary session repaint must preserve WebGL state')
-    f.expand.click()
-    assert.equal(f.find('.file-preview-body').classList.contains('file-preview-expanded'), true)
+    const pathbar = f.toolbar.querySelector('.file-pathbar'), body = f.find('.file-preview-body')
+    f.find('.file-more-trigger').click(); await tick()
+    f.expand.click(); await tick()
+    assert.equal(body.classList.contains('file-preview-expanded'), true)
+    assert.equal(body.contains(pathbar), true)
+    assert.equal(f.find('.file-more-popover').matches(':popover-open'), false)
     assert.equal(f.expand.textContent, '退出全屏')
-    f.expand.dispatch('keydown', { key: 'Escape', stopPropagation() {} })
+    f.find('.file-more-trigger').click(); await tick()
+    assert.equal(f.document.activeElement, f.reload)
+    f.reload.dispatch('keydown', { key: 'Escape' })
+    assert.equal(f.find('.file-more-popover').matches(':popover-open'), false)
+    assert.ok(body.matches(':popover-open'), 'the first Escape only dismisses the nested menu')
+    body.dispatch('keydown', { key: 'Escape' })
     assert.equal(f.expand.textContent, '全屏')
+    assert.equal(f.toolbar.contains(pathbar), true)
     assert.equal(f.frame(), frame)
     f.source.click()
     assert.equal(f.frame(), undefined)
@@ -532,14 +691,25 @@ test('the file tree opens HTML, reload replaces the frame and tabs, visibility a
     f.source.click(); assert.equal(f.frame(), undefined)
     f.page.click(); await tick(); assert.ok(f.frame())
     f.open('current', htmlItem('index.ts')); await tick(); assert.equal(f.frame(), undefined)
-    f.find('.file-tab').click(); await tick(); assert.ok(f.frame())
+    f.find('.file-picker-trigger').click(); f.find('.file-tab').click(); await tick(); assert.ok(f.frame())
     f.expand.click(); f.sidebar.setVisible(false); assert.equal(f.frame(), undefined)
     assert.equal(f.expand.textContent, '全屏')
     f.sidebar.setVisible(true); await tick(); assert.ok(f.frame())
-    f.find('.file-tab-close').click(); await tick(); assert.equal(f.frame(), undefined)
+    f.find('.file-picker-trigger').click(); f.find('.file-tab-close').click(); await tick(); assert.equal(f.frame(), undefined)
     f.open('current', htmlItem()); await tick(); assert.ok(f.frame())
   } finally { await f.sidebar.dispose() }
   assert.ok(f.pages.every(page => page.signal.aborted))
+})
+
+test('narrow preview mode switches transfer focus to the remaining visible action', async t => {
+  const f = htmlFixture()
+  t.after(() => f.sidebar.dispose())
+  f.find('.file-sidebar-split').width = 320
+  f.open('current', htmlItem()); await tick()
+  f.source.focus(); f.source.click()
+  assert.equal(f.document.activeElement, f.page)
+  f.page.click(); await tick()
+  assert.equal(f.document.activeElement, f.source)
 })
 
 test('restored HTML descriptors, references, line ranges and historical snapshots never execute scripts automatically', async () => {
@@ -735,7 +905,8 @@ test('sidebar aborts discarded reads, ignores their late results and joins pendi
   assert.equal(done, false)
   decode.reject(new Error('discarded'))
   await exit
-  assert.equal(f.container.textContent, '')
+  assert.equal(f.toolbar.children.length, 0)
+  assert.equal(f.content.children.length, 0)
 })
 
 test('switching display modes during a complete read does not replace it with a bounded prefix or duplicate it', async t => {

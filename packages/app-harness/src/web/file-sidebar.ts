@@ -77,10 +77,15 @@ const currentSelection = (tab: FileSidebarTab): Extract<FileSelection, { kind: '
 })
 const tabLabel = (tab: FileSidebarTab) => fileLabel(tab.item.selection?.kind === 'project-file' ? currentSelection(tab) : tab.item.selection, tab.item.file)
 const tabPath = (tab: FileSidebarTab) => tab.item.selection?.kind === 'project-file' ? tab.item.selection.path : tab.item.file?.path ?? '文件快照'
+const snapshotLabel = (tab: FileSidebarTab) => tab.item.selection?.kind !== 'snapshot' ? '' : tab.kind === 'history' ? '发送时快照' : '已固定快照'
+const tabContext = (tab: FileSidebarTab) => {
+  const range = tab.item.selection?.kind === 'project-file' ? tab.range : tab.item.file?.range
+  return [snapshotLabel(tab), range && `L${range.start}–${range.end}`].filter(Boolean).join(' · ')
+}
 let viewSequence = 0
 /** One visible sidebar reuses the active thread's controller and joins all of its own reads. */
 export function createFileSidebar(container: HTMLElement, environment: {
-  api: Api; messageFor(error: unknown): string; changed(sessionId: string, state: FileSidebarSessionState): void
+  toolbar: HTMLElement; api: Api; messageFor(error: unknown): string; changed(sessionId: string, state: FileSidebarSessionState): void
   projectLabel?(ref: SessionRef): string | undefined
 }): FileSidebar {
   const document = container.ownerDocument, lifetime = new AbortController(), options = { signal: lifetime.signal }
@@ -91,13 +96,15 @@ export function createFileSidebar(container: HTMLElement, environment: {
   const view = document.createElement('div'); view.className = 'file-sidebar-view'
   const pathbar = document.createElement('div'); pathbar.className = 'file-pathbar'
   const split = document.createElement('div'); split.className = 'file-sidebar-split'
+  const dismissTree = document.createElement('button'); dismissTree.type = 'button'; dismissTree.className = 'file-tree-backdrop'; dismissTree.tabIndex = -1
+  dismissTree.setAttribute('aria-label', '收起文件树')
   const treeSection = document.createElement('section'); treeSection.className = 'file-tree-section'
   const collapse = document.createElement('button'); collapse.type = 'button'; collapse.append(icon('files')); collapse.setAttribute('aria-label', '折叠项目文件树')
   const refreshTree = document.createElement('button'); refreshTree.type = 'button'; refreshTree.append(icon('refresh')); refreshTree.title = '刷新项目文件树'; refreshTree.setAttribute('aria-label', refreshTree.title)
-  const pathbarActions = document.createElement('div'); pathbarActions.className = 'file-pathbar-actions'; pathbarActions.append(refreshTree, collapse)
-  const filterBox = document.createElement('label'); filterBox.className = 'file-tree-filter'
+  const pathbarActions = document.createElement('div'); pathbarActions.className = 'file-pathbar-actions'; pathbarActions.append(collapse)
+  const filterBox = document.createElement('div'); filterBox.className = 'file-tree-filter'
   const filter = document.createElement('input'); filter.type = 'search'; filter.placeholder = '筛选文件…'; filter.setAttribute('aria-label', '筛选已加载的项目文件'); filter.title = '筛选已加载的目录和文件；展开目录或加载更多可查看更多条目'
-  filterBox.append(filter)
+  filterBox.append(filter, refreshTree)
   const treeList = document.createElement('div'); treeList.className = 'file-tree-list'; treeList.setAttribute('role', 'tree'); treeList.setAttribute('aria-label', '项目文件目录')
   treeSection.append(filterBox, treeList)
   const separator = document.createElement('div'); separator.className = 'file-tree-separator'; separator.tabIndex = 0
@@ -106,7 +113,7 @@ export function createFileSidebar(container: HTMLElement, environment: {
   const empty = document.createElement('div'); empty.className = 'file-preview-empty'
   const emptyTitle = document.createElement('strong'); emptyTitle.textContent = '预览项目文件'
   const emptyHint = document.createElement('p'); empty.append(emptyTitle, emptyHint)
-  const tabs = document.createElement('div'); tabs.className = 'file-tabs'; tabs.setAttribute('role', 'tablist'); tabs.setAttribute('aria-label', '打开的文件')
+  const tabs = document.createElement('div'); tabs.className = 'file-tabs'; tabs.setAttribute('role', 'tablist'); tabs.setAttribute('aria-orientation', 'vertical')
   const body = document.createElement('div'); body.className = 'file-preview-body'
   const toolbar = document.createElement('div'); toolbar.className = 'file-preview-toolbar'
   const modes = document.createElement('div'); modes.className = 'file-preview-modes'; modes.setAttribute('role', 'group'); modes.setAttribute('aria-label', '文件显示方式')
@@ -116,8 +123,13 @@ export function createFileSidebar(container: HTMLElement, environment: {
   const summary = document.createElement('span'); summary.className = 'file-media-summary'
   const expand = document.createElement('button'); expand.type = 'button'; expand.textContent = '全屏'
   const title = document.createElement('h3'); title.className = 'file-preview-heading'
-  const breadcrumbs = document.createElement('div'); breadcrumbs.className = 'file-preview-breadcrumbs'; breadcrumbs.setAttribute('aria-label', '当前文件路径')
-  title.append(breadcrumbs); pathbar.append(title, pathbarActions)
+  const picker = document.createElement('button'); picker.type = 'button'; picker.className = 'file-picker-trigger'
+  const breadcrumbs = document.createElement('span'); breadcrumbs.className = 'file-preview-breadcrumbs'
+  const context = document.createElement('span'); context.className = 'file-tab-context'
+  const more = document.createElement('button'); more.type = 'button'; more.className = 'file-more-trigger'; more.textContent = '···'
+  more.title = '更多文件操作'; more.setAttribute('aria-label', more.title)
+  const popup = document.createElement('div'); popup.className = 'file-more-popover'; popup.setAttribute('role', 'group'); popup.setAttribute('aria-label', more.title)
+  picker.append(breadcrumbs, context, icon('chevron-down', 'file-picker-arrow')); title.append(picker)
   const detail = document.createElement('p'); detail.className = 'file-preview-detail'; detail.setAttribute('role', 'status')
   const rangeBox = document.createElement('div'); rangeBox.className = 'file-preview-range'
   const start = document.createElement('input'), end = document.createElement('input')
@@ -131,13 +143,16 @@ export function createFileSidebar(container: HTMLElement, environment: {
   const apply = document.createElement('button'); apply.type = 'button'; apply.textContent = '引用文件'
   const current = document.createElement('button'); current.type = 'button'; current.textContent = '查看当前文件'
   const reload = document.createElement('button'); reload.type = 'button'; reload.textContent = '重新读取'
-  actions.append(current, reload, expand, apply); toolbar.append(modes, summary, actions); body.append(toolbar, detail, rangeBox, pre); content.append(tabs, body, empty)
-  split.append(content, separator, treeSection); view.append(pathbar, split); container.append(view)
+  actions.append(current, reload, expand, apply); popup.append(summary, rangeBox, actions)
+  toolbar.append(modes, pathbarActions, more, popup); pathbar.append(title, tabs, toolbar); environment.toolbar.append(pathbar)
+  body.append(detail, pre); content.append(body, empty)
+  split.append(content, separator, dismissTree, treeSection); view.append(split); container.append(view)
   const namespace = `agent--file-sidebar-${++viewSequence}`; body.id = `${namespace}-preview`; body.setAttribute('role', 'tabpanel')
   treeSection.id = `${namespace}-tree`; separator.setAttribute('aria-controls', treeSection.id); collapse.setAttribute('aria-controls', treeSection.id)
   let ref: SessionRef | undefined, controller: SessionController | undefined, state = emptyState
   let visible = true, disposed = false, generation = 0, tree: FileTreeClient | undefined, previewAbort: AbortController | undefined
   let dirtyRange = false, notice = '', rendering = false, exit: Promise<void> | undefined, treeQuery = '', selectedTreePath: string | undefined
+  let narrowTreeOpen: boolean | undefined
   let drag: { readonly pointerId: number; readonly origin: number; readonly width: number } | undefined
   const pending = new Set<Promise<unknown>>(), failures: unknown[] = [], previews = new Map<string, Preview>(), mentions = new Map<string, FileMention>()
   // Only explicit opens in this session enable scripts. Never persist page URLs or query strings.
@@ -145,20 +160,68 @@ export function createFileSidebar(container: HTMLElement, environment: {
   const modeFor = (tab: FileSidebarTab, format: ReturnType<typeof previewFormat>) => !format ? 'reference'
     : displays.get(tab.id)?.mode ?? (format === 'html' ? 'reference' : 'preview')
   let reader: HTMLElement | undefined, closeReader: (() => Promise<void>) | undefined
+  // Native popovers handle outside clicks (including the preview frame) and stay in the drawer's focus boundary.
+  const closePopup = (panel: HTMLElement) => {
+    if (panel.matches(':popover-open')) panel.hidePopover()
+  }
+  const closePopups = () => { closePopup(tabs); closePopup(popup) }
+  const attachPopup = (trigger: HTMLButtonElement, panel: HTMLElement, first: () => HTMLElement | undefined) => {
+    panel.popover = 'auto'; panel.id = `${namespace}-${panel.className}`
+    trigger.popoverTargetElement = panel; trigger.setAttribute('aria-controls', panel.id); trigger.setAttribute('aria-expanded', 'false')
+    panel.addEventListener('beforetoggle', event => {
+      const open = event.newState === 'open'
+      trigger.setAttribute('aria-expanded', String(open))
+      if (!open) return
+      const bar = pathbar.getBoundingClientRect(), anchor = trigger.getBoundingClientRect()
+      panel.style.top = `${bar.bottom + 4}px`
+      if (trigger === picker) panel.style.left = `${bar.left}px`
+      else panel.style.right = `calc(100% - ${anchor.right}px)`
+    }, options)
+    panel.addEventListener('toggle', event => {
+      if (event.newState === 'open' && panel.matches(':popover-open')) first()?.focus()
+    }, options)
+    pathbar.addEventListener('keydown', event => {
+      if (event.key !== 'Escape' || !panel.matches(':popover-open')) return
+      event.preventDefault(); event.stopPropagation(); closePopup(panel); trigger.focus()
+    }, options)
+    trigger.addEventListener('keydown', event => {
+      if (event.key !== 'ArrowDown' || trigger.disabled) return
+      event.preventDefault()
+      if (panel.matches(':popover-open')) first()?.focus()
+      else trigger.click()
+    }, options)
+  }
+  const selectedTabButton = () => tabs.querySelectorAll<HTMLButtonElement>('[data-file-tab]')[state.tabs.findIndex(tab => tab.id === state.activeTabId)]
+  attachPopup(picker, tabs, selectedTabButton)
+  attachPopup(more, popup, () => [current, reload, expand, apply].find(button => !button.hidden && !button.disabled) ?? start)
+  document.defaultView?.addEventListener('resize', closePopups, options)
+  pathbar.addEventListener('focusout', event => {
+    if (event.relatedTarget && !pathbar.contains(event.relatedTarget as Node)) closePopups()
+  }, options)
   const setExpanded = (expanded: boolean) => {
     if (expanded === body.classList.contains('file-preview-expanded')) return
+    closePopups()
     body.classList.toggle('file-preview-expanded', expanded)
     expand.textContent = expanded ? '退出全屏' : '全屏'
     expand.setAttribute('aria-pressed', String(expanded))
     // The top layer escapes the sidebar's clipping without reparenting (and reloading) the iframe.
-    if (expanded) { body.popover = 'auto'; body.showPopover?.(); expand.focus() }
-    else { body.removeAttribute('popover') }
+    if (expanded) {
+      body.prepend(pathbar); toolbar.append(expand)
+      body.popover = 'auto'; body.showPopover(); expand.focus()
+    } else {
+      body.removeAttribute('popover')
+      actions.insertBefore(expand, apply); environment.toolbar.append(pathbar)
+    }
   }
-  expand.addEventListener('click', () => setExpanded(!body.classList.contains('file-preview-expanded')), options)
-  body.addEventListener('toggle', event => { if (event.newState === 'closed') setExpanded(false) }, options)
+  expand.addEventListener('click', () => {
+    const expanded = body.classList.contains('file-preview-expanded')
+    setExpanded(!expanded)
+    if (expanded) more.focus()
+  }, options)
+  body.addEventListener('toggle', event => { if (event.newState === 'closed' && !body.matches(':popover-open')) setExpanded(false) }, options)
   body.addEventListener('keydown', event => {
     if (event.key !== 'Escape' || !body.classList.contains('file-preview-expanded')) return
-    event.preventDefault(); event.stopPropagation(); setExpanded(false); expand.focus()
+    event.preventDefault(); event.stopPropagation(); setExpanded(false); more.focus()
   }, options)
   // Search may reveal previously loaded rows after collapse; these copies own no server cursor.
   const loadedTreeEntries = new Map<string, readonly FileTreeEntry[]>()
@@ -175,19 +238,39 @@ export function createFileSidebar(container: HTMLElement, environment: {
     if (previous) { try { separator.releasePointerCapture(previous.pointerId) } catch { /* Capture may already be released. */ } }
     split.classList.toggle('is-resizing', false)
   }
+  const releaseTree = () => {
+    const previous = tree; tree = undefined
+    if (previous) track(previous.dispose().catch(error => failures.push(error)))
+  }
   const renderLayout = () => {
     if (disposed || !visible) return
-    const available = splitWidth(), stacked = available > 0 && available <= 480
+    const available = splitWidth(), narrow = available > 0 && available <= 480
+    if (!narrow) narrowTreeOpen = undefined
+    // The narrow overlay is temporary. Never write it back over the wider layout's preference.
+    const narrowOpen = narrowTreeOpen ?? (!state.activeTabId && !state.treeCollapsed)
+    const collapsed = narrow ? !narrowOpen : state.treeCollapsed
     const width = clampFileTreeWidth(state.treeWidth, available)
+    const restoreFocus = document.activeElement === separator || collapsed && treeSection.contains(document.activeElement)
     split.style.setProperty('--file-tree-width', `${width}px`)
-    split.classList.toggle('tree-collapsed', state.treeCollapsed)
-    separator.hidden = state.treeCollapsed || stacked; treeSection.hidden = state.treeCollapsed
+    split.classList.toggle('tree-collapsed', collapsed)
+    separator.hidden = collapsed || narrow; treeSection.hidden = collapsed
+    dismissTree.hidden = !narrow || collapsed || !state.activeTabId
+    content.inert = !dismissTree.hidden
+    collapse.title = collapsed ? '展开项目文件树' : '折叠项目文件树'
+    collapse.setAttribute('aria-label', collapse.title); collapse.setAttribute('aria-expanded', String(!collapsed))
+    // In compact mode only the destination button remains visible after a mode switch.
+    if (narrow && !modes.hidden) {
+      const selected = page.getAttribute('aria-pressed') === 'true' ? page : source
+      if (document.activeElement === selected) (selected === page ? source : page).focus()
+    }
+    if (collapsed) releaseTree()
+    else ensureTree()
     separator.setAttribute('aria-valuemin', String(treeMinimumWidth))
     separator.setAttribute('aria-valuemax', String(clampFileTreeWidth(treeMaximumWidth, available)))
     separator.setAttribute('aria-valuenow', String(width)); separator.setAttribute('aria-valuetext', `${width} 像素`)
-    if (state.treeCollapsed || stacked) {
+    if (separator.hidden) {
       stopDrag()
-      if (document.activeElement === separator || state.treeCollapsed && treeSection.contains(document.activeElement)) collapse.focus()
+      if (restoreFocus) collapse.focus()
     }
   }
   const resizeTree = (width: number) => {
@@ -205,13 +288,11 @@ export function createFileSidebar(container: HTMLElement, environment: {
   const capture = () => {
     const tab = activeTab()
     if (tab && visible && !pre.hidden) state = { ...state, tabs: state.tabs.map(item => item.id === tab.id ? { ...item, scrollTop: pre.scrollTop, scrollLeft: pre.scrollLeft } : item) }
-    if (visible && !state.treeCollapsed && !treeQuery) state = { ...state, treeScroll: treeList.scrollTop }
+    if (visible && !treeSection.hidden && !treeQuery) state = { ...state, treeScroll: treeList.scrollTop }
   }
   const stop = () => {
-    generation++; cancelPreview(); stopDrag(); setExpanded(false)
-    loadedTreeEntries.clear()
-    const previous = tree; tree = undefined
-    if (previous) track(previous.dispose().catch(error => { failures.push(error) }))
+    generation++; closePopups(); cancelPreview(); stopDrag(); setExpanded(false)
+    narrowTreeOpen = undefined; loadedTreeEntries.clear(); releaseTree()
   }
   const saveTab = (tab: FileSidebarTab) => { state = { ...state, tabs: state.tabs.map(item => item.id === tab.id ? tab : item) }; changed() }
   const renderTree = () => {
@@ -248,7 +329,7 @@ export function createFileSidebar(container: HTMLElement, environment: {
       const branch = (path: string, level: number) => {
         const directory = directories.get(path)
         if (!directory && !query) {
-          queueMicrotask(() => { if (tree === client && visible && !state.treeCollapsed && (!path || state.treeExpanded.includes(path))) void client.open(path) })
+          queueMicrotask(() => { if (tree === client && visible && !treeSection.hidden && (!path || state.treeExpanded.includes(path))) void client.open(path) })
           return
         }
         if (!directory) return
@@ -289,11 +370,11 @@ export function createFileSidebar(container: HTMLElement, environment: {
     if (selected) selected.tabIndex = 0
     if (focused !== undefined && selected && visible) selected.focus({ preventScroll: true })
     treeList.scrollTop = treeQuery ? scroll : scroll || state.treeScroll
-    refreshTree.disabled = !ref || !controller || state.treeCollapsed
+    refreshTree.disabled = !ref || !controller || treeSection.hidden
     filter.disabled = !ref || !controller
   }
   const ensureTree = () => {
-    if (tree || !visible || !ref || !controller || state.treeCollapsed || disposed) return
+    if (tree || !visible || !ref || !controller || treeSection.hidden || disposed) return
     const version = generation
     tree = createFileTreeClient(environment.api, ref, () => { if (version === generation) renderTree() })
     void tree.open('')
@@ -317,14 +398,18 @@ export function createFileSidebar(container: HTMLElement, environment: {
     pre.hidden = showingPage
     apply.hidden = binary(format) || showingPage && format === 'html'
     detail.hidden = showingPage && Boolean(reader) && !notice
-    tabs.hidden = !tab; body.hidden = !tab; empty.hidden = Boolean(tab); view.classList.toggle('has-file-tabs', Boolean(tab))
-    emptyHint.textContent = ref ? '从右侧目录选择文件，在这里查看内容。' : '选择一个会话以浏览项目文件。'
-    treeList.hidden = state.treeCollapsed; filterBox.hidden = state.treeCollapsed; collapse.setAttribute('aria-expanded', String(!state.treeCollapsed)); collapse.setAttribute('aria-label', state.treeCollapsed ? '展开项目文件树' : '折叠项目文件树')
-    collapse.title = collapse.getAttribute('aria-label')!; collapse.setAttribute('aria-pressed', String(!state.treeCollapsed)); renderLayout()
-    const scope = ref ? environment.projectLabel?.(ref) || '项目' : '选择会话', parts = [scope, ...(tab ? tabPath(tab).split('/') : [])]
-    breadcrumbs.title = parts.join(' / ')
+    more.hidden = !tab; picker.disabled = !tab; body.hidden = !tab; empty.hidden = Boolean(tab)
+    renderLayout()
+    emptyHint.textContent = !ref ? '选择一个会话以浏览项目文件。' : treeSection.hidden ? '展开文件树，选择要查看的文件。' : '从目录选择文件，在这里查看内容。'
+    const scope = ref ? environment.projectLabel?.(ref) || '项目' : '选择会话'
+    const parts = tab ? [scope, tabPath(tab).split('/').at(-1)!] : [scope]
+    tabs.dataset.scope = scope; tabs.setAttribute('aria-label', `打开的文件，${scope}`)
+    context.textContent = tab ? tabContext(tab) : ''
+    context.hidden = !context.textContent
+    picker.title = [scope, tab && tabLabel(tab)].filter(Boolean).join(' / ')
+    picker.setAttribute('aria-label', tab ? `切换已打开的文件，${picker.title} ${snapshotLabel(tab)}`.trim() : scope)
     breadcrumbs.replaceChildren(...parts.flatMap((part, index) => {
-      const crumb = document.createElement('span'); crumb.className = 'file-preview-breadcrumb'; crumb.textContent = part; crumb.title = part
+      const crumb = document.createElement('span'); crumb.className = 'file-preview-breadcrumb'; crumb.textContent = part
       if (!index) return [crumb]
       return [icon('chevron-right', 'file-preview-breadcrumb-separator'), crumb]
     }))
@@ -363,17 +448,17 @@ export function createFileSidebar(container: HTMLElement, environment: {
       const button = document.createElement('button'); button.type = 'button'; button.className = 'file-tab'; button.dataset.fileTab = tab.id
       button.id = `${namespace}-tab-${index}`; button.setAttribute('role', 'tab'); button.setAttribute('aria-controls', body.id)
       button.setAttribute('aria-selected', String(tab.id === state.activeTabId)); button.tabIndex = tab.id === state.activeTabId ? 0 : -1
-      const label = document.createElement('span'); label.textContent = tabPath(tab).split('/').at(-1)!
-      button.append(label); button.title = `${tabLabel(tab)}${tab.item.selection?.kind === 'snapshot' ? ' · 快照' : ' · 当前文件'}`
+      const label = document.createElement('span'); label.textContent = tabPath(tab)
+      const extra = document.createElement('small'); extra.textContent = tabContext(tab); extra.hidden = !extra.textContent
+      button.append(label, extra); button.title = `${tabLabel(tab)} · ${snapshotLabel(tab) || '当前文件'}`
       button.setAttribute('aria-label', button.title)
-      const close = document.createElement('button'); close.type = 'button'; close.className = 'file-tab-close'; close.dataset.closeFileTab = tab.id; close.append(icon('close')); close.title = `关闭文件 ${tabLabel(tab)}`; close.setAttribute('aria-label', close.title)
+      const close = document.createElement('button'); close.type = 'button'; close.className = 'file-tab-close'; close.dataset.closeFileTab = tab.id; close.append(icon('close')); close.title = `关闭文件 ${button.title}`; close.setAttribute('aria-label', close.title)
       wrapper.append(button, close); return wrapper
     }))
     const index = state.tabs.findIndex(tab => tab.id === state.activeTabId)
     if (index >= 0) {
       body.setAttribute('aria-labelledby', `${namespace}-tab-${index}`)
-      if (visible) tabs.children[index].scrollIntoView?.({ block: 'nearest', inline: 'nearest' })
-    }
+    } else body.removeAttribute('aria-labelledby')
     if (focused !== undefined && visible) [...tabs.querySelectorAll<HTMLButtonElement>('[data-file-tab]')].find(button => button.dataset.fileTab === focused)?.focus({ preventScroll: true })
   }
   const showDocument = (tab: FileSidebarTab, value: FileDocument) => {
@@ -462,7 +547,7 @@ export function createFileSidebar(container: HTMLElement, environment: {
   }, options)
   for (const name of ['pointerup', 'pointercancel', 'lostpointercapture'] as const) separator.addEventListener(name, stopDrag, options)
   const observer = typeof ResizeObserver === 'undefined' ? undefined : new ResizeObserver(() => {
-    if (!disposed && visible && splitWidth() > 0) renderLayout()
+    if (!disposed && visible && splitWidth() > 0) { closePopups(); renderLayout() }
   })
   observer?.observe(split)
   filter.addEventListener('input', () => { treeQuery = filter.value; treeList.scrollTop = 0; renderTree() }, options)
@@ -505,21 +590,31 @@ export function createFileSidebar(container: HTMLElement, environment: {
     event.preventDefault(); if (next) { target.tabIndex = -1; next.tabIndex = 0; next.focus() }
   }, options)
   collapse.addEventListener('click', () => {
-    capture(); state = { ...state, treeCollapsed: !state.treeCollapsed }; changed()
-    if (state.treeCollapsed) { const previous = tree; tree = undefined; if (previous) track(previous.dispose().catch(error => failures.push(error))) }
-    else ensureTree()
-    renderPreview(); renderTree()
+    capture()
+    if (splitWidth() <= 480) narrowTreeOpen = treeSection.hidden
+    else state = { ...state, treeCollapsed: !state.treeCollapsed }
+    changed(); renderPreview(); renderTree()
+    if (narrowTreeOpen) filter.focus()
+  }, options)
+  dismissTree.addEventListener('click', () => { collapse.click(); collapse.focus() }, options)
+  treeSection.addEventListener('keydown', event => {
+    if (event.key !== 'Escape' || dismissTree.hidden) return
+    event.preventDefault(); event.stopPropagation(); collapse.click()
+  }, options)
+  pathbar.addEventListener('click', event => {
+    if (!dismissTree.hidden && !collapse.contains(event.target as Node)) {
+      narrowTreeOpen = undefined; renderLayout()
+    }
   }, options)
   refreshTree.addEventListener('click', () => {
-    if (state.treeCollapsed) return
-    loadedTreeEntries.clear()
-    const previous = tree; tree = undefined
-    if (previous) track(previous.dispose().catch(error => failures.push(error)))
-    ensureTree(); renderTree()
+    if (treeSection.hidden) return
+    loadedTreeEntries.clear(); releaseTree(); ensureTree()
   }, options)
   tabs.addEventListener('click', event => {
     const button = (event.target as HTMLElement).closest<HTMLButtonElement>('button')
-    if (button?.dataset.fileTab) selectTab(button.dataset.fileTab)
+    if (button?.dataset.fileTab) {
+      closePopup(tabs); selectTab(button.dataset.fileTab); picker.focus()
+    }
     if (button?.dataset.closeFileTab) {
       capture(); const id = button.dataset.closeFileTab, index = state.tabs.findIndex(tab => tab.id === id), activeClosed = state.activeTabId === id
       const next = state.tabs.filter(tab => tab.id !== id)
@@ -530,16 +625,17 @@ export function createFileSidebar(container: HTMLElement, environment: {
         const selection = activeTab()?.item.selection; selectedTreePath = selection?.kind === 'project-file' ? selection.path : undefined
       }
       changed(); renderTabs(); renderTree(); renderPreview(); loadPreview()
-      if (!state.tabs.length) collapse.focus()
-      else if (activeClosed) tabs.querySelector<HTMLButtonElement>(`#${namespace}-tab-${state.tabs.findIndex(tab => tab.id === state.activeTabId)}`)?.focus()
+      if (!state.tabs.length) { closePopup(tabs); collapse.focus() }
+      else selectedTabButton()?.focus()
     }
   }, options)
   tabs.addEventListener('keydown', event => {
     const target = (event.target as HTMLElement).closest<HTMLButtonElement>('[data-file-tab]')
-    if (!target || !['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return
+    if (!target || !['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return
     event.preventDefault(); const index = state.tabs.findIndex(tab => tab.id === target.dataset.fileTab)
-    const next = event.key === 'Home' ? 0 : event.key === 'End' ? state.tabs.length - 1 : (index + (event.key === 'ArrowLeft' ? -1 : 1) + state.tabs.length) % state.tabs.length
-    selectTab(state.tabs[next].id); tabs.querySelector<HTMLButtonElement>(`#${namespace}-tab-${next}`)?.focus()
+    const previous = event.key === 'ArrowLeft' || event.key === 'ArrowUp'
+    const next = event.key === 'Home' ? 0 : event.key === 'End' ? state.tabs.length - 1 : (index + (previous ? -1 : 1) + state.tabs.length) % state.tabs.length
+    tabs.querySelector<HTMLButtonElement>(`#${namespace}-tab-${next}`)?.focus()
   }, options)
   for (const field of [start, end]) field.addEventListener('input', () => { if (previewAbort) cancelPreview(); dirtyRange = true; notice = '范围已改变，请先预览。'; renderPreview() }, options)
   previewRange.addEventListener('click', () => {
@@ -547,6 +643,7 @@ export function createFileSidebar(container: HTMLElement, environment: {
     if (!tab || tab.item.selection?.kind !== 'project-file') return
     try {
       const range = !start.value && !end.value ? undefined : validateFileRange({ start: Number(start.value), end: Number(end.value) })
+      closePopup(popup); more.focus()
       saveTab({ ...tab, range }); dirtyRange = false; notice = ''; renderTabs(); loadPreview(true)
     } catch { notice = '行范围无效，请填写完整的起止行。'; renderPreview() }
   }, options)
@@ -584,10 +681,11 @@ export function createFileSidebar(container: HTMLElement, environment: {
       releaseReader(); renderPreview(); pre.scrollTop = tab.scrollTop; pre.scrollLeft = tab.scrollLeft
     } else loadPreview(true)
   }, options)
-  reload.addEventListener('click', () => { notice = ''; loadPreview(true) }, options)
+  reload.addEventListener('click', () => { closePopup(popup); more.focus(); notice = ''; loadPreview(true) }, options)
   current.addEventListener('click', () => {
     const tab = activeTab()
     if (!tab?.item.file || !ref || !controller || current.disabled) return
+    closePopup(popup); more.focus()
     const selection: FileSelection = { kind: 'project-file', path: tab.item.file.path, ...(tab.item.file.range ? { range: tab.item.file.range } : {}) }
     if (tab.kind === 'draft') {
       const item: DraftFile = { id: tab.item.id, selection }
@@ -601,6 +699,7 @@ export function createFileSidebar(container: HTMLElement, environment: {
   apply.addEventListener('click', () => {
     const tab = activeTab(), snapshot = controller?.snapshot()
     if (!tab || !ref || !controller || !snapshot || apply.disabled) return
+    closePopup(popup); more.focus()
     const mention = mentions.get(tab.id), original = tab.item, selection = original.selection!
     const parentNodeId = tab.kind === 'draft' || mention ? tab.parentNodeId : snapshot.position.viewNodeId
     const item: DraftFile = selection.kind === 'project-file' ? { id: tab.kind === 'draft' ? original.id : crypto.randomUUID(), selection: currentSelection(tab) }
@@ -620,13 +719,13 @@ export function createFileSidebar(container: HTMLElement, environment: {
       treeQuery = ''; filter.value = ''
       const selection = activeTab()?.item.selection; selectedTreePath = selection?.kind === 'project-file' ? selection.path : undefined
       pre.scrollTop = 0; pre.scrollLeft = 0; treeList.scrollTop = state.treeScroll
-      ensureTree(); renderTabs(); renderTree(); renderPreview(); loadPreview()
+      renderTabs(); renderPreview(); renderTree(); loadPreview()
     },
     open(request) {
       if (disposed || !ref || !controller || request.ref.sessionId !== ref.sessionId || request.ref.projectId !== ref.projectId) return
       const id = tabId(request.item, request.kind)
       if (!id) return
-      capture(); cancelPreview()
+      closePopups(); capture(); narrowTreeOpen = undefined; cancelPreview()
       const previous = state.tabs.find(tab => tab.id === id)
       const range = request.item.selection?.kind === 'project-file' ? request.item.selection.range : undefined
       const tab: FileSidebarTab = { id, kind: request.kind, parentNodeId: request.parentNodeId, item: request.item, ...(range ? { range } : {}), scrollTop: previous?.scrollTop ?? 0, scrollLeft: previous?.scrollLeft ?? 0 }
@@ -646,12 +745,12 @@ export function createFileSidebar(container: HTMLElement, environment: {
       if (disposed || visible === value) return
       if (!value) { capture(); changed(); stop(); previews.clear(); pre.textContent = '' }
       visible = value
-      if (value) { ensureTree(); renderTree(); renderPreview(); loadPreview() }
+      if (value) { renderPreview(); renderTree(); loadPreview() }
     },
     refresh() { if (disposed) return; rendering = true; try { renderPreview() } finally { rendering = false } },
     dispose() {
       if (exit) return exit
-      capture(); changed(); disposed = true; lifetime.abort(); observer?.disconnect(); stop(); view.remove()
+      capture(); changed(); disposed = true; lifetime.abort(); observer?.disconnect(); stop(); pathbar.remove(); view.remove()
       exit = (async () => { while (pending.size) await Promise.all([...pending]); if (failures.length) throw new AggregateError(failures, '文件侧栏清理失败。') })()
       return exit
     },

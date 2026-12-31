@@ -70,14 +70,14 @@ export function setupSidebarLayout(root: HTMLElement, options: {
       if (drawer === side) { panel.setAttribute('role', 'dialog'); panel.setAttribute('aria-modal', 'true') }
       else { panel.removeAttribute('role'); panel.removeAttribute('aria-modal') }
       toggles[side].setAttribute('aria-expanded', String(visible))
-      const label = side === 'left' ? `${visible ? '收起' : '展开'}项目与会话` : `${visible ? '收起' : '展开'}文件侧栏`
+      const label = `${visible ? '收起' : '展开'}${side === 'left' ? '项目与会话' : '右侧栏'}`
       toggles[side].title = label; toggles[side].setAttribute('aria-label', label)
       if (side === 'left') leftLabel.textContent = label
       separators[side].hidden = !active || !fit[`${side}Docked`]
       separators[side].setAttribute('aria-valuenow', String(Math.round(stateStore.read()[`${side}Width`])))
     }
     backdrop.hidden = !drawer
-    backdrop.setAttribute('aria-label', drawer === 'right' ? '关闭文件侧栏' : '关闭项目与会话')
+    backdrop.setAttribute('aria-label', drawer === 'right' ? '收起右侧栏' : '关闭项目与会话')
     center.inert = !!drawer
     notify()
   }
