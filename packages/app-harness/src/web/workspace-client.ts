@@ -81,19 +81,21 @@ export function setupWorkspace(api: Api, messageFor: (error: unknown) => string,
   let dragCleanup: (() => void) | undefined, suppressClick = false
   const bundles = new Map<string, { controller: SessionController; view?: SessionPanel; scroll: SessionScrollPosition }>()
   const multi = api as Partial<HarnessClient>
-  // Only a confirmed capability is kept, so an upgraded device is noticed on the next message.
-  const questionSupport = new Map<string, Promise<boolean>>()
-  const supportsQuestions = (sessionId: string): Promise<boolean> => {
+  // Share the request across panes on one connection. A failed lookup is not proof of a legacy device.
+  const capabilities = new Map<string, Promise<readonly string[] | undefined>>()
+  const support = (sessionId: string): Promise<readonly string[] | undefined> => {
     const instance = splitScopedId(sessionId)?.instanceId
     const connection = multi.connections?.find(item => item.instanceId === instance)
     const target = connection ? multi.forConnection?.(connection.id) : instance ? undefined : api
-    if (!target) return Promise.resolve(false)
+    if (!target) return Promise.resolve(undefined)
     const key = connection?.id ?? ''
-    let known = questionSupport.get(key)
+    let known = capabilities.get(key)
     if (!known) {
-      known = target<{ capabilities?: unknown }>('/instance').then(info => Array.isArray(info?.capabilities) && info.capabilities.includes('user-questions.v1'), () => false)
-      questionSupport.set(key, known)
-      void known.then(supported => { if (!supported && questionSupport.get(key) === known) questionSupport.delete(key) })
+      known = target<{ capabilities?: unknown }>('/instance').then(info => Array.isArray(info?.capabilities) ? info.capabilities : [], () => undefined)
+      capabilities.set(key, known)
+      void known.then(value => {
+        if ((!value?.includes('user-questions.v1') || !value.includes('inbox.v1')) && capabilities.get(key) === known) capabilities.delete(key)
+      })
     }
     return known
   }
@@ -324,7 +326,7 @@ export function setupWorkspace(api: Api, messageFor: (error: unknown) => string,
     setWorkspace(closePane(state, id))
     const pane = activePane()
     const element = pane ? bundles.get(pane.sessionId)?.view?.element : undefined
-    const input = element?.querySelector<HTMLTextAreaElement>('.composer:not([hidden]) textarea:not(:disabled)')
+    const input = element?.querySelector<HTMLTextAreaElement>('.composer:not([hidden]) .message-input:not(:disabled)')
     if (applicationActive) (input ?? element ?? get('agent--toggle-sidebar')).focus({ preventScroll: true })
   }
 
@@ -332,7 +334,8 @@ export function setupWorkspace(api: Api, messageFor: (error: unknown) => string,
     let bundle = bundles.get(pane.sessionId)
     if (!bundle) {
       const controller = createSessionController(pane, {
-        api, pending, drafts, uploadImage, messageFor, questions: () => supportsQuestions(pane.sessionId), ...(models ? { models: () => models.snapshot().models.filter(model => !splitScopedId(pane.sessionId) || splitScopedId(model.id)?.instanceId === splitScopedId(pane.sessionId)?.instanceId) } : {}), newId: () => crypto.randomUUID(), hidden: () => document.hidden || !applicationActive,
+        api, pending, drafts, uploadImage, messageFor, questions: async () => Boolean((await support(pane.sessionId))?.includes('user-questions.v1')),
+        inbox: async () => (await support(pane.sessionId))?.includes('inbox.v1'), ...(models ? { models: () => models.snapshot().models.filter(model => !splitScopedId(pane.sessionId) || splitScopedId(model.id)?.instanceId === splitScopedId(pane.sessionId)?.instanceId) } : {}), newId: () => crypto.randomUUID(), hidden: () => document.hidden || !applicationActive,
         position: positions.get(pane.sessionId),
         savePosition(position) {
           positions.set(pane.sessionId, position)
@@ -368,7 +371,7 @@ export function setupWorkspace(api: Api, messageFor: (error: unknown) => string,
           try {
             await changeArchive(pane.sessionId, pane.projectId, false)
             const element = bundles.get(pane.sessionId)?.view?.element
-            if (applicationActive) (element?.querySelector<HTMLElement>('.composer:not([hidden]) textarea:not(:disabled)') ?? element)?.focus({ preventScroll: true })
+            if (applicationActive) (element?.querySelector<HTMLElement>('.composer:not([hidden]) .message-input:not(:disabled)') ?? element)?.focus({ preventScroll: true })
           }
           catch (error) { if (!disposed) showNotice(messageFor(error)) }
         }, openFile, skillsApi)

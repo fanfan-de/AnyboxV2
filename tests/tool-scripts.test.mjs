@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { execFileSync, fork } from 'node:child_process'
+import { fork } from 'node:child_process'
+import { scriptProcesses } from './helpers/script-processes.mjs'
 import { once } from 'node:events'
 import { fileURLToPath } from 'node:url'
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
@@ -48,8 +49,7 @@ const occurrences = (value, text) => JSON.stringify(value).split(text).length - 
 const toolOperations = (f, runId) => f.root.get('local-storage').read(reader =>
   reader.all("SELECT id, status FROM harness_run_operations WHERE run_id = ? AND kind = 'tool' ORDER BY rowid", [runId]))
 /** Script processes are direct children of this process, started under the permission model. */
-const scriptProcesses = () => process.platform === 'win32' ? [] : execFileSync('ps', ['-o', 'pid=,args=', '--ppid', String(process.pid)], { encoding: 'utf8' })
-  .split('\n').filter(line => line.includes('--allow-worker'))
+
 async function until(check, message) {
   for (let attempt = 0; attempt < 1_000; attempt++) {
     const value = await check()
@@ -111,6 +111,33 @@ for (const protocolId of nativeProtocolIds) test(`${protocolId}: a program compo
   const switched = await f.run(session.id, next.resultNodeId, 'Switch', { modelId: 'other' })
   assert.deepEqual(switched.nativeInput.scripts.results, { digest: run.nativeInput.scripts.results.digest })
   assert.equal(occurrences(state.requests[3], announcement), 1)
+})
+
+test('Steer keeps an admitted script and its nested calls intact but skips the next top-level tool', async t => {
+  const protocolId = 'chat-completions'
+  const code = "return (await tools.bash({ command: 'printf observed' })).stdout"
+  const state = { responses: [toolCalls(protocolId, [
+    { id: 'script', name: scriptTool.name, arguments: { code } },
+    { id: 'next', name: 'bash', arguments: { command: 'printf unexpected' } },
+  ]), nativeAnswer(protocolId, 'done')] }
+  const f = await fixture(t, state), session = await f.createSession('default')
+  const records = f.root.get('harness.session-runs'), start = records.startOperation.bind(records)
+  records.startOperation = async (id, operation, ...args) => {
+    const accepted = await start(id, operation, ...args)
+    if (operation.tool?.name === scriptTool.name) {
+      await f.harness.submitInbox(session.id, { delivery: 'steer', runId: id, input: 'change direction', idempotencyKey: 'steer' })
+    }
+    return accepted
+  }
+  const run = await f.run(session.id, null, 'Run a program')
+  const events = await f.harness.getRunEvents(run.id)
+  assert.deepEqual(events.filter(event => event.kind === 'tool-started').map(event => event.call.id), ['script', 'script:call:0'])
+  assert.deepEqual(events.filter(event => event.kind === 'tool-skipped').map(event => event.call.id), ['next'])
+  const [observed, skipped] = toolResults(protocolId, state.requests[1])
+  assert.equal(observed.value.value, 'observed')
+  assert.equal(skipped.value.error.executed, false)
+  assert.deepEqual(scriptProcesses(), [])
+  assert.deepEqual(state.requests[1].messages.at(-1), { role: 'user', content: 'change direction' })
 })
 
 test('a Run that starts from a summary is told the result shapes again: the summary replaced the turn that carried them', async t => {
@@ -461,7 +488,9 @@ test('a program interrupted by the death of its service is not run again: the Ru
     child.kill('SIGKILL')
     try { await f?.close() } finally { await worker.close(); rmSync(directory, { recursive: true, force: true }) }
   })
-  const [{ runId, scriptProcessId }] = await once(child, 'message')
+  const started = await Promise.race([once(child, 'message').then(([value]) => value), once(child, 'exit').then(() => undefined)])
+  assert.ok(started, 'the test service exited before the script started')
+  const { runId, scriptProcessId } = started
   assert.ok(alive(scriptProcessId), 'the program was running in its own process')
   child.kill('SIGKILL')
   await once(child, 'exit')

@@ -5,7 +5,7 @@ import type { RunChange } from '../core/run/notifications.js'
 export type RunHint = Pick<RunChange, 'runId' | 'revision'>
 
 export interface ChangeConnection { close(): void }
-export interface ChangeHandlers { ready(): void; change(data: string): void; view(data: string): void; compaction?(data: string): void; error(): void }
+export interface ChangeHandlers { ready(): void; change(data: string): void; view(data: string): void; inbox?(data: string): void; compaction?(data: string): void; error(): void }
 export interface ChangeEnvironment {
   open(url: string, handlers: ChangeHandlers): ChangeConnection
   refresh(sessionId: string, hint?: RunHint): void
@@ -48,6 +48,13 @@ export function createRunChangeClient(env: ChangeEnvironment) {
             if (!current()) return
             status(true)
             for (const id of subscribed) env.refresh(id)
+          },
+          inbox(data) {
+            if (!current()) return
+            let value: unknown
+            try { value = JSON.parse(data) } catch { return }
+            if (value && typeof value === 'object' && 'sessionId' in value && typeof value.sessionId === 'string' &&
+              subscribed.has(value.sessionId)) env.refresh(value.sessionId)
           },
           change(data) {
             if (!current()) return

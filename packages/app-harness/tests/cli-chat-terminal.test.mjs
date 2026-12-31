@@ -41,7 +41,7 @@ async function dialog(f, args, exercise) {
     }
   }
   try {
-    const reachedExit = await Promise.race([exercise(prompt, shown).then(() => true), done.then(() => false)])
+    const reachedExit = await Promise.race([exercise(prompt, shown, stdin).then(() => true), done.then(() => false)])
     assert.ok(reachedExit, 'CLI exited early. ' + error)
     stdin.write('/exit\r')
     assert.equal(await done, 0, error)
@@ -214,4 +214,73 @@ interactive('terminal chat answers two ask_user calls with the same model ID by 
   const scripted = await f.call(['chat', '--target', 'test', '--project', f.project.id, '-p', 'no questions please'])
   assert.equal(scripted.code, 0, scripted.stderr)
   assert.ok(!(requests.at(-1).tools ?? []).some(tool => tool.function.name === 'ask_user'))
+})
+
+for (const afterCompletion of [false, true]) {
+  interactive('an answer drafted before another client responds cannot ' + (afterCompletion ? 'start a new Run' : 'queue a child'), async t => {
+    const release = Promise.withResolvers()
+    let calls = 0
+    const f = await fixture(t, async () => {
+      if (++calls === 1) return stream([
+        { choices: [{ index: 0, delta: { role: 'assistant', tool_calls: [{ index: 0, id: 'ask-1', type: 'function',
+          function: { name: 'ask_user', arguments: JSON.stringify({ question: 'Which database?' }) } }] }, finish_reason: null }] },
+        { choices: [{ index: 0, delta: {}, finish_reason: 'tool_calls' }] },
+      ])
+      await release.promise
+      return successfulModel()
+    }, release.resolve)
+    await dialog(f, [], async (prompt, shown, stdin) => {
+      await prompt()
+      const [session] = await sessions(f)
+      await prompt('pick a database', active)
+      await shown('? Which database?')
+      stdin.write('unfinished answer')
+      const [run] = await runs(f, session.id)
+      const base = '/runs/' + run.id
+      const events = await f.request(base + '/events?afterSeq=0')
+      const { operationId } = events.find(event => event.kind === 'tool-started' && event.name === 'ask_user')
+      await f.request(base + '/questions/answer', { operationId, answer: 'SQLite' })
+      await shown('✓ ask_user')
+      if (afterCompletion) {
+        release.resolve()
+        await prompt()
+      }
+      assert.match(await prompt('', afterCompletion ? idle : active), /previous question ended/)
+      if (!afterCompletion) {
+        release.resolve()
+        await prompt()
+      }
+      assert.match(await prompt('/status'), /Parent /)
+      assert.equal((await runs(f, session.id)).length, 1)
+    })
+    assert.equal(calls, 2)
+  })
+}
+
+interactive('terminal Enter queues a child and /steer changes the active Run before following the queued receipt', async t => {
+  const release = Promise.withResolvers(), requests = []
+  const f = await fixture(t, async (_, init) => {
+    requests.push(JSON.parse(init.body))
+    if (requests.length === 1) await release.promise
+    return successfulModel()
+  }, release.resolve)
+  await dialog(f, [], async prompt => {
+    await prompt()
+    const [session] = await sessions(f)
+    await prompt('start', active)
+    assert.match(await prompt('next task', active), /Queued/)
+    assert.match(await prompt('/steer preserve compatibility', active), /Guidance accepted/)
+    assert.equal((await runs(f, session.id)).length, 1)
+    release.resolve()
+    assert.match(await prompt(), /CLI answer/)
+    const turns = await runs(f, session.id)
+    assert.equal(turns.length, 2)
+    const first = turns.find(run => run.input === 'start'), child = turns.find(run => run.input === 'next task')
+    assert.equal(child.history.parentNodeId, first.resultNodeId)
+    assert.equal(child.status, 'completed')
+    assert.ok((await prompt('/status')).includes('Parent ' + child.resultNodeId))
+  })
+  assert.equal(requests.length, 3)
+  assert.equal(requests[1].messages.at(-1).content, 'preserve compatibility')
+  assert.equal(requests[2].messages.at(-1).content, 'next task')
 })

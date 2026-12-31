@@ -2,7 +2,7 @@ import type { RunEventView, RunView, ToolTrace } from './client-types.js'
 import { isBashTrace, isApplyPatchTrace } from './client-types.js'
 import type { NativeToolRequest, ProtocolViewBlock, ProtocolViewExchange, ProtocolViewSnapshot } from '../core/view/types.js'
 import { runTrace, traceElapsed, type RunTraceStep, type ToolTraceStep } from './run-trace.js'
-import { toolContextReadiness, toolDisplayName } from './tool-call-view.js'
+import { toolContextReadiness, toolDisplayName, toolTraceStatus } from './tool-call-view.js'
 import type { JsonValue } from '@anybox/models'
 
 export type TrajectoryRole = 'system' | 'user' | 'context' | 'assistant' | 'tool' | 'status'
@@ -151,7 +151,13 @@ export function sessionTrajectory(runs: readonly RunView[], eventsMap: ReadonlyM
     const native = events.length > 0 && run.history.kind !== 'legacy-unknown'
     const inputRows = (exchange: ProtocolViewExchange | undefined) => {
       for (const input of exchange?.inputs ?? []) {
-        if (input.role === 'user') continue
+        if (input.role === 'user') {
+          // Later exchanges can carry literal Steers or tool image captions. Preserve their order and repetitions.
+          if (exchange !== firstExchange) rows.push({ ...base, id: `${run.id}:input:${exchange!.id}:${input.id}`,
+            role: 'user', label: '补充输入', input: input.text, output: '', state: 'recorded',
+            ...(view?.status === 'provisional' ? { provisional: true } : {}) })
+          continue
+        }
         const key = JSON.stringify([run.sessionId, view?.protocolId, input.role, input.text])
         if (initialization.has(key)) continue
         initialization.add(key)
@@ -168,8 +174,8 @@ export function sessionTrajectory(runs: readonly RunView[], eventsMap: ReadonlyM
         input: summary === undefined ? '此前内容已压缩为摘要，正在读取摘要正文…' : summary === null ? '此前内容已压缩为摘要；摘要正文暂时无法读取。' : summary,
         preview: '此前内容已压缩为摘要', output: '', state: 'recorded' })
     }
-    const actualInputs = native ? [...new Set(view?.exchanges.flatMap(exchange =>
-      (exchange.inputs ?? []).filter(input => input.role === 'user' && input.text !== run.input).map(input => input.text)) ?? [])] : []
+    const actualInputs = native ? [...new Set((firstExchange?.inputs ?? [])
+      .filter(input => input.role === 'user' && input.text !== run.input).map(input => input.text))] : []
     rows.push({ ...base, id: `${run.id}:user`, role: 'user', label: '用户', input: [original,
       ...actualInputs.map(text => `实际模型输入\n${text}`)].filter(Boolean).join('\n\n'), preview: original, output: '', state: 'recorded',
       ...timing(run.createdAt, undefined) })
@@ -179,7 +185,7 @@ export function sessionTrajectory(runs: readonly RunView[], eventsMap: ReadonlyM
         const started = startedTool(step, trace.steps, events), call = step.call
         rows.push({ ...base, id: toolRowId(run.id, step, trace.steps), role: 'tool',
           label: toolDisplayName(call.name), input: toolInput(call),
-          output: started ? toolOutput(call) : '未开始执行', state: call.state, tool: call,
+          output: started ? toolOutput(call) : call.skipReason ? toolTraceStatus(call) : '未开始执行', state: call.state, tool: call,
           ...(started ? { step, ...timing(call.startedAt, call.finishedAt) } : {}) })
         continue
       }

@@ -4,6 +4,7 @@ import type { ProtocolViewFrame } from '../core/view/types.js'
 import type { CompactionChange } from '../core/compaction/port.js'
 
 export interface RunChangeStream {
+  publishInbox(sessionId: string): void
   publish(change: RunChange): void
   publishProtocolView(progress: ProtocolViewFrame): void
   publishCompaction(change: CompactionChange): void
@@ -13,6 +14,7 @@ export interface RunChangeStream {
 
 /** One SSE response owns its timers/listeners. At most one pending hint per subscribed Session. */
 export function openRunChangeStream(response: ServerResponse, sessionIds: ReadonlySet<string>): RunChangeStream {
+  const inboxes = new Set<string>()
   const pending = new Map<string, RunChange>()
   const compactions = new Map<string, CompactionChange>()
   const progressFrames = new Map<string, string>()
@@ -25,6 +27,7 @@ export function openRunChangeStream(response: ServerResponse, sessionIds: Readon
   const done = new Promise<void>(resolve => { exited = resolve })
   const cleanup = () => {
     closed = true
+    inboxes.clear()
     pending.clear()
     compactions.clear()
     progressFrames.clear()
@@ -56,6 +59,11 @@ export function openRunChangeStream(response: ServerResponse, sessionIds: Readon
       pending.delete(sessionId)
       write(`event: run-changed\ndata: ${JSON.stringify(change)}\n\n`)
       if (closed || blocked) break
+    }
+    for (const sessionId of inboxes) {
+      if (closed || blocked) break
+      inboxes.delete(sessionId)
+      write(`event: inbox-changed\ndata: ${JSON.stringify({ sessionId })}\n\n`)
     }
     for (const [key, change] of compactions) {
       if (closed || blocked) break
@@ -93,6 +101,11 @@ export function openRunChangeStream(response: ServerResponse, sessionIds: Readon
   }
   return {
     done, close,
+    publishInbox(sessionId) {
+      if (closed || !sessionIds.has(sessionId)) return
+      inboxes.add(sessionId)
+      schedule()
+    },
     publish(change) {
       if (closed || !sessionIds.has(change.sessionId)) return
       pending.set(change.sessionId, change)

@@ -18,6 +18,7 @@ import { computerCleanupTargets } from '../core/tool-environments/history.js'
 import type { ImageRef } from '../core/image/port.js'
 import { imageLimits } from '../core/image/limits.js'
 import type { Run } from '../core/run/domain.js'
+import type { InboxAction, InboxInput } from '../core/run/inbox.js'
 import type { Session, SessionDefaults } from '../core/session/domain.js'
 import { computerToolTarget } from '@anybox/computer-protocol'
 import { listTools } from '../core/tool/catalog.js'
@@ -55,7 +56,7 @@ type RunHistoryQuery =
   | { readonly record: number; readonly block: number; readonly part: number; readonly offset: number }
 
 // An embedded HTTP adapter can omit capabilities that its composition cannot own.
-type OptionalCommands = 'openProject' | 'getRunEnvironmentAccess' | 'answerQuestion'
+type OptionalCommands = 'submitInbox' | 'getInbox' | 'findInboxMessage' | 'updateInbox' | 'openProject' | 'getRunEnvironmentAccess' | 'answerQuestion'
 export interface HarnessServerApiCommands extends Omit<ForwardedCommands, OptionalCommands>, Partial<Pick<ForwardedCommands, OptionalCommands>> {
   listAgents(): readonly { readonly id: string }[]
   environmentManagement: EnvironmentManagement
@@ -103,6 +104,7 @@ export interface HarnessServerApiCommands extends Omit<ForwardedCommands, Option
 }
 
 export interface HarnessServerHttpHandler extends ApplicationHttpPort {
+  notifyInboxChange(sessionId: string): void
   notifyRunChange(change: RunChange): void
   notifyProtocolView(progress: ProtocolViewFrame): void
   notifyCompactionChange(change: CompactionChange): void
@@ -308,6 +310,7 @@ function runEventView(event: RunEvent, access?: RunEnvironmentAccess, units?: Ru
     case 'operation-failed': return { ...base, category: event.category, ...processExitProjection(event.result, Boolean(units?.workspaces)) }
     case 'model-started': return base
     case 'model-tool-calls': return { ...base, calls: event.calls.map(call => toolCallView(call, access, units)) }
+    case 'tool-skipped': return { ...base, ...toolCallView(event.call, access, units), requestId: event.call.id }
     case 'tool-started': return { ...base, ...toolCallView(event.call, access, units), requestId: event.call.id,
       ...(event.parentRequestId === undefined ? {} : { parentRequestId: event.parentRequestId }) }
     case 'tool-observed': {
@@ -953,6 +956,28 @@ export function createHarnessServerHttpHandler(initialCommands: HarnessServerApi
         json(response, 200, value)
         return
       }
+      const inboxMatch = /^\/api\/v1\/sessions\/([^/]+)\/inbox(?:\/(actions)|\/by-key\/([^/]+))?$/.exec(path)
+      if (inboxMatch && commands.submitInbox && commands.getInbox && commands.findInboxMessage && commands.updateInbox) {
+        const [, id, actions, key] = inboxMatch, sessionId = decodeURIComponent(id)
+        if (method === 'GET' && !actions) {
+          const result = key === undefined ? await commands.getInbox(sessionId)
+            : await commands.findInboxMessage(sessionId, decodeURIComponent(key))
+          if (!result) throw failure(404, 'inbox-not-found')
+          json(response, 200, result)
+          return
+        }
+        if (method === 'POST' && key === undefined) {
+          if (actions) {
+            const body = await requestObject(request, ['action', 'id', 'revision', 'input', 'runId'])
+            json(response, 200, await commands.updateInbox(sessionId, body as unknown as InboxAction))
+          } else {
+            const body = await requestObject(request, ['delivery', 'runId', 'inboxId', 'input', 'images', 'files', 'idempotencyKey', 'modelId', 'questions'])
+            if (body.questions === true && !commands.answerQuestion) throw failure(400, 'invalid-input')
+            json(response, 200, await commands.submitInbox(sessionId, body as unknown as InboxInput))
+          }
+          return
+        }
+      }
       const keyMatch = /^\/api\/v1\/sessions\/([^/]+)\/runs\/by-key\/([^/]+)$/.exec(path)
       if (method === 'GET' && keyMatch) {
         const run = await commands.getRunByKey(decodeURIComponent(keyMatch[1]), decodeURIComponent(keyMatch[2]))
@@ -1100,11 +1125,13 @@ export function createHarnessServerHttpHandler(initialCommands: HarnessServerApi
       }
       const createRunMatch = /^\/api\/v1\/sessions\/([^/]+)\/runs$/.exec(path)
       if (method === 'POST' && createRunMatch) {
-        const body = await requestObject(request, ['parentNodeId', 'input', 'images', 'files', 'idempotencyKey', 'modelId', 'questions'])
+        const body = await requestObject(request, ['parentNodeId', 'input', 'images', 'files', 'idempotencyKey', 'modelId', 'questions', 'onlyIfIdle'])
+        if (body.onlyIfIdle !== undefined && typeof body.onlyIfIdle !== 'boolean') throw failure(400, 'invalid-input')
         if (body.images !== undefined && (!Array.isArray(body.images) || body.images.length > imageLimits.maxImages || body.images.some(image =>
           !image || typeof image !== 'object' || Array.isArray(image) || Object.keys(image).some(key => key !== 'assetId') || typeof image.assetId !== 'string' || !image.assetId || image.assetId.length > 1024))) throw failure(400, 'invalid-input')
         if (body.questions !== undefined && typeof body.questions !== 'boolean') throw failure(400, 'invalid-input')
         const run = await commands.startRun({
+          ...(body.onlyIfIdle ? { onlyIfIdle: true } : {}),
           // Only a composition that can deliver answers offers ask_user.
           ...(body.questions === true && commands.answerQuestion ? { questions: true } : {}),
           sessionId: decodeURIComponent(createRunMatch[1]),
@@ -1222,8 +1249,12 @@ export function createHarnessServerHttpHandler(initialCommands: HarnessServerApi
       return [...(typeof current.listProjectWorkspaces === 'function' ? ['projects.workspaces.v1'] : []), ...(current.environmentManagement ? ['agent-environment-access.v1'] : []), ...(current.mcpConnections ? ['mcp-environment.v1'] : []), ...(current.listComputerEnvironments ? ['computer-environments'] : []), ...(current.directoryBrowsingSupported?.() ? ['projects.browse'] : []),
         ...(current.directoryCreationSupported?.() ? ['projects.create-directory'] : []),
         ...(current.skills ? ['skills.v1'] : []),
+        ...(current.submitInbox && current.getInbox && current.findInboxMessage && current.updateInbox ? ['inbox.v1'] : []),
         ...(typeof current.answerQuestion === 'function' ? ['user-questions.v1'] : []),
         ...(current.localDirectorySelectionSupported?.() === true ? ['projects.local-directories'] : [])]
+    },
+    notifyInboxChange(sessionId) {
+      if (!closing) for (const stream of changeStreams) stream.publishInbox(sessionId)
     },
     notifyRunChange(change) {
       if (!closing) for (const stream of changeStreams) stream.publish(change)

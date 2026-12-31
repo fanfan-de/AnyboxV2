@@ -77,6 +77,8 @@ Harness 的 run-state v14 和 Personal Agent 的 v20 为环境偏好、会话选
 | 方法 | 职责 |
 | --- | --- |
 | `findAcceptedRun(input)` | 在解析当前配置之前查已接受幂等键，同时验证原始输入、附件 ID 与顺序、父节点和显式模型一致 |
+| `inbox` | [排队与引导](#排队与引导)的消息提交、查询、操作和调度事务 |
+| `readSteers(runId, ownerEpoch, conclusion?)` | 按所有权版本取本轮尚未绑定模型请求的引导。给出结论且没有待用引导时，同一事务封闭接收并保存结论 |
 | `describeImages(sessionId, assetIds)` | 准备阶段读取受信图片元数据 |
 | `readFileSnapshots(sessionId, ids, signal?)` | 返回受管文件正文读取；只读取保存的快照，不重新打开项目源文件 |
 | `registerRun(id, input, now, prompts, model, native)` | 原子复核并接受 Run，返回 `{ run, created }`；`native.units` 存在时经单元附着组件 `requireApprovedIn` 复核并固定到 Run |
@@ -87,7 +89,7 @@ Harness 的 run-state v14 和 Personal Agent 的 v20 为环境偏好、会话选
 | `findContextCompaction(sessionId, nodeId)` | 返回覆盖该节点的已完成摘要 |
 | `saveContextCompaction(record)` | 保存一条已完成的摘要并返回 `{ compaction, created }`；同一节点已有记录时返回已有的那条 |
 | `getCompletedContextRef(sessionId, nodeId, runId?)` | 核对已提交成功节点，返回可作缓存键的不可变引用 |
-| `startOperation(runId, operation, at)` | running 接受正常操作；cancelling 仅接受显式 cleanup:true 且 kind:operation 的清理操作；保存 intent、初始记录及 started 事件，返回是否准入 |
+| `startOperation(runId, operation, at)` | running 接受正常操作，cancelling 仅接受显式 cleanup:true 且 kind:operation 的清理操作。接受时保存 intent、初始记录及 started 事件，返回 true。拒绝返回 false，因引导跳过顶层工具返回 `skipped` |
 | `observeOperation(runId, operationId, observation, at)` | 允许 running/cancelling 的已开始操作提交结果、错误或清理失败事实 |
 | `loadRunContext(id)` | 返回已接受 Run 与项目 ID，不含运行期模型计划 |
 | `getRun(id)` / `getRunExecution(id)` | 读取 Run 和执行计数/阶段 |
@@ -140,6 +142,20 @@ run-state v10 新增独立版本化 RunResumeState，不复活旧 Run phase 写�
 
 公开的 Run 带可选的 `compactionId`。摘要正文不随 Run 返回，经 `SessionPort.getContextCompaction(sessionId, id)` 单独读取；`findContextCompaction(sessionId, nodeId)` 按覆盖节点查询。
 
+## 排队与引导
+
+Session 在 `apply` 登记 [run-inbox v1](../../../packages/app-harness/src/core/session/sqlite-inbox-schema.ts)。[消息账本](../../../packages/app-harness/src/core/session/sqlite-inbox.ts)使用 `harness_run_inboxes` 保存每条执行链的当前成功节点、正在执行或上一次结算的 Run、暂停原因和修订号。`harness_inbox_runs` 记录各轮所属的执行链，`harness_inbox_messages` 保存原始提交、投递顺序及处理状态。首次投递用运行中或已成功的 Run 建立队列，之后从该链任何已绑定的 Run 均可定位同一队列。同父并行的 Run 互不接续。没有投递的历史无需补数据。
+
+同一会话内按幂等键查原始提交，相同请求返回同一消息的当前状态，修改原始目标、输入、模型选择或有序附件后复用键会报冲突。新队列消息固定提交时显式选择的模型 ID，缺省时取会话模型，再取该链当前或上一轮的模型。入队事务一并保留[图片](../images/image-assets.md)与[文件快照](project-files.md)。操作按修订号校验，只有仍在等待的排队消息可改文字、撤回，或提升为当前 Run 的纯文本引导。提升保留消息 ID，顺序按实际提升时间重排。快照包含已建立的队列、等待或准备中的排队消息及引导，可通过原幂等键单独查回已绑定或撤回的消息。
+
+[Run 组件](../execution/run.md)使用 `ready`、`claim` 和 `block` 调度。领取队头时核对前一轮身份，使用当前成功节点作为父节点。`registerRun` 事务复核领取的消息、修订号和完整输入，在同一提交中绑定 Run、转交附件并占用该链。直接发送带 `onlyIfIdle` 时，同父已有活动 Run 或待发消息会拒绝。队列排空后从其最新成功节点普通发送仍沿用原执行链。结算成功时新节点与队列位置一起提交。有待发消息的前驱失败、取消或中断时保留原位置并暂停。准入失败也暂停，已领取但没有绑定证明的准备在重启后须显式恢复。提交后通过 `harness.inbox.changed` 提醒调度方重新查询。
+
+结算已提交但回执丢失时，幂等确认会对仍有待发消息的链再次发送调度通知，不重复写入终态或节点。若前驱的实际退出无法确认，`failedExit` 在事务内复核前驱和等待队头，将该链标为 `exit-unconfirmed`。用户只能撤回剩余消息。最后一条撤回或服务重启都不会解除此标记，也不会改写 Run 结果。
+
+[Steer 事务](../../../packages/app-harness/src/core/session/sqlite-steers.ts)只接受发往本链当前运行中、尚未进入清理的 Run 的纯文本。顶层工具写入意图前遇到引导，事务在 `harness_skipped_tools` 保存跳过决定，并仅追加一次 `tool-skipped` 事件，不登记外部操作。已登记操作仍按原身份查回，工具脚本内部调用不在此处截断。读取引导后状态为 `preparing`，写入模型意图的事务校验 `steerIds` 顺序并绑定为 `bound`。准备后新到的消息留在下一次读取。成功观察响应记为 `responded`，表示模型返回了响应。无成功观察的已绑定请求记为 `unknown`，结算时尚未绑定的引导记为 `undelivered`，两者均不自动重发。
+
+[消息账本测试](../../../tests/inbox-ledger.test.mjs)覆盖同链顺序、幂等、竞争、归档、跳过与中断恢复、附件过期和事务回滚。
+
 ## 表、通知与资源归属
 
 `run-state` v13 在 `harness_runs` 中保存不可变的 `application_prefix` 和 `estimated_input_tokens`。旧 Run 默认使用原生历史，输入估算缺省，无需改写旧 JSON。该组件拥有 `harness_context_compactions`、`harness_run_resumes`、`harness_agent_tool_settings`、`harness_session_defaults`、`harness_sessions`、`harness_runs`、`harness_nodes`、`harness_run_events`、`harness_native_initializations`、`harness_native_records`、`harness_run_operations`、`harness_native_contexts`、`harness_native_results` 的领域规则。节点、原生记录和恢复链受不可变约束保护。SQLite 连接与排他锁归[存储组件](../infrastructure/local-sqlite.md)。
@@ -182,7 +198,7 @@ NativeRunInput v3 保存文件引用及顺序，v1/v2 读取时 files=[]，旧 J
 
 ## 归档与恢复
 
-归档事务检查 running/cancelling Run；存在活动记录返回 `session-has-active-runs`，不主动取消。Run 接受事务在幂等检查后复核 archivedAt，与归档串行裁决；已接受幂等请求仍返回原 Run，冲突仍报错。准备后拒绝的 program 由 Run 清理并等待退出，不发布节点或保留资源。重复归档保留原时间，恢复清空时间。归档后选模和新 Run 返回 `session-archived`；旧 dialogue-v1 也可归档/恢复，但恢复不解除旧格式只读限制。
+归档事务检查 running/cancelling Run，存在活动记录返回 `session-has-active-runs`，待发或准备中的排队消息返回 `inbox-session-pending`。归档不主动取消工作。Run 接受事务在幂等检查后复核 archivedAt，与归档串行裁决。已接受幂等请求仍返回原 Run，冲突仍报错。准备后拒绝的 program 由 Run 清理并等待退出，不发布节点或保留资源。重复归档保留原时间，恢复清空时间。归档后选模和新 Run 返回 `session-archived`。旧 dialogue-v1 也可归档和恢复，恢复不解除旧格式只读限制。
 
 归档不改历史、协议绑定、节点、原生记录、图片和文件快照。图片导入/文件准备在准入时拒绝归档会话，已开始的草稿操作继续按原生命周期退出；历史查询、附件读取和草稿续期保持可用。归档/恢复通过现有 track 操作管理，组件关闭等待已接受写入。
 

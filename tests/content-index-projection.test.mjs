@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { decodeRecordContent, projectRecordContent } from '../packages/app-harness/dist/core/protocol-agents/content-index.js'
-import { describeContent } from '../packages/app-harness/dist/core/view/content.js'
+import { describeContent, planContent } from '../packages/app-harness/dist/core/view/content.js'
 import { projectNativeExchange } from '../packages/app-harness/dist/core/protocol-agents/projection.js'
 
 const text = 'private-content-marker', name = 'exec_command'
@@ -15,6 +15,17 @@ const samples = {
   'gemini-interactions': { status: 'requires_action', steps: [{ type: 'thought', summary: [{ text }], signature: text },
     { type: 'model_output', content: [] }, { type: 'function_call', name, id: 'request', arguments: { text } }] },
 }
+
+test('Steer makes earlier final answers part of the process in full and indexed projections', () => {
+  for (const kind of ['message', 'final']) {
+    const rows = [{ kind: 'tools', exchangeId: 'e1' }, { kind, exchangeId: 'e2' },
+      { kind, exchangeId: 'e3', result: true }, { kind, exchangeId: 'e3', result: true }]
+    assert.equal(planContent(rows, true).answer, 2)
+    assert.equal(planContent(rows, true, true).answer, 2)
+    assert.equal(planContent(rows, false).answer, -1)
+    assert.equal(planContent([...rows, { kind: 'protected', exchangeId: 'e4' }], true).answer, -1)
+  }
+})
 
 test('four protocols retain only public structure and stable positions before response slicing', () => {
   for (const [protocol, payload] of Object.entries(samples)) {

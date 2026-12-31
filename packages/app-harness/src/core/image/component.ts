@@ -6,7 +6,7 @@ import { join, resolve } from 'node:path'
 import type { Component } from '@nya/core'
 import type { OwnedCall } from '../contracts.js'
 import { localStorageServiceKey } from '@anybox/storage-sqlite/port'
-import type { LocalStoragePort, StorageMigration, StorageReader, StorageRow } from '@anybox/storage-sqlite/port'
+import type { LocalStoragePort, StorageMigration, StorageReader, StorageRow, StorageTransaction } from '@anybox/storage-sqlite/port'
 import { imageLimits, validateImageBatch } from './limits.js'
 import { imageAssetsServiceKey, imageAssetError, isImageAssetError } from './port.js'
 import type { ImageAssetsOptions, ImageAssetsPort, ImageRef } from './port.js'
@@ -186,6 +186,15 @@ export function createImageAssetsComponent(options: ImageAssetsOptions): Compone
     accepting = true
     timer = setInterval(() => { if (accepting) void collect().catch(() => { ctx.logger.warn('Image collection will retry after a storage failure') }) }, interval)
     timer.unref()
+    const retain = (tx: StorageTransaction, scopeId: string, ownerKey: string, raw: readonly string[], refs?: readonly ImageRef[]) => {
+      ensureOpen(); text(scopeId); text(ownerKey)
+      const requested = ids(raw), at = timestamp()
+      const actual = requested.map(id => lookup(tx, scopeId, id, at))
+      validateImageBatch(actual)
+      if (refs && actual.some((ref, index) => !sameImage(ref, refs[index]!))) throw imageAssetError('asset-invalid')
+      for (const id of new Set(requested)) tx.execute('INSERT OR IGNORE INTO harness_image_retentions (asset_id, owner_key) VALUES (?, ?)', [id, ownerKey])
+      return Object.freeze(actual.map(({ expiresAt: _expiresAt, ...ref }) => Object.freeze(ref)))
+    }
     const service: ImageAssetsPort = {
       importImage(input, signal) {
         const scopeId = text(input.scopeId)
@@ -255,14 +264,22 @@ export function createImageAssetsComponent(options: ImageAssetsOptions): Compone
         return track(db.read(reader => { const at = timestamp(); return Object.freeze(requested.map(id => lookup(reader, scopeId, id, at))) }))
       },
       retainIn(tx, scopeId, ownerKey, refs) {
-        ensureOpen(); text(scopeId); text(ownerKey)
         if (!Array.isArray(refs)) throw imageAssetError('asset-invalid')
-        const requested = ids(refs.map(ref => ref.assetId)), at = timestamp()
-        const actual = requested.map(id => lookup(tx, scopeId, id, at))
-        validateImageBatch(actual)
-        if (actual.some((ref, index) => !sameImage(ref, refs[index]!))) throw imageAssetError('asset-invalid')
-        for (const id of new Set(requested)) tx.execute('INSERT OR IGNORE INTO harness_image_retentions (asset_id, owner_key) VALUES (?, ?)', [id, ownerKey])
-        return Object.freeze(actual.map(({ expiresAt: _expiresAt, ...ref }) => Object.freeze(ref)))
+        return retain(tx, scopeId, ownerKey, refs.map(ref => ref.assetId), refs)
+      },
+      holdPendingIn(tx, scopeId, messageId, assetIds) {
+        return retain(tx, scopeId, `queue-input:${text(messageId)}`, assetIds)
+      },
+      releasePendingIn(tx, scopeId, messageId, assetIds) {
+        ensureOpen(); text(scopeId)
+        const owner = `queue-input:${text(messageId)}`, until = expiry(timestamp())
+        for (const id of new Set(ids(assetIds))) {
+          const released = tx.execute(`DELETE FROM harness_image_retentions WHERE asset_id = ? AND owner_key = ?
+            AND EXISTS (SELECT 1 FROM harness_image_assets WHERE id = ? AND scope_id = ?)`, [id, owner, id, scopeId])
+          // A withdrawn message can become a draft again, even after a long wait.
+          if (released.changes) tx.execute(`UPDATE harness_image_assets SET expires_at = ? WHERE id = ?
+            AND NOT EXISTS (SELECT 1 FROM harness_image_retentions WHERE asset_id = ?)`, [until, id, id])
+        }
       },
       readImage(scopeId, rawId, signal) {
         text(scopeId); const id = assetId(rawId)

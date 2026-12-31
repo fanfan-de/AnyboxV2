@@ -279,6 +279,73 @@ for (const protocolId of Object.keys(factories)) test(`${protocolId}: live reque
   } finally { releases.forEach(release => release()); await f.close(); rmSync(directory, { recursive: true, force: true }) }
 })
 
+for (const protocolId of Object.keys(factories)) test(`${protocolId}: Steer skips an unadmitted tool, then continues a candidate final answer in the same Run`, { timeout: 10000 }, async () => {
+  const directory = mkdtempSync(join(tmpdir(), 'anybox-native-steer-'))
+  const gates = Array.from({ length: 3 }, () => ({ started: Promise.withResolvers(), finish: Promise.withResolvers() }))
+  const state = { secrets: new Map(), requests: [], responses: [
+    toolResponse(protocolId, 'bash', 'do-not-run', { command: 'printf ran > should-not-exist' }),
+    answer(protocolId, 'previous candidate'), answer(protocolId, 'corrected answer'), answer(protocolId, 'child'),
+  ], beforeResponse() {
+    const gate = gates[state.requests.length - 1]
+    gate?.started.resolve()
+    return gate?.finish.promise
+  } }
+  const f = await host(directory, protocolId, state, { http: true })
+  try {
+    const session = await f.harness.createSession(f.project.id, 'assistant', 'default')
+    const accepted = await f.harness.startRun({ sessionId: session.id, parentNodeId: null, input: 'original task', idempotencyKey: 'task' })
+    const { inbox } = f.root.get('harness.session-runs')
+    const steer = input => inbox.submit(session.id, { delivery: 'steer', runId: accepted.id, idempotencyKey: input, input })
+    await gates[0].started.promise
+    const first = await steer('only inspect')
+    assert.equal(first.status, 'pending')
+    assert.equal(state.requests.length, 1)
+    gates[0].finish.resolve()
+    await gates[1].started.promise
+    assert.equal((await inbox.find(session.id, 'only inspect')).status, 'bound')
+    assert.equal(existsSync(join(directory, 'should-not-exist')), false)
+    await steer('keep the interface')
+    await steer('include tests')
+    gates[1].finish.resolve()
+    await gates[2].started.promise
+    assert.equal((await inbox.find(session.id, 'only inspect')).status, 'responded')
+    const live = decodeProtocolView(f.harness.getView(accepted.id))
+    assert.deepEqual(live.exchanges.at(-1).inputs.map(item => item.text), ['keep the interface', 'include tests'])
+    gates[2].finish.resolve()
+    const settled = await f.harness.waitRun(accepted.id)
+    assert.equal(settled.output, 'corrected answer')
+    assert.equal(settled.input, 'original task')
+    assert.equal((await f.harness.listRuns(session.id)).length, 1)
+    assert.equal((await inbox.find(session.id, 'include tests')).status, 'responded')
+    await assert.rejects(steer('too late'))
+    const events = await f.harness.getRunEvents(accepted.id)
+    assert.deepEqual(events.filter(item => item.kind === 'tool-skipped').map(item => item.call.id), ['do-not-run'])
+    assert.ok(!events.some(item => item.kind === 'tool-started' || item.kind === 'tool-observed'))
+    const exposed = (await readRunHTTP(f, `/runs/${accepted.id}/events`)).find(event => event.kind === 'tool-skipped')
+    assert.equal(exposed.requestId, 'do-not-run')
+    assert.equal(exposed.name, 'bash')
+    assert.equal(exposed.operationId, events.find(item => item.kind === 'tool-skipped').operationId)
+    assert.equal(exposed.result, undefined)
+    const records = await f.harness.getRunRecords(accepted.id)
+    const history = portableHistory(records)
+    assert.deepEqual(history.map(event => event.role), ['user', 'assistant', 'tool', 'user', 'assistant', 'user', 'user', 'assistant'])
+    assert.equal(history[2].id, 'do-not-run')
+    assert.equal(JSON.parse(history[2].output).error.executed, false)
+    assert.equal(JSON.parse(history[2].output).error.code, 'user-steered')
+    if (protocolId === 'anthropic-messages') assert.equal(history[2].isError, true)
+    for (const target of Object.keys(factories)) {
+      const text = JSON.stringify(encodePortableHistory(target, history).items)
+      assert.match(text, /user-steered.*only inspect.*previous candidate.*keep the interface.*include tests.*corrected answer/)
+    }
+    assert.deepEqual(projectProtocolRecords(protocolId, records).at(-1).inputs, live.exchanges.at(-1).inputs)
+    await run(f, session.id, settled.resultNodeId, 'continue')
+    assert.equal(state.requests.length, 4)
+    for (const input of ['only inspect', 'keep the interface', 'include tests']) {
+      assert.equal(JSON.stringify(state.requests[3]).split(input).length, 2, 'ancestor steering text occurs exactly once')
+    }
+  } finally { gates.forEach(gate => gate.finish.resolve()); await f.close(); rmSync(directory, { recursive: true, force: true }) }
+})
+
 for (const protocolId of Object.keys(factories)) test(`${protocolId}: native tool history survives Runs, restart and isolated branches`, async () => {
   const directory = mkdtempSync(join(tmpdir(), 'anybox-native-history-'))
   const state = { secrets: new Map(), requests: [], responses: [toolResponse(protocolId), answer(protocolId, 'ROOT-ANSWER')] }
@@ -1010,6 +1077,34 @@ async function untilEvent(f, runId, match) {
   assert.fail('the Run did not reach the expected event')
 }
 const asksUser = event => event.kind === 'tool-started' && event.call.name === 'ask_user'
+
+test('Steer waits for an admitted ask_user and skips the next call in its batch', { timeout: 10000 }, async () => {
+  const directory = mkdtempSync(join(tmpdir(), 'anybox-steer-question-'))
+  const protocol = 'chat-completions'
+  const mixed = toolResponse(protocol, 'ask_user', 'ask', { question: 'Which database?' })
+  mixed.choices[0].message.tool_calls.push(...toolResponse(protocol, 'bash', 'next', { command: 'printf ran > should-not-exist' }).choices[0].message.tool_calls)
+  const state = { secrets: new Map(), requests: [], responses: [mixed, answer(protocol, 'chosen')] }
+  const f = await host(directory, protocol, state)
+  try {
+    const session = await f.harness.createSession(f.project.id, 'assistant', 'default')
+    const run = await f.harness.startRun({ sessionId: session.id, parentNodeId: null, input: 'Ask me', idempotencyKey: 'mixed', questions: true })
+    const question = await untilEvent(f, run.id, asksUser)
+    await f.root.get('harness.session-runs').inbox.submit(session.id, {
+      delivery: 'steer', runId: run.id, idempotencyKey: 'steer', input: 'do not write',
+    })
+    assert.equal(state.requests.length, 1)
+    await f.harness.answerQuestion(run.id, { operationId: question.operationId }, 'SQLite')
+    assert.equal((await f.harness.waitRun(run.id)).status, 'completed')
+    assert.equal(existsSync(join(directory, 'should-not-exist')), false)
+    const [answer, skip, steer] = state.requests[1].messages.slice(-3)
+    assert.equal(answer.tool_call_id, 'ask')
+    assert.deepEqual(JSON.parse(answer.content), { answer: 'SQLite' })
+    assert.equal(skip.tool_call_id, 'next')
+    assert.equal(JSON.parse(skip.content).error.executed, false)
+    assert.deepEqual(steer, { role: 'user', content: 'do not write' })
+    assert.deepEqual((await f.harness.getRunEvents(run.id)).filter(event => event.kind === 'tool-started').map(event => event.call.id), ['ask'])
+  } finally { await f.close(); rmSync(directory, { recursive: true, force: true }) }
+})
 
 test('a blank built-in ask_user rejects the entire batch before any side effect and accepts a corrected question', async () => {
   const directory = mkdtempSync(join(tmpdir(), 'anybox-ask-user-blank-batch-'))

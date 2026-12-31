@@ -25,7 +25,7 @@
 3. 没有函数调用时拼接当前回复的 output_text，返回完成，并要求当前 NativeReply 有 response 记录。
 4. 有函数调用时先纯预检整个批次，合法批次串行执行本地工具，可修正的名称/schema 拒绝返回整批错误反馈。下一轮发送新增 `{ type: 'function_call_output', call_id, output }`，output 是实际工具结果或预检错误的 JSON 字符串；真实图片结果在这些文本回填之后附加 user/input_image 消息。完整历史由同一 execution 衔接，循环不复制历史数组。
 
-Loop 1.4.0 的预检反馈保持原始 call_id；同批合法同伴也返回 batch-rejected，整批未执行。精确声明名/schema 指引、每 Run 三批反馈额度及恢复计数由[共享预检规则](protocol-agent-registry.md#准备与执行)统一约束；没有工具别名，损坏原生 arguments JSON/ID 与实际执行故障不走修正路径。
+Loop 的预检反馈保持原始 call_id；同批合法同伴也返回 batch-rejected，整批未执行。精确声明名/schema 指引、每 Run 三批反馈额度及恢复计数由[共享预检规则](protocol-agent-registry.md#准备与执行)统一约束；没有工具别名，损坏原生 arguments JSON/ID 与实际执行故障不走修正路径。
 
 Responses 服务端 web_search 与会话选择的本地工具 分开：前者的声明、能力和结果属于原生驱动，不调用本地工具服务。搜索默认关闭，需在模型配置显式声明能力和原生参数。
 
@@ -43,12 +43,12 @@ Effect 清理先等待 registration.unregister()，停止本绑定代的新 prog
 
 ## 兼容限制与验证
 
-Responses 原生恢复接受 Loop 1.0.0/1.1.0/1.2.0/1.3.0/1.4.0、记录格式 1/2、匹配 checkpoint，并由 Models 验证连接、历史作用域和参数兼容。切换到 Responses 的新 Run 可由应用事件编码前缀。旧 dialogue-v1 只供查看，显式声明图片能力的配置支持用户图片输入，未知多模态输出明确拒绝。
+Responses 原生恢复接受 Loop 1.0.0 至 1.5.0、记录格式 1/2、匹配 checkpoint，并由 Models 验证连接、历史作用域和参数兼容。切换到 Responses 的新 Run 可由应用事件编码前缀。旧 dialogue-v1 只供查看，显式声明图片能力的配置支持用户图片输入，未知多模态输出明确拒绝。
 
 [原生协议测试](../../../tests/native-protocol-agents.test.mjs) 验证工具续轮、加密续接跨 Run/重启保存、分支隔离、搜索引用、拒绝和截断；[Models 协议测试](../../../packages/models/tests/protocols.test.mjs) 与[原生边界测试](../../../packages/models/tests/native-boundaries.test.mjs) 验证驱动传输和原生边界；[投影测试](../../../tests/native-projection.test.mjs) 验证安全且有界的显示。统一执行 `npm run check`。
 
 ## 工具库初始化与图片
 
-当前绑定使用 Loop 1.4.0。活跃 Run 恢复游标由本协议 Loop 解释；恢复首轮回放最后耐久响应，工具结果从原 operation 领取，不重新调用原模型请求；toolRequestCorrections 保留本 Run 已用预检反馈额度，旧游标缺省为零。模型调用名与参数严格遵循[会话固定的工具声明](../sessions/session.md#agent-工具与会话固定)，整批通过[预检](protocol-agent-registry.md#准备与执行)后才可执行。
+当前绑定支持[运行中引导](protocol-agent-registry.md#运行中引导)。活跃 Run 恢复游标由本协议 Loop 解释；恢复首轮回放最后耐久响应，工具结果从原 operation 领取，不重新调用原模型请求；toolRequestCorrections 保留本 Run 已用预检反馈额度，旧游标缺省为零。模型调用名与参数严格遵循[会话固定的工具声明](../sessions/session.md#agent-工具与会话固定)，整批通过[预检](protocol-agent-registry.md#准备与执行)后才可执行。
 
 图片工具的不可变字节引用先与实际观察同事务保留，program 私有 resolver 在提交后接纳；下一次增量 exchange 为对应用户图片块传入匹配 resourceRefs。驱动、原生记录 v2 和既有图片 codec 不因本次工具反馈改动升级，历史没有 base64。文本模型收到结构化不支持结果。正常模型结束也由 Runtime 关闭 Run 进程 scope、保存最终退出的通用清理观察后再结算；本 Loop 不管理进程句柄或决定清理顺序。验证见 [native-tool-library.test.mjs](../../../tests/native-tool-library.test.mjs)。

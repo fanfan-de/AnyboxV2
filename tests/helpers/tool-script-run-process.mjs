@@ -1,4 +1,4 @@
-import { execFileSync } from 'node:child_process'
+import { scriptProcesses } from './script-processes.mjs'
 import { existsSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
@@ -15,6 +15,4 @@ writeFileSync(join(directory, 'secrets.json'), JSON.stringify([...state.secrets]
 const session = await f.createSession('default')
 const accepted = await f.harness.startRun({ sessionId: session.id, parentNodeId: null, input: 'Interrupted', idempotencyKey: 'interrupted' })
 while (!existsSync(join(directory, 'marker'))) await delay(10)
-const scriptProcess = execFileSync('ps', ['-o', 'pid=,args=', '--ppid', String(process.pid)], { encoding: 'utf8' })
-  .split('\n').find(line => line.includes('--allow-worker'))
-process.send({ runId: accepted.id, scriptProcessId: Number(scriptProcess?.trim().split(/\s+/)[0]) })
+process.send({ runId: accepted.id, scriptProcessId: scriptProcesses()[0] })

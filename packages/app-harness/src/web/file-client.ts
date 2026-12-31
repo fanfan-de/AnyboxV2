@@ -9,7 +9,7 @@ export function pendingFilesValid(value: PendingSubmission): boolean {
     const selections = validateFileSelections(value.fileSelections ?? [])
     const files = value.files ?? []
     if (!Array.isArray(files) || files.length > fileLimits.maxFiles || files.some(file => !isFileRef(file))) return false
-    if ((selections.length || files.length) && value.schemaVersion !== 3) return false
+    if ((selections.length || files.length) && value.schemaVersion !== 3 && value.schemaVersion !== 4) return false
     if (selections.length && !validId(value.preparationKey)) return false
     return !files.length || !selections.length || files.length === selections.length
   } catch { return false }

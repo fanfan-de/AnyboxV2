@@ -5,6 +5,7 @@ import type { FileRef, FileContent } from '../project-files/domain.js'
 import type { ImageRef } from '../image/port.js'
 import type { RunSkills } from '../skill/runtime.js'
 import type { RunQuestions } from './questions.js'
+import type { SteerInput } from './inbox.js'
 import type { RunScripts } from './scripts.js'
 import type { ToolDefinition } from '@anybox/tool-api'
 import type { ToolSelectionSnapshot } from '../tool/catalog.js'
@@ -166,6 +167,8 @@ export interface OperationDescriptor<T> {
   readonly kind: 'model' | 'operation'
   readonly intent: JsonValue
   readonly records?: readonly ProtocolRecord[]
+  /** Bound to the immutable model request in the same transaction as its intent. */
+  readonly steerIds?: readonly string[]
   observe(value: T): OperationObservation
 }
 
@@ -176,10 +179,15 @@ export interface ProtocolViewFrame {
   readonly payload: JsonValue
 }
 
+/** No operation was admitted for this call. The protocol still owes the model its paired result. */
+export type SkippedTool = { readonly name: string; readonly skipped: 'steer' }
+
 export interface RunHost {
   readonly signal: AbortSignal
+  /** A successful conclusion with no pending inputs seals this Run in the same transaction. */
+  readSteers(conclusion?: ProtocolConclusion): Promise<readonly SteerInput[]>
   perform<T>(descriptor: OperationDescriptor<T>, start: () => OwnedCall<T>): Promise<T>
-  executeTools(requests: readonly ValidatedToolRequest[], scheduling?: 'serial', batchId?: string): Promise<readonly ToolObservation[]>
+  executeTools(requests: readonly ValidatedToolRequest[], scheduling?: 'serial', batchId?: string): Promise<readonly (ToolObservation | SkippedTool)[]>
   publish(frame: ProtocolViewFrame): void
 }
 

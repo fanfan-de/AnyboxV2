@@ -185,7 +185,7 @@ export function createProtocolAgentsComponent(): Component.Object<void, {
           if (history.binding.protocolId !== protocolId ||
             history.binding.protocolId !== history.modelSnapshot.protocolId ||
             history.records.some(record => record.protocolId !== protocolId) ||
-            !['1.0.0', '1.1.0', '1.2.0', '1.3.0', '1.4.0'].includes(history.binding.loopVersion) ||
+            !['1.0.0', '1.1.0', '1.2.0', '1.3.0', '1.4.0', '1.5.0'].includes(history.binding.loopVersion) ||
             ![1, 2].includes(history.binding.recordFormatVersion)) throw modelFailure('unsupported-request')
           const checkpoint = history.checkpoint
           if (!checkpoint || typeof checkpoint !== 'object' || Array.isArray(checkpoint)) throw modelFailure('unsupported-request')
@@ -277,23 +277,28 @@ export function createProtocolAgentsComponent(): Component.Object<void, {
           }
           const acceptedSnapshot = input.resume?.run.modelSnapshot as import('@anybox/models').NativeModelSnapshot | undefined
           const binding: ProtocolBindingSnapshot = { protocolId, generationId: entry.id + ':' + driver.generationId,
-            driverVersion: owned.snapshot.protocolVersion, loopVersion: '1.4.0', recordFormatVersion: owned.recordFormatVersion, viewSchemaVersion: 2 }
+            driverVersion: owned.snapshot.protocolVersion, loopVersion: '1.5.0', recordFormatVersion: owned.recordFormatVersion, viewSchemaVersion: 2 }
           let closing: Promise<ProgramExitReport> | undefined, executed = false
           const program: PreparedRunProgram = { binding, modelSnapshot: acceptedSnapshot ?? owned.snapshot, initialization: input.initialization, input: input.input,
             signal, estimatedInputTokens,
             async execute(host) {
               if (executed) throw modelFailure('invalid-response')
               executed = true
-              try { return await entry.loop(createExchangeRunner(owned, host, { sessionId: input.sessionId, runId: input.runId },
-                imageRefs, input.initialization.prompts, refs => {
-                  for (const ref of refs) {
-                    const prior = permitted.get(ref.id)
-                    if (prior && !isDeepStrictEqual(prior, ref)) throw modelFailure('invalid-resource')
-                    permitted.set(ref.id, ref)
-                  }
-                }, { allowedTools: declarations, aliases: originalComputerNames(input.initialization),
-                  questions: runQuestions(input.input), admittedBatchId: input.resume?.state.batch?.id }, replay, toolRequestCorrections), initial) }
-              catch (error) {
+              try {
+                const runner = createExchangeRunner(owned, host, { sessionId: input.sessionId, runId: input.runId },
+                  imageRefs, input.initialization.prompts, refs => {
+                    for (const ref of refs) {
+                      const prior = permitted.get(ref.id)
+                      if (prior && !isDeepStrictEqual(prior, ref)) throw modelFailure('invalid-resource')
+                      permitted.set(ref.id, ref)
+                    }
+                  }, { allowedTools: declarations, aliases: originalComputerNames(input.initialization),
+                    questions: runQuestions(input.input), admittedBatchId: input.resume?.state.batch?.id }, replay, toolRequestCorrections)
+                let conclusion = await entry.loop(runner, initial)
+                // Keep the exact execution, conversation and correction budget. Only the final response owns the result.
+                while (await runner.continueAfter(conclusion)) conclusion = await entry.loop(runner, {})
+                return conclusion
+              } catch (error) {
                 if (host.signal.aborted || program.signal.aborted) throw error
                 const failure = error instanceof RunFailure ? error : normalizeModelFailure(error)
                 return { kind: 'failed', category: failure.category, error: failure.message }

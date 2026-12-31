@@ -44,6 +44,8 @@
 | `read(scopeId, ids, signal?)` | 返回有界内容副本；复核作用域、期限、字节数和 SHA-256，不回源文件补取 |
 | `renew(scopeId, ids)` | 未过期草稿续至当前时刻后 24 小时；已保留引用没有有效期；不复活过期内容 |
 | `retainIn(tx, scopeId, ownerKey, refs)` | 在调用方同一个业务库事务中同步验证引用并保存永久凭证；不得另开事务或执行文件 I/O |
+| `holdPendingIn(tx, scopeId, messageId, snapshotIds)` | 在[入队事务](session.md#排队与引导)检查现有快照内容和批次限制，按消息保留已选字节，排队时无需浏览器续期 |
+| `releasePendingIn(tx, scopeId, messageId, snapshotIds)` | 撤回或注册 Run 时只释放这条消息的临时凭证，最后一份凭证释放后恢复 24 小时草稿期限 |
 
 Session 传入经验证的 sessionId 作为 scopeId，ownerKey 对本组件不透明。FileRef 保存 snapshotId、projectId、相对 path、可选 range、actualRange、byteLength、sha256、createdAt 和草稿 expiresAt。正文只经受管 read 获取，不向浏览器提供源绝对路径。服务名与随机 ID 本身不是权限边界。
 
@@ -53,7 +55,7 @@ Session 允许旧 `dialogue-v1` 和归档会话浏览目录、搜索及预览当
 
 ## 持久归属、幂等与回收
 
-组件在 apply 登记 `project-files` v1，拥有 `harness_file_snapshots`、`harness_file_retentions` 和 `harness_file_preparations`。字节为业务库 BLOB，快照元数据不变。Session 只拥有 Run 引用和顺序，不能直接写这些表。
+组件在 apply 登记 `project-files` v1，拥有 `harness_file_snapshots`、`harness_file_retentions` 和 `harness_file_preparations`。字节为业务库 BLOB，快照元数据不变。Session 持有待发消息和 Run 的引用及顺序，不能直接写这些表。
 
 准备批次按 scopeId/key 唯一，指纹包含项目和有序选择。同键请求串行等待前次退出；提交后重试返回原批次，同键不同内容报冲突。失败批次不留下部分快照。快照被回收后仍保留批次行作为轻量墓碑，旧键报过期，不能悄悄重新读取源文件。
 

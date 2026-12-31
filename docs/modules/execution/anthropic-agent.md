@@ -30,7 +30,7 @@ Run 通过[注册表](protocol-agent-registry.md) prepare 建立 program。首�
 
 服务端搜索不会进入 本地工具的操作队列。web_search_20250305 默认关闭，只有能力与原生参数都显式声明时才启用；pause_turn 不制造虚假的本地 tool-started 事件。
 
-Loop 1.4.0 对可修正的工具名/schema 预检错误，按原始 tool_use_id 返回结构化 JSON，并设置该 tool_result 的 is_error:true；同批合法同伴也收到 batch-rejected，整批未执行。精确声明名/schema 指引、每 Run 三批反馈额度及恢复计数由[共享预检规则](protocol-agent-registry.md#准备与执行)统一约束；没有工具别名，损坏原生调用/ID 与实际执行故障不走修正路径。
+Loop 对可修正的工具名/schema 预检错误，按原始 tool_use_id 返回结构化 JSON，并设置该 tool_result 的 is_error:true；同批合法同伴也收到 batch-rejected，整批未执行。精确声明名/schema 指引、每 Run 三批反馈额度及恢复计数由[共享预检规则](protocol-agent-registry.md#准备与执行)统一约束；没有工具别名，损坏原生调用/ID 与实际执行故障不走修正路径。
 
 ## 原生展示
 
@@ -46,12 +46,12 @@ ordered thinking、签名、redacted 块、服务端搜索块及引用元数据�
 
 ## 兼容与验证
 
-恢复要求同协议、记录格式 1/2、Loop 1.0.0/1.1.0/1.2.0/1.3.0/1.4.0 和兼容的模型执行语义。跨 API 或换 Key 时，应用事件可重组为新的历史前缀，旧签名仍留在原生记录。旧 dialogue-v1 只供查看。显式声明图片能力的配置支持用户 image 块，不认识的多模态输出块会拒绝。
+恢复要求同协议、记录格式 1/2、Loop 1.0.0 至 1.5.0 和兼容的模型执行语义。跨 API 或换 Key 时，应用事件可重组为新的历史前缀，旧签名仍留在原生记录。旧 dialogue-v1 只供查看。显式声明图片能力的配置支持用户 image 块，不认识的多模态输出块会拒绝。
 
 [原生协议测试](../../../tests/native-protocol-agents.test.mjs) 覆盖 thinking/签名跨 Run 恢复、pause_turn 自动续轮、服务端搜索关联、重启、分支和拒绝/截断；[Messages 驱动测试](../../../packages/models/tests/anthropic-messages.test.mjs) 覆盖原生块顺序、流式签名、参数、清理和注销；[投影测试](../../../tests/native-projection.test.mjs) 覆盖安全显示与工具块身份。统一执行 `npm run check`。
 
 ## 工具库初始化与图片
 
-当前绑定使用 Loop 1.4.0。活跃 Run 恢复游标由本协议 Loop 解释；恢复首轮回放最后耐久响应，工具结果从原 operation 领取，不重新调用原模型请求；toolRequestCorrections 保留本 Run 已用预检反馈额度，旧游标缺省为零。模型调用名与参数严格遵循[会话固定的工具声明](../sessions/session.md#agent-工具与会话固定)，整批通过[预检](protocol-agent-registry.md#准备与执行)后才可执行。
+当前绑定支持[运行中引导](protocol-agent-registry.md#运行中引导)。活跃 Run 恢复游标由本协议 Loop 解释；恢复首轮回放最后耐久响应，工具结果从原 operation 领取，不重新调用原模型请求；toolRequestCorrections 保留本 Run 已用预检反馈额度，旧游标缺省为零。模型调用名与参数严格遵循[会话固定的工具声明](../sessions/session.md#agent-工具与会话固定)，整批通过[预检](protocol-agent-registry.md#准备与执行)后才可执行。
 
 图片工具的不可变字节引用先与实际观察同事务保留，program 私有 resolver 在提交后接纳；下一次增量 exchange 为对应用户图片块传入匹配 resourceRefs。驱动、原生记录 v2 和既有图片 codec 不因本次工具反馈改动升级，历史没有 base64。文本模型收到结构化不支持结果。正常模型结束也由 Runtime 关闭 Run 进程 scope、保存最终退出的通用清理观察后再结算；本 Loop 不管理进程句柄或决定清理顺序。验证见 [native-tool-library.test.mjs](../../../tests/native-tool-library.test.mjs)。

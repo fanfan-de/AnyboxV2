@@ -1,4 +1,6 @@
 import { splitScopedId } from './harness-client.js'
+import { createInboxView } from './inbox-view.js'
+import { steerStatus } from './inbox-client.js'
 import { createFileView } from './file-view.js'
 import { createSkillPicker } from './skills-client.js'
 import type { FilePreviewRequest } from './file-sidebar.js'
@@ -137,16 +139,22 @@ export function createSessionPanel(pane: Pane, projectName: string, controller: 
       <h2>有什么想法？</h2><p>从这里开始，与 Anybox Harness 一起完成。</p>
       <div class="empty-branches" aria-label="选择已有对话分支" hidden></div>
     </div>
-    <form class="composer">
+    <div class="composer-delivery">
       <section class="question-panel" aria-label="Agent 的提问" aria-live="polite" hidden>
         <p class="question-label">Agent 在等你回答</p>
         <p class="question-text"></p>
         <div class="question-options" role="group" aria-label="建议的回答"></div>
-        <p class="question-hint">也可以在下方输入回答，按 Enter 发送。</p>
+        <div class="question-controls">
+          <textarea class="question-answer" rows="1" aria-label="回答 Agent 的提问" placeholder="输入回答，按 Enter 发送"></textarea>
+          <button class="answer-button" type="button">发送回答</button>
+        </div>
       </section>
+      <section class="inbox" aria-label="消息队列" hidden></section>
+    </div>
+    <form class="composer">
       <small class="composer-workspaces" hidden></small>
       <div class="composer-images" aria-label="待发送图片" aria-live="polite" hidden></div>
-      <textarea rows="2" placeholder="随心输入，或输入 / 选择 Skill" aria-label="消息"></textarea>
+      <textarea class="message-input" rows="2" placeholder="随心输入，或输入 / 选择 Skill" aria-label="消息"></textarea>
       <input class="image-picker" type="file" accept="image/png,image/jpeg,image/webp" multiple hidden>
       <p class="composer-model-hint" role="status" hidden></p>
       <div class="composer-footer">
@@ -164,7 +172,7 @@ export function createSessionPanel(pane: Pane, projectName: string, controller: 
   heading.title = '拖动标题，将会话移动到其他面板边缘'
   get('strong').textContent = '新建会话'
   get('small').textContent = projectName
-  const transcript = get<HTMLElement>('.transcript'), messageInput = get<HTMLTextAreaElement>('textarea')
+  const transcript = get<HTMLElement>('.transcript'), messageInput = get<HTMLTextAreaElement>('.message-input')
   const latest = get<HTMLButtonElement>('.follow-latest')
   const runHistory = get<HTMLElement>('.run-history'), viewSwitch = get<HTMLElement>('.session-view-switch')
   const viewButtons = [...viewSwitch.querySelectorAll<HTMLButtonElement>('[data-view-mode]')]
@@ -174,7 +182,8 @@ export function createSessionPanel(pane: Pane, projectName: string, controller: 
   const emptyBranches = get<HTMLElement>('.empty-branches')
   const questionPanel = get<HTMLElement>('.question-panel'), questionText = get<HTMLElement>('.question-text')
   const questionOptions = get<HTMLElement>('.question-options'), defaultPlaceholder = messageInput.getAttribute('placeholder') ?? ''
-  let questionKey = ''
+  const answerInput = get<HTMLTextAreaElement>('.question-answer'), answerButton = get<HTMLButtonElement>('.answer-button')
+  let questionKey = '', questionId = ''
   let layout: readonly unknown[] = [], savedScroll = { ...initialScroll }, deferred = false
   let dialoguePath: SessionSnapshot['path'] = []
   let dialogueAtBottom = initialScroll.dialogue === 0, dialogueNeedsBottom = dialogueAtBottom
@@ -192,6 +201,7 @@ export function createSessionPanel(pane: Pane, projectName: string, controller: 
   let renderNodes: Node[] = []
   const active = isActive
   const listeners = new AbortController(), options = { signal: listeners.signal }
+  const inboxView = createInboxView(get('.inbox'), controller, listeners.signal, () => panel.render())
   const usageView = createContextUsageView(element, `agent--context-usage-${pane.id}`, listeners.signal, {
     compact: () => { void controller.compactContext() }, cancel: () => { void controller.cancelCompaction() },
   })
@@ -440,18 +450,23 @@ export function createSessionPanel(pane: Pane, projectName: string, controller: 
     JSON.stringify([state.question, state.answering, Boolean(state.pending)])
   const renderQuestion = (state: ReturnType<SessionController['snapshot']>): void => {
     const question = state.question
+    const id = JSON.stringify([question?.runId, question?.operationId, question?.requestId])
+    if (questionId !== id) { questionId = id; answerInput.value = '' }
+    answerInput.disabled = !question || state.answering || Boolean(state.session?.archivedAt)
+    answerButton.disabled = answerInput.disabled || !answerInput.value.trim()
     const key = questionRenderKey(state)
     if (key === questionKey) return
     questionKey = key
     questionPanel.hidden = !question
     questionText.textContent = question?.question ?? ''
+    const askingRun = question && state.runs.find(item => item.id === question.runId)
+    get('.question-label').textContent = askingRun ? 'Agent 在等你回答 · ' + (askingRun.input.trim().slice(0, 36) || askingRun.id.slice(-6)) : 'Agent 在等你回答'
     questionOptions.hidden = !question?.options.length
     questionOptions.replaceChildren(...(question?.options ?? []).map(option => {
       const button = document.createElement('button')
       button.type = 'button'; button.dataset.answerOption = option; button.textContent = option; button.disabled = state.answering
       return button
     }))
-    messageInput.setAttribute('placeholder', question ? '输入回答，按 Enter 发送' : defaultPlaceholder)
   }
   // A trace refresh can have the next operation in memory while the previous question is still on screen.
   const questionIsCurrent = () => {
@@ -459,6 +474,14 @@ export function createSessionPanel(pane: Pane, projectName: string, controller: 
     panel.render()
     return false
   }
+  answerInput.addEventListener('input', () => { answerButton.disabled = answerInput.disabled || !answerInput.value.trim() }, options)
+  const answer = () => {
+    if (!answerButton.disabled && questionIsCurrent()) void controller.answerQuestion(answerInput.value)
+  }
+  answerInput.addEventListener('keydown', event => {
+    if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) { event.preventDefault(); answer() }
+  }, options)
+  answerButton.addEventListener('click', answer, options)
   questionOptions.addEventListener('click', event => {
     const button = (event.target as HTMLElement).closest<HTMLButtonElement>('button[data-answer-option]')
     if (button && !button.disabled && button.dataset.answerOption !== undefined && questionOptions.contains(button) && questionIsCurrent()) {
@@ -467,20 +490,34 @@ export function createSessionPanel(pane: Pane, projectName: string, controller: 
   }, options)
   const updateSend = (): void => {
     const state = controller.snapshot()
-    if (state.question && !state.pending) {
-      send.disabled = !state.session || Boolean(state.session.archivedAt) || state.answering || !messageInput.value.trim()
-      return
-    }
     const imagesReady = !state.images.length || (imageModelReady() && state.images.every(image => image.status === 'ready'))
-    send.disabled = !state.session || Boolean(state.session.archivedAt) || state.session.historyMode === 'dialogue-v1' || state.busy || state.loading || (!state.pending && (!modelReady() || !imagesReady || state.files.some(file => !file.selection || Boolean(file.error)) || (!messageInput.value.trim() && !state.images.length && !state.files.length)))
+    const ready = modelReady() && imagesReady && !state.files.some(file => !file.selection || Boolean(file.error)) &&
+      Boolean(messageInput.value.trim() || state.images.length || state.files.length)
+    const target = state.destination
+    send.hidden = !state.pending && target?.selected?.inbox?.paused === 'exit-unconfirmed'
+    const blocked = send.hidden || target && (['unavailable', 'choose', 'stale'].includes(target.mode) || target.selected?.run?.status === 'cancelling')
+    send.disabled = !state.session || Boolean(state.session.archivedAt) || state.session.historyMode === 'dialogue-v1' ||
+      state.busy || state.loading || (!state.pending && (!ready || blocked))
+    inboxView.render(state, ready)
   }
   messageInput.addEventListener('input', () => { controller.setDraft(messageInput.value); resizeInput(); updateSend() }, options)
   messageInput.addEventListener('keydown', event => {
     if (fileView.keydown(event) || skillPicker?.keydown(event)) return
-    if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) { event.preventDefault(); compose.requestSubmit() }
+    if (event.key !== 'Enter' || event.shiftKey || event.isComposing) return
+    event.preventDefault()
+    const mode = controller.snapshot().destination?.mode
+    if ((event.ctrlKey || event.metaKey) && mode !== 'idle' && mode !== 'legacy') inboxView.steer()
+    else compose.requestSubmit()
   }, options)
-  compose.addEventListener('submit', event => { event.preventDefault(); if (!send.disabled && questionIsCurrent()) void controller.submit() }, options)
-  cancel.addEventListener('click', () => { const id = controller.snapshot().run?.id; if (id) void controller.cancel(id) }, options)
+  compose.addEventListener('submit', event => {
+    event.preventDefault()
+    if (!send.disabled && questionIsCurrent() && inboxView.current()) void controller.submit()
+  }, options)
+  const cancelTarget = (state: SessionSnapshot) => state.destination?.selected?.run ?? (state.destination?.mode === 'legacy' || !state.destination ? state.run : undefined)
+  cancel.addEventListener('click', () => {
+    const id = cancelTarget(controller.snapshot())?.id
+    if (id && inboxView.current()) void controller.cancel(id)
+  }, options)
   emptyBranches.addEventListener('click', event => {
     const button = (event.target as HTMLElement).closest<HTMLButtonElement>('button[data-view-node]')
     if (button?.dataset.viewNode) void controller.navigate(button.dataset.viewNode)
@@ -617,6 +654,7 @@ function messageElement(role: 'user' | 'assistant', content: string, isPending =
       if (!records && !runHistory.hidden) trajectory.suspend()
       runHistory.hidden = !records
       runHistory.inert = !records
+      get('.composer-delivery').hidden = records
       compose.hidden = records
       compose.inert = records
       if (records) { usageView.close(); modelPicker.close() }
@@ -698,11 +736,14 @@ function messageElement(role: 'user' | 'assistant', content: string, isPending =
         }))
       }
       imageList.hidden = state.images.length === 0
-      const sendLabel = state.pending ? '重试提交' : state.question ? '发送回答' : '发送消息'
+      const queue = state.destination?.mode === 'queue' && state.destination.selected?.inbox?.paused !== 'exit-unconfirmed'
+      const sendLabel = state.pending ? '重试提交' : queue ? '排到下一轮' : state.destination?.mode === 'legacy' ? '并行发送' : '发送消息'
+      messageInput.setAttribute('placeholder', queue ? '输入下一条消息，按 Enter 排队' : defaultPlaceholder)
       send.setAttribute('aria-label', sendLabel)
       send.title = sendLabel + ' · Enter'
-      cancel.hidden = !active(state.run)
-      cancel.disabled = state.busy || state.run?.status === 'cancelling'
+      const cancellable = cancelTarget(state)
+      cancel.hidden = !active(cancellable)
+      cancel.disabled = state.busy || cancellable?.status === 'cancelling'
       cancel.title = cancel.disabled ? '正在取消运行' : '取消运行'
       if (models) {
         const catalog = models.snapshot(), selected = state.session?.modelId ?? ''
@@ -755,11 +796,12 @@ function messageElement(role: 'user' | 'assistant', content: string, isPending =
       if (messageInput.value !== state.draft) messageInput.value = state.draft
       resizeInput()
       updateSend()
+      const guided = new Set(state.inbox?.messages.filter(message => message.delivery === 'steer' && message.status !== 'withdrawn').map(item => item.runId))
       const progressRuns = state.runs.filter(run => (active(run) || (run.status === 'completed' && run.resultNodeId &&
         state.position.follow?.runId === run.id && state.position.follow.parentNodeId === state.position.viewNodeId) ||
-        (isUnsuccessful(run) && state.views.get(run.id)?.exchanges.some(exchange => exchange.blocks.length))) &&
-        run.history.kind === 'tree' && run.history.parentNodeId === state.position.viewNodeId && state.views.has(run.id))
-      const hasVisibleMessages = Boolean(state.path.length || progressRuns.length || (state.pending && !state.runs.some(item => item.id === state.pending?.runId)))
+        (isUnsuccessful(run) && (guided.has(run.id) || state.views.get(run.id)?.exchanges.some(exchange => exchange.blocks.length)))) &&
+        run.history.kind === 'tree' && run.history.parentNodeId === state.position.viewNodeId && (state.views.has(run.id) || guided.has(run.id)))
+      const hasVisibleMessages = Boolean(state.path.length || progressRuns.length || (state.pending && !state.pending.destination && !state.runs.some(item => item.id === state.pending?.runId)))
       empty.hidden = records || hasVisibleMessages
       empty.inert = records || hasVisibleMessages
       transcript.hidden = records || !hasVisibleMessages
@@ -781,7 +823,7 @@ function messageElement(role: 'user' | 'assistant', content: string, isPending =
       }
       // Path, Runs and event arrays are replaced by the controller. The surrounding maps are mutable.
       // Compare only layout dependencies, then route new views directly to their mounted Turns.
-      const structure: unknown[] = [state.path, state.morePath, state.runs, state.children, state.pending, state.busy, state.loading, readOnly, state.session?.historyMode]
+      const structure: unknown[] = [state.path, state.inbox, state.morePath, state.runs, state.children, state.pending, state.busy, state.loading, readOnly, state.session?.historyMode]
       for (const node of state.path) {
         const id = node.sourceRunId, marker = id && runsById.get(id)?.compactionId
         structure.push(id && state.views.has(id), id && !state.views.has(id) && state.traceLoading?.states.get(id), marker && state.summaries?.get(marker))
@@ -835,6 +877,15 @@ function messageElement(role: 'user' | 'assistant', content: string, isPending =
       const focusedData = focused && Object.keys(focused.dataset).length ? JSON.stringify(focused.dataset) : undefined
       renderNodes = []
       const appendTurn = (runId: string | null): boolean => {
+        for (const message of state.inbox?.messages ?? []) {
+          if (!runId || message.runId !== runId || message.delivery !== 'steer' || message.status === 'withdrawn') continue
+          const item = document.createElement('div')
+          item.className = 'steer-message'; item.dataset.steerId = message.id
+          const label = document.createElement('span'), body = document.createElement('p')
+          label.textContent = '本轮引导 · ' + steerStatus(message)
+          body.textContent = message.input; item.append(label, body)
+          renderNodes.push(item)
+        }
         const turn = runId && updateTurn(runId)
         if (!turn) return false
         renderNodes.push(turn.element)
@@ -913,7 +964,7 @@ function messageElement(role: 'user' | 'assistant', content: string, isPending =
           renderNodes.push(label)
         }
       }
-      if (state.pending && !state.runs.some(item => item.id === state.pending?.runId)) renderNodes.push(messageElement('user', state.pending.input, true, state.pending.images, state.pending.files))
+      if (state.pending && !state.pending.destination && !state.runs.some(item => item.id === state.pending?.runId)) renderNodes.push(messageElement('user', state.pending.input, true, state.pending.images, state.pending.files))
       // Move only changed siblings; protocol components retain their DOM and local state.
       let detached = turns.size - visibleTurns.size
       if (detached > 64) {

@@ -14,9 +14,11 @@ export interface RunChange {
   readonly runId: string
   readonly revision: number
 }
+export const inboxChangedEvent = 'harness.inbox.changed'
 export const runChangedEvent = 'harness.run.changed'
 declare module '@nya/core' {
   interface Events {
+    'harness.inbox.changed': (sessionId: string) => void
     'harness.run.changed': (change: RunChange) => void
     'harness.run-view': (progress: RunViewEvent) => void
   }

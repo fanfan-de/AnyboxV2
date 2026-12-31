@@ -81,6 +81,7 @@ export function findProtocolToolFact(context: ProtocolToolContext | undefined, e
 }
 
 export function toolTraceStatus(call: ToolTrace): string {
+  if (call.skipReason === 'steer') return '收到用户引导，已跳过'
   if (isLibraryToolTrace(call) && isCommand(call.workspace?.originalName ?? call.name, call)) {
     const value = record(call.result)
     if (value?.timed_out === true) return '执行超时'

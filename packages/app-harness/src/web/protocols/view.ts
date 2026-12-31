@@ -195,7 +195,7 @@ function mountPageLayout(element: HTMLElement, flat: boolean) {
     const compact = !flat && options.presentation === 'compact'
     const { answer, segments } = compact ? planContent(rows, completed) : { answer: -1, segments: [] }
     const prefix = answer > 0 ? rows.slice(0, answer) : []
-    const nested = prefix.some(row => row.kind === 'message' || row.kind === 'commentary')
+    const nested = prefix.some(row => row.kind === 'message' || row.kind === 'commentary' || row.kind === 'final')
     const fold = (key: string, parts: readonly ActivityRow[], whole: boolean, body: () => HTMLElement[]) => {
       activityIds.add(key)
       let activity = activities.get(key)

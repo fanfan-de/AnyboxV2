@@ -14,6 +14,7 @@ interface ToolTraceBase {
   environmentTool?: EnvironmentTool
   readonly id: string
   state: ToolTraceState
+  readonly skipReason?: 'steer'
   category?: string
   /** Position in the supplied event sequence, including legacy queued batches. */
   eventIndex?: number
@@ -70,6 +71,9 @@ export interface PendingSubmission {
   readonly fileSelections?: readonly FileSelection[]
   readonly preparationKey?: string
   readonly idempotencyKey: string
+  readonly onlyIfIdle?: true
+  readonly destination?: { readonly delivery: 'queue' | 'steer'; readonly runId?: string; readonly inboxId?: string }
+  readonly questions?: boolean
   readonly parentNodeId?: string | null
   readonly runId?: string
 }

@@ -26,7 +26,7 @@ import type { PromptPort } from '../core/prompt/component.js'
 import { skillsServiceKey, type SkillsPort } from '../core/skill/port.js'
 import { agentPromptServiceKey } from '../core/agent/prompt-binding-component.js'
 import type { AgentPromptPort } from '../core/agent/prompt-binding-component.js'
-import { runChangedEvent, runViewEvent } from '../core/run/notifications.js'
+import { inboxChangedEvent, runChangedEvent, runViewEvent } from '../core/run/notifications.js'
 import { compactionChangedEvent, contextCompactionServiceKey } from '../core/compaction/port.js'
 import type { ContextCompactionPort } from '../core/compaction/port.js'
 import { decodeProtocolView } from '../core/view/decode.js'
@@ -249,6 +249,7 @@ export function createHarnessServerHttpComponent(root: Context, agents: readonly
       let server: HarnessServerHttpHandler | undefined
       ctx.effect(() => async () => { await server?.close() }, 'stop and join application HTTP requests')
       server = createHarnessServerHttpHandler(commands(), { currentCommands: commands, ...hooks })
+      ctx.on(inboxChangedEvent, id => server?.notifyInboxChange(id))
       ctx.on(runChangedEvent, change => server?.notifyRunChange(change))
       ctx.on(compactionChangedEvent, change => server?.notifyCompactionChange(change))
       ctx.on(runViewEvent, progress => {

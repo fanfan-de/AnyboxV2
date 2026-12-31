@@ -45,6 +45,9 @@ export const harnessAssets: readonly ApplicationAsset[] = [
     path: `/applications/harness/web/protocols/${name}.js`, file: fileURLToPath(new URL(`./web/protocols/${name}.js`, import.meta.url)), type: 'text/javascript; charset=utf-8',
   })),
   { path: '/applications/harness/web/tool-call-view.js', file: fileURLToPath(new URL('./web/tool-call-view.js', import.meta.url)), type: 'text/javascript; charset=utf-8' },
+  ...['inbox-client', 'inbox-view'].map(name => ({
+    path: `/applications/harness/web/${name}.js`, file: fileURLToPath(new URL(`./web/${name}.js`, import.meta.url)), type: 'text/javascript; charset=utf-8',
+  })),
   { path: '/applications/harness/web/session-client.js', file: fileURLToPath(new URL('./web/session-client.js', import.meta.url)), type: 'text/javascript; charset=utf-8' },
   { path: '/applications/harness/web/run-change-client.js', file: fileURLToPath(new URL('./web/run-change-client.js', import.meta.url)), type: 'text/javascript; charset=utf-8' },
   { path: '/applications/harness/web/tool-trace.js', file: fileURLToPath(new URL('./web/tool-trace.js', import.meta.url)), type: 'text/javascript; charset=utf-8' },

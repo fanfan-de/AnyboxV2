@@ -67,18 +67,22 @@ Effect 停止新业务，取消并等待受管资源请求和 SSE、释放目录
 | `GET /sessions/:id/compactions/:compactionId` | 摘要元数据与正文；不属于该会话时 404 |
 | `GET /sessions/:id/runs` | 可选 `status=active`、`parentNodeId`（根用 `root`）。加 `summary=1` 读取[摘要页](#会话历史分页) |
 | `GET /sessions/:id/runs/by-key/:key` | 按已接受幂等键只读查询 |
-| `POST /sessions/:id/runs` | `{ parentNodeId, input, images?: [{ assetId }], files?: [{ snapshotId }], idempotencyKey, modelId?, questions?: boolean }`；显式父节点 ID 或 `null`；文本/图片/文件至少一项非空，附件由 Session 校验和原子保留。`questions: true` 表示提交方能回答[向用户提问](../execution/run.md#向用户提问)，只在服务声明 `user-questions.v1` 时发送 |
+| `POST /sessions/:id/runs` | `{ parentNodeId, input, images?: [{ assetId }], files?: [{ snapshotId }], idempotencyKey, modelId?, questions?: boolean, onlyIfIdle?: boolean }`；显式父节点 ID 或 `null`；文本/图片/文件至少一项非空，附件由 Session 校验和原子保留。`questions: true` 表示提交方能回答[向用户提问](../execution/run.md#向用户提问)，只在服务声明 `user-questions.v1` 时发送。`inbox.v1` 支持 [空闲复核](../execution/run.md#inbox-调度) |
+| `GET /sessions/:id/inbox` | `inbox.v1` 返回 `{ inboxes, messages }`，含队列位置、运行目标、暂停原因、修订号、待发消息和引导状态 |
+| `POST /sessions/:id/inbox` | 提交 `{ delivery, input, idempotencyKey }` 和目标，返回消息回执。`queue` 必须在 `runId` 与 `inboxId` 中指定一个目标，可带 `modelId`、`images`、`files`、`questions`。`steer` 必须指定当前 `runId`，只接受最多 16 KiB 的 UTF-8 文本 |
+| `GET /sessions/:id/inbox/by-key/:key` | 按原提交键查回状态，未找到返回 404。同键不同提交返回 409 |
+| `POST /sessions/:id/inbox/actions` | 提交 `{ action, id, revision }`，返回最新快照。消息操作有 `edit`（提供 `input`）、`withdraw` 和 `promote`（提供当前 `runId`）。`resume` 使用队列 ID 和修订号。修订不匹配或状态已变化返回 409 |
 | `POST /sessions/:id/images` | 单图二进制流；返回 201 与受信 `ImageRef`，不接受远端 URL 或本地路径 |
 | `GET /sessions/:id/images/:assetId/content` | 核对会话归属后读取原字节，返回真实 MIME，拒绝跨 origin / cross-site 请求 |
 | `POST /sessions/:id/images/renew` | `{ assetIds }`（最多 8 项）；返回 `{ valid, invalid }`，不复活已过期图片 |
 | `GET /runs/:id` | 已提交 Run 状态 DTO |
 | `GET /runs/:id/view` | 原生白名单视图，运行中可为 provisional，结束后为 committed。另支持[长任务回看](#长任务回看)查询 |
-| `GET /runs/:id/events` | 可选非负安全整数 `afterSeq`，默认 0。多工作区工具轨迹包括原工具名、Run 固定的工作区名称及目录。[工具脚本](../execution/run-runtime.md#工具脚本)里发起的调用，其 `tool-started` 事件带 `parentRequestId`，值是所属 `run_tool_script` 调用的请求 ID |
+| `GET /runs/:id/events` | 可选非负安全整数 `afterSeq`，默认 0。多工作区工具轨迹包括原工具名、Run 固定的工作区名称及目录。[工具脚本](../execution/run-runtime.md#工具脚本)里发起的调用，其 `tool-started` 事件带 `parentRequestId`，值是所属 `run_tool_script` 调用的请求 ID。因引导跳过的调用只出现 `tool-skipped`，提供 `requestId`、`operationId` 与调用摘要，不计入已执行工具 |
 | `GET /runs/:id/wait` | 可选 `timeoutMs`（0..25000，默认 25000）；返回 `{ done, timedOut, run }` |
 | `POST /runs/:id/cancel` | `{}`；请求取消并返回当前状态，实际结束由 wait/查询确认 |
 | `POST /runs/:id/questions/answer` | `{ operationId, answer }`，使用 `tool-started` 给出的操作编号，落库后返回 `{ operationId, requestId, answer }` |
 | `POST /runs/:id/questions/:requestId/answer` | 兼容旧客户端，接收 `{ answer }`。调用编号在该 Run 内唯一且操作仍待答时，落库后返回 `{ requestId, answer }`。有歧义返回 409 `question-ambiguous` |
-| `GET /changes` | 重复 `sessionId` 参数，订阅 1..4 个不同会话的 SSE；除 `run-changed` 和协议视图外，还发送压缩状态提示 `compaction-changed` |
+| `GET /changes` | 重复 `sessionId` 参数，订阅 1..4 个不同会话的 SSE；除 `run-changed` 和协议视图外，还发送压缩状态提示 `compaction-changed`，以及仅含 `sessionId` 的队列刷新提示 `inbox-changed` |
 
 能够转交回答的装配在 `/instance` 的能力中声明 `user-questions.v1`。没有这项能力时，Run 请求里的 `questions` 不生效，也不开放回答路由。新旧服务沿用这项声明。具体回答方式由提问事件确定。有 `operationId` 时客户端将它原样放入请求体，失败后不改用调用编号重发。旧事件缺少此字段时，只能使用可安全编码为单一路径段且未见复用的 `requestId`。工具结果和失败事件带回对应操作编号，旧记录的读取规则见 [Session](../sessions/session.md)。
 

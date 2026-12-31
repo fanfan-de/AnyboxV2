@@ -274,6 +274,25 @@ export function createProjectFilesComponent(options: ProjectFilesOptions = {}): 
           tx.execute('INSERT OR IGNORE INTO harness_file_retentions (snapshot_id,owner_key) VALUES (?,?)', [ref.snapshotId, owner])
         }
       },
+      holdPendingIn(tx, scope, messageId, ids) {
+        if (!accepting) throw fileError('file-unavailable')
+        if (!validId(messageId)) throw fileError('file-invalid')
+        const refs = readIn(tx, scope, validateSnapshotIds(ids)).map(({ file: { expiresAt: _expiry, ...file } }) => Object.freeze(file))
+        for (const ref of refs) tx.execute('INSERT OR IGNORE INTO harness_file_retentions (snapshot_id,owner_key) VALUES (?,?)',
+          [ref.snapshotId, `queue-input:${messageId}`])
+        return Object.freeze(refs)
+      },
+      releasePendingIn(tx, scope, messageId, ids) {
+        if (!accepting) throw fileError('file-unavailable')
+        if (!validId(messageId)) throw fileError('file-invalid')
+        const until = new Date(Date.parse(now()) + fileLimits.draftLifetimeMs).toISOString()
+        for (const id of new Set(validateSnapshotIds(ids))) {
+          const released = tx.execute(`DELETE FROM harness_file_retentions WHERE snapshot_id = ? AND owner_key = ?
+            AND EXISTS (SELECT 1 FROM harness_file_snapshots WHERE id = ? AND scope_id = ?)`, [id, `queue-input:${messageId}`, id, scope])
+          if (released.changes) tx.execute(`UPDATE harness_file_snapshots SET expires_at = ? WHERE id = ?
+            AND NOT EXISTS (SELECT 1 FROM harness_file_retentions WHERE snapshot_id = ?)`, [until, id, id])
+        }
+      },
     }
     ctx.provide(projectFilesServiceKey, service)
   } }

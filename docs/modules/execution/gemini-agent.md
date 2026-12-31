@@ -26,7 +26,7 @@
 
 Loop 保留原生调用对应关系，不在共享 Runtime 中添加 Gemini 专属停止分支。新请求和工具结果保持增量，完整原生历史由同一 execution 持有和恢复。
 
-Loop 1.4.0 的可修正预检反馈保持原始 call_id 与 name，同批合法同伴也返回 batch-rejected，整批未执行。精确声明名/schema 指引、每 Run 三批反馈额度及恢复计数由[共享预检规则](protocol-agent-registry.md#准备与执行)统一约束；没有工具别名，损坏原生调用/ID 与实际执行故障不走修正路径。
+Loop 的可修正预检反馈保持原始 call_id 与 name，同批合法同伴也返回 batch-rejected，整批未执行。精确声明名/schema 指引、每 Run 三批反馈额度及恢复计数由[共享预检规则](protocol-agent-registry.md#准备与执行)统一约束；没有工具别名，损坏原生调用/ID 与实际执行故障不走修正路径。
 
 ## 原生展示
 
@@ -42,12 +42,12 @@ Effect 先等待本注册代 unregister，撤销准入和活跃 program 的信�
 
 ## 兼容限制与验证
 
-支持项目当前的原生 Interactions 文本、显式声明的用户图片输入和已知工具契约。恢复接受 Loop 1.0.0/1.1.0/1.2.0/1.3.0/1.4.0、记录格式 1/2、有效 checkpoint 和 Models 执行语义兼容。跨 API 的新 Run 通过本地应用事件编码历史，Gemini 继续使用无状态请求。
+支持项目当前的原生 Interactions 文本、显式声明的用户图片输入和已知工具契约。恢复接受 Loop 1.0.0 至 1.5.0、记录格式 1/2、有效 checkpoint 和 Models 执行语义兼容。跨 API 的新 Run 通过本地应用事件编码历史，Gemini 继续使用无状态请求。
 
 [原生协议测试](../../../tests/native-protocol-agents.test.mjs) 覆盖原生工具、thought 签名、跨 Run/重启恢复、独立分支和截断；[Gemini Loop 测试](../../../tests/gemini-agent.test.mjs) 覆盖可选输出内容、空回复、工具续轮及坏内容在工具执行前拒绝；[Gemini 驱动测试](../../../packages/models/tests/gemini-interactions.test.mjs) 覆盖 steps 顺序、碎片流、预算状态、签名、实际退出和组件注销；[投影测试](../../../tests/native-projection.test.mjs) 覆盖多内容块和 thought 摘要。统一执行 `npm run check`。
 
 ## 工具库初始化与图片
 
-当前绑定使用 Loop 1.4.0。活跃 Run 恢复游标由本协议 Loop 解释；恢复首轮回放最后耐久响应，工具结果从原 operation 领取，不重新调用原模型请求；toolRequestCorrections 保留本 Run 已用预检反馈额度，旧游标缺省为零。模型调用名与参数严格遵循[会话固定的工具声明](../sessions/session.md#agent-工具与会话固定)，整批通过[预检](protocol-agent-registry.md#准备与执行)后才可执行。
+当前绑定支持[运行中引导](protocol-agent-registry.md#运行中引导)。活跃 Run 恢复游标由本协议 Loop 解释；恢复首轮回放最后耐久响应，工具结果从原 operation 领取，不重新调用原模型请求；toolRequestCorrections 保留本 Run 已用预检反馈额度，旧游标缺省为零。模型调用名与参数严格遵循[会话固定的工具声明](../sessions/session.md#agent-工具与会话固定)，整批通过[预检](protocol-agent-registry.md#准备与执行)后才可执行。
 
 图片工具的不可变字节引用先与实际观察同事务保留，program 私有 resolver 在提交后接纳；下一次增量 exchange 为对应用户图片块传入匹配 resourceRefs。驱动、原生记录 v2 和既有图片 codec 不因本次工具反馈改动升级，历史没有 base64。文本模型收到结构化不支持结果。正常模型结束也由 Runtime 关闭 Run 进程 scope、保存最终退出的通用清理观察后再结算；本 Loop 不管理进程句柄或决定清理顺序。验证见 [native-tool-library.test.mjs](../../../tests/native-tool-library.test.mjs)。

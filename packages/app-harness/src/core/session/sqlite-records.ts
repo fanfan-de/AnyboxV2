@@ -40,6 +40,9 @@ import { advanceExecution, initialRunExecution, parseRunExecution, parseRunEvent
 import type { RunEventData } from '../run/execution.js'
 import type { RunDisplayPage, RunDisplayQuery, SessionPort, SessionRunPort } from './port.js'
 import { contentIndexMigrations, indexResponse, readRunContentIndex } from './sqlite-content-index.js'
+import { inboxMigrations } from './sqlite-inbox-schema.js'
+import { bindInboxRun, continueInbox, createInboxStore, hasSuccessors, requireEmptyInbox, requireIdle, settleInbox } from './sqlite-inbox.js'
+import { takeSteers, skipTool, boundSteers, bindSteers, observeSteers } from './sqlite-steers.js'
 import { portableHistory } from './portable-history.js'
 import type { PortableHistoryEvent } from './portable-history.js'
 import { parseToolEnvironmentSnapshot } from '../tool-environments/domain.js'
@@ -881,9 +884,11 @@ export async function openSqliteSessionRecords(
   manager?: ExecutionEnvironmentManager,
   bindings?: FunctionBindings,
   runTargets?: RunToolTargets,
+  notifyInbox?: (sessionId: string) => Promise<void>,
 ): Promise<SessionRecords> {
   await db.migrate('run-state', migrations)
   await db.migrate('run-content-index', contentIndexMigrations)
+  await db.migrate('run-inbox', inboxMigrations)
   // Only a committed protocol response authorizes tool-stage takeover. A pending model request cannot be replayed.
   await db.transaction(tx => {
     for (const row of tx.all("SELECT id, execution_json FROM harness_runs WHERE status IN ('running', 'cancelling')")) {
@@ -899,12 +904,14 @@ export async function openSqliteSessionRecords(
       projects.releaseWorkspacesIn(tx, id)
       tx.execute("UPDATE harness_runs SET status = 'interrupted', updated_at = ?, execution_json = ?, revision = revision + 1 WHERE id = ?",
         [at, JSON.stringify(next), id])
+      settleInbox(tx, id, 'interrupted')
       tx.execute('INSERT INTO harness_run_events (run_id, seq, at, payload_json) VALUES (?, ?, ?, ?)',
         [id, next.revision, at, JSON.stringify(event)])
     }
   })
 
   const records: SessionRecords = {
+    inbox: createInboxStore(db, inputs, images, files),
     getAgentEnvironmentSelection: (id, fallback) => db.read(reader => environmentSelection(reader, id, fallback)),
     setAgentEnvironmentSelection: (id, input, fallback) => db.transaction(tx => {
       const previous = environmentSelection(tx, id, fallback)
@@ -1009,6 +1016,7 @@ export async function openSqliteSessionRecords(
         if (tx.get("SELECT id FROM harness_runs WHERE session_id = ? AND status IN ('running', 'cancelling') LIMIT 1", [id])) {
           throw treeError('session-has-active-runs')
         }
+        requireEmptyInbox(tx, id)
         tx.execute('UPDATE harness_sessions SET archived_at = ? WHERE id = ?', [inputs.now(), id])
         return sessionFromRow(tx.get('SELECT * FROM harness_sessions WHERE id = ?', [id])!, tx)
       })
@@ -1080,6 +1088,7 @@ export async function openSqliteSessionRecords(
         const session = sessionFromRow(tx.get('SELECT * FROM harness_sessions WHERE id = ?', [input.sessionId])!, tx)
         if (session.archivedAt !== null) throw treeError('session-archived')
         if (session.historyMode !== 'native-local-v1') throw treeError('legacy-session-readonly')
+        if (input.onlyIfIdle) requireIdle(tx, input)
         if (!native || model.schemaVersion !== 3 || (input.parentNodeId === null) !== (native.parentContextRef === null) ||
           (native.applicationPrefix !== undefined && (native.applicationPrefix !== true || input.parentNodeId === null)) ||
           (native.compactionId !== undefined && (typeof native.compactionId !== 'string' || !native.compactionId || native.applicationPrefix !== true)) ||
@@ -1176,6 +1185,8 @@ export async function openSqliteSessionRecords(
           tx.execute('INSERT INTO harness_run_environment_access VALUES(?,?,1,?,?)', [id,JSON.stringify(native.access),native.selectionVersion ?? 0,current.revision])
         }
         tx.execute('INSERT INTO harness_run_resumes (run_id, state_json) VALUES (?, ?)', [id, serialize(initialResumeState)])
+        if (native.inbox) bindInboxRun(tx, id, input, native.inbox, images, files)
+        else continueInbox(tx, id, input)
         return { run: getRun(tx, id)!, created: true }
       })
       if (result.created) await notify(result.run)
@@ -1317,11 +1328,26 @@ export async function openSqliteSessionRecords(
         tx.execute('UPDATE harness_runs SET updated_at = ? WHERE id = ?', [at, id])
       })
     },
+    readSteers(runId, ownerEpoch, conclusion) {
+      return db.transaction(tx => {
+        const state = ownedResume(tx, runId, ownerEpoch)
+        if (!state || !tx.get("SELECT id FROM harness_runs WHERE id=? AND status='running'", [runId])) return []
+        if (state.stage === 'cleanup' || state.stage === 'settling') {
+          if (conclusion && !isDeepStrictEqual(state.conclusion, conclusion)) throw resumeError('run-resume-conflict')
+          return []
+        }
+        const steers = takeSteers(tx, runId)
+        if (conclusion && !steers.length) updateResume(tx, runId, state, { stage: 'cleanup', conclusion })
+        return steers
+      })
+    },
     getRunOperation(runId, id) { return db.read(reader => {
       const row = reader.get('SELECT * FROM harness_run_operations WHERE run_id = ? AND id = ?', [runId, id])
       if (!row) return undefined
       const kind = required(row, 'kind') as 'model' | 'operation' | 'tool', intent = JSON.parse(required(row, 'intent_json')) as JsonValue
+      const steerIds = kind === 'model' && boundSteers(reader, runId, id)
       return Object.freeze({ start: { id, kind, intent,
+        ...(steerIds && steerIds.length ? { steerIds } : {}),
         ...(optional(row, 'tool_json') ? { tool: JSON.parse(required(row, 'tool_json')) } : {}),
         ...(kind === 'operation' && isCleanupIntent(intent) ? { cleanup: true as const } : {}) },
         ...(optional(row, 'observation_json') ? { observation: JSON.parse(required(row, 'observation_json')) } : {}) })
@@ -1337,6 +1363,7 @@ export async function openSqliteSessionRecords(
       })
     },
     async startOperation(runId, operation, at, ownerEpoch) {
+      let skipped: Run | undefined
       const result = await db.transaction(tx => {
         const resume = ownedResume(tx, runId, ownerEpoch)
         const run = getRun(tx, runId)
@@ -1346,13 +1373,17 @@ export async function openSqliteSessionRecords(
         if (run.contextVersion !== 'native-local-v1' || !operation.id || !['model', 'operation', 'tool'].includes(operation.kind)) throw treeError('invalid-history')
         if (operation.kind === 'tool' && !operation.tool) throw new Error('missing tool request')
         if (operation.parent && operation.kind !== 'tool') throw treeError('invalid-history')
+        if (operation.steerIds !== undefined && operation.kind !== 'model') throw treeError('invalid-history')
         const prior = tx.get('SELECT kind, intent_json, tool_json FROM harness_run_operations WHERE run_id = ? AND id = ?', [runId, operation.id])
         if (prior) {
           if (required(prior, 'kind') !== operation.kind || !isDeepStrictEqual(JSON.parse(required(prior, 'intent_json')), operation.intent) ||
+            (operation.kind === 'model' && !isDeepStrictEqual(boundSteers(tx, runId, operation.id), operation.steerIds ?? [])) ||
             !isDeepStrictEqual(optional(prior, 'tool_json') ? JSON.parse(required(prior, 'tool_json')) : null, operation.tool ?? null)) throw resumeError('operation-intent-conflict')
           insertRecords(tx, run, operation.records)
           return run
         }
+        const skip = skipTool(tx, runId, operation)
+        if (skip === 'replay') return 'skipped' as const
         if (operation.tool) {
           const initializationRow = tx.get('SELECT payload_json FROM harness_native_initializations WHERE id = (SELECT initialization_id FROM harness_runs WHERE id = ?)', [runId])
           if (!initializationRow) throw treeError('invalid-history')
@@ -1365,6 +1396,11 @@ export async function openSqliteSessionRecords(
               call?.name !== scriptTool.name || call.id !== operation.parent.requestId) throw treeError('invalid-history')
           }
           validateToolBatch([operation.tool], operation.parent ? initialization.tools : withRunTools(initialization.tools, run.nativeInput), originalComputerNames(initialization))
+          if (skip) {
+            appendEvent(tx, runId, { kind: 'tool-skipped', operationId: operation.id, call: operation.tool }, at)
+            skipped = getRun(tx, runId)!
+            return 'skipped' as const
+          }
           const bound = computerOperationBinding(initialization, operation.tool.name, run.units)
           if (bound) {
             const session = tx.get('SELECT project_id FROM harness_sessions WHERE id = ?', [run.sessionId])!
@@ -1375,6 +1411,7 @@ export async function openSqliteSessionRecords(
         }
         tx.execute('INSERT INTO harness_run_operations (run_id, id, kind, intent_json, tool_json, status) VALUES (?, ?, ?, ?, ?, ?)',
           [runId, operation.id, operation.kind, serialize(operation.intent), operation.tool ? serialize(operation.tool) : null, 'started'])
+        if (operation.kind === 'model') bindSteers(tx, runId, operation)
         insertRecords(tx, run, operation.records)
         if (resume && operation.kind === 'model') updateResume(tx, runId, resume, { stage: 'model-pending' })
         appendEvent(tx, runId, operation.kind === 'tool'
@@ -1382,6 +1419,10 @@ export async function openSqliteSessionRecords(
           : { kind: 'operation-started', operationId: operation.id, operationKind: operation.kind }, at)
         return getRun(tx, runId)!
       })
+      if (result === 'skipped') {
+        if (skipped) await notify(skipped)
+        return result
+      }
       if (result) await notify(result)
       return result !== undefined
     },
@@ -1390,7 +1431,7 @@ export async function openSqliteSessionRecords(
         const resume = ownedResume(tx, runId, ownerEpoch)
         const run = getRun(tx, runId)
         const needsIntent = observation.tool !== undefined || observation.result !== undefined
-        const operation = tx.get(`SELECT status, tool_json, observation_json${needsIntent ? ', intent_json' : ''}
+        const operation = tx.get(`SELECT kind, status, tool_json, observation_json${needsIntent ? ', intent_json' : ''}
           FROM harness_run_operations WHERE run_id = ? AND id = ?`, [runId, operationId])
         if (!run || !operation) throw new Error('invalid operation observation')
         if (required(operation, 'status') !== 'started') {
@@ -1405,6 +1446,7 @@ export async function openSqliteSessionRecords(
         const toolJson = optional(operation, 'tool_json'), encoded = serialize(observation)
         tx.execute('UPDATE harness_run_operations SET status = ?, observation_json = ? WHERE run_id = ? AND id = ?',
           [observation.kind, encoded, runId, operationId])
+        if (operation.kind === 'model') observeSteers(tx, runId, operationId, observation.kind === 'value')
         // Only a tool intent can have registered a Computer operation in startOperation.
         if (toolJson && runUsesComputer(tx, runId)) computers.observeIn(tx, operationId, JSON.parse(encoded) as JsonValue)
         if (observation.checkpoint !== undefined) tx.execute('UPDATE harness_runs SET protocol_checkpoint_json = ? WHERE id = ?', [serialize(observation.checkpoint), runId])
@@ -1517,13 +1559,16 @@ export async function openSqliteSessionRecords(
       return result
     },
     async settleRun(id, outcome, now, ownerEpoch) {
-      let changed = false
+      let changed = false, inboxChanged = false
       const next = await db.transaction(tx => {
         ownedResume(tx, id, ownerEpoch)
         const run = getRun(tx, id)
         if (!run) throw new Error(`unknown run ${id}`)
         const next = settleRun(run, outcome, now)
-        if (next === run) return run
+        if (next === run) {
+          inboxChanged = hasSuccessors(tx, id)
+          return run
+        }
         if (run.units?.workspaces) projects.releaseWorkspacesIn(tx, id)
         insertRecords(tx, run, outcome.records)
         if (next.status === 'completed') {
@@ -1558,10 +1603,13 @@ export async function openSqliteSessionRecords(
           for (const [ordinal, recordId] of outcome.resultRecordIds!.entries()) tx.execute('INSERT INTO harness_native_results (node_id, record_id, ordinal) VALUES (?, ?, ?)', [nodeId, recordId, ordinal])
           tx.execute('UPDATE harness_runs SET result_node_id = ? WHERE id = ?', [nodeId, run.id])
         }
+        const settled = getRun(tx, id)!
+        inboxChanged = settleInbox(tx, id, settled.status, settled.resultNodeId)
         changed = true
-        return getRun(tx, id)!
+        return settled
       })
       if (changed) await notify(next)
+      if (inboxChanged) await notifyInbox?.(next.sessionId)
       return next
     },
   }

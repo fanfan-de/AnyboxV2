@@ -21,6 +21,26 @@ const view = (exchanges, extra = {}) => ({ envelopeVersion: 1, viewSchemaVersion
 const project = (value, events = [], snapshot) => sessionTrajectory([value], new Map([[value.id, events]]),
   snapshot ? new Map([[value.id, snapshot]]) : new Map())
 
+test('Steer keeps a skipped request out of execution timing and places repeated corrections at their real exchange', () => {
+  const events = [model('first', 0), observed('first', 1), { ...bash('id', 2), kind: 'tool-skipped', operationId: 'skipped-id' },
+    model('second', 3), observed('second', 4), { ...bash('id', 4), operationId: 'real-id' }, bashResult('id', 5, { operationId: 'real-id' })]
+  const snapshot = view([{ id: 'first', blocks: [request('id')] }, { id: 'second', blocks: [request('id')],
+    inputs: ['a', 'b'].map(id => ({ id, role: 'user', text: 'only inspect' })) }])
+  const value = run('run', { status: 'running' })
+  const rows = project(value, events, snapshot)
+  assert.deepEqual(rows.map(row => row.role), ['user', 'assistant', 'tool', 'user', 'user', 'assistant', 'tool'])
+  assert.doesNotMatch(rows[0].input, /only inspect/)
+  assert.deepEqual(rows.slice(3, 5).map(row => row.input), ['only inspect', 'only inspect'])
+  assert.equal(rows[2].state, 'skipped')
+  assert.match(rows[2].output, /用户引导/)
+  assert.equal(rows[2].startedAt, undefined)
+  assert.equal(rows[2].step, undefined)
+  assert.equal(rows[6].state, 'completed')
+  const context = protocolToolContext(value, events, 'ready')
+  assert.equal(findProtocolToolFact(context, 'first', 'id', 'bash').skipReason, 'steer')
+  assert.equal(findProtocolToolFact(context, 'second', 'id', 'bash').state, 'completed')
+})
+
 test('one continuous ledger orders safe input, model response and real tool facts without duplicate request results', () => {
   const value = run('run', { images: [{ assetId: 'image' }], files: [{ snapshotId: 'file' }] })
   const events = [model('exchange-1', 0), observed('exchange-1', 2), bash('bash-id', 2), bashResult('bash-id', 3),

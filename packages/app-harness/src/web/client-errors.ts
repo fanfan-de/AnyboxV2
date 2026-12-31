@@ -1,3 +1,4 @@
+import { exitWarning } from './inbox-client.js'
 import type { ApiError } from './client-types.js'
 /** Shared by failed Runs and the provider checks in settings. */
 const providerHints: Readonly<Record<string, string>> = {
@@ -26,6 +27,16 @@ function apiError(error: unknown): error is ApiError {
 export function messageFor(error: unknown): string {
   if (!apiError(error)) return error instanceof Error && error.message === 'instance-unavailable' ? '请添加或恢复对应的 harness server 连接。' : '无法连接执行设备，请检查连接状态后重试。'
   const connectionErrors: Record<string, string> = {
+    'inbox-exit-unconfirmed': exitWarning,
+    'inbox-busy': '这里已有任务。请确认发送目标后排队，或显式并行发送。',
+    'inbox-stale': '消息或队列已发生变化，请核对最新状态。',
+    'inbox-no-active-run': '所选运行已结束，引导未送出。请检查目标后重试。',
+    'inbox-not-found': '找不到该消息或队列，请刷新会话。',
+    'inbox-idempotency-conflict': '消息提交编号已用于其他内容，请核对后重新发送。',
+    'inbox-session-pending': '会话仍有待处理的消息，请先完成或撤回。',
+    'inbox-text-only': '立即引导仅支持纯文本。含附件的消息可以排队。',
+    'inbox-model-unavailable': '没有可用于下一轮的模型，请选择一个可用模型。',
+    'inbox-invalid': '消息或目标无效。立即引导仅支持 16 KiB 以内的纯文本。',
     'project-workspace-unavailable': '这个工作区已移除或绑定已变更，请重新选择。',
     'project-workspace-duplicate': '这台电脑已在项目中，请选择其他电脑。',
     'project-workspace-invalid': '请检查工作区名称、电脑和目录后重试。',

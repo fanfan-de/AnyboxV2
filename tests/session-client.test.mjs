@@ -1416,7 +1416,7 @@ test('archive pending recovery keeps invalid attachment markers and leaves uncer
   a.dispose()
 })
 
-test('a Run declares it can answer only when the device supports ask_user, and the composer then answers the waiting question', async t => {
+test('a Run declares it can answer only when the device supports ask_user, and the dedicated answer leaves the ordinary draft untouched', async t => {
   const f = fixture()
   let supported = false
   const a = f.make('a', { questions: async () => supported })
@@ -1440,10 +1440,10 @@ test('a Run declares it can answer only when the device supports ask_user, and t
   await a.refresh(); await flushReads()
   assert.deepEqual(a.snapshot().question, { runId, requestId: 'q', question: 'Which database?', options: ['SQLite', 'PostgreSQL'] })
   const runsBefore = f.calls.filter(call => call.url === '/sessions/a/runs' && call.body).length
-  a.setDraft('  PostgreSQL please  '); await a.submit()
+  a.setDraft('later task'); await a.answerQuestion('  PostgreSQL please  ')
   assert.deepEqual(answers, ['PostgreSQL please'])
   assert.equal(f.calls.filter(call => call.url === '/sessions/a/runs' && call.body).length, runsBefore, 'answering never starts another Run')
-  assert.equal(a.snapshot().draft, '')
+  assert.equal(a.snapshot().draft, 'later task')
   await a.answerQuestion('SQLite')
   assert.deepEqual(answers, ['PostgreSQL please', 'SQLite'])
 })
@@ -1468,7 +1468,7 @@ async function delayedAnswer(t, { requestId = 'q', operationId, reused = false }
 test('a delayed answer confirmation never erases later edits, even if the text was restored', async t => {
   for (const restored of [false, true]) await t.test(restored ? 'edited back' : 'new draft', async t => {
     const { f, a, response } = await delayedAnswer(t)
-    const sending = a.submit()
+    const sending = a.answerQuestion('SQLite')
     assert.equal(a.snapshot().answering, true)
     assert.deepEqual(f.calls.at(-1).body, { answer: 'SQLite' })
     a.setDraft('Follow-up draft')
@@ -1483,7 +1483,7 @@ test('a delayed answer confirmation never erases later edits, even if the text w
 test('a new server binds the answer by operation even when the model reuses a path-like ID', async t => {
   const requestId = '../地区/%2F', operationId = 'waiting:batch:2:0'
   const { f, a, response } = await delayedAnswer(t, { requestId, operationId, reused: true })
-  const sending = a.submit()
+  const sending = a.answerQuestion('SQLite')
   assert.equal(f.calls.at(-1).url, '/runs/waiting/questions/answer')
   assert.deepEqual(f.calls.at(-1).body, { operationId, answer: 'SQLite' })
   a.setDraft('Follow-up draft')
@@ -1496,13 +1496,13 @@ test('the composer preserves text after a mismatched confirmation and never retr
   for (const wrong of [{ operationId: 'old' }, { operationId: undefined }, { requestId: 'other' }, { answer: 'different' }]) {
     const { f, a, response } = await delayedAnswer(t, { operationId: 'current' })
     response.resolve({ requestId: 'q', operationId: 'current', answer: 'SQLite', ...wrong })
-    await a.submit()
+    await a.answerQuestion('SQLite')
     assert.equal(a.snapshot().draft, 'SQLite')
     assert.match(a.snapshot().notice, /确认/)
     assert.deepEqual(f.calls.filter(call => call.body).map(call => call.url), ['/runs/waiting/questions/answer'])
   }
   const { a, response } = await delayedAnswer(t)
-  response.resolve({ requestId: 'other', answer: 'SQLite' }); await a.submit()
+  response.resolve({ requestId: 'other', answer: 'SQLite' }); await a.answerQuestion('SQLite')
   assert.equal(a.snapshot().draft, 'SQLite')
   assert.match(a.snapshot().notice, /确认/)
 })
@@ -1510,7 +1510,7 @@ test('the composer preserves text after a mismatched confirmation and never retr
 test('an unavailable operation endpoint never triggers a fallback request by model ID', async t => {
   const { f, a, response } = await delayedAnswer(t, { operationId: 'current' })
   response.reject(Object.assign(new Error('not found'), { status: 404, code: 'not-found' }))
-  await a.submit()
+  await a.answerQuestion('SQLite')
   assert.equal(a.snapshot().draft, 'SQLite')
   assert.deepEqual(f.calls.filter(call => call.body).map(call => call.url), ['/runs/waiting/questions/answer'])
 })
@@ -1519,16 +1519,16 @@ test('legacy questions with reused or unsafe request IDs cannot send an answer',
   for (const requestId of ['q', '.', '..', 'a/b', 'a\\b', 'a\0b', 'h:aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee:q']) {
     const { f, a, response } = await delayedAnswer(t, { requestId, reused: requestId === 'q' })
     response.resolve({ requestId, answer: 'SQLite' })
-    await a.submit()
+    await a.answerQuestion('SQLite')
     assert.equal(f.calls.some(call => call.body), false, requestId)
     assert.equal(a.snapshot().draft, 'SQLite')
     assert.match(a.snapshot().notice, /升级/)
   }
 })
 
-test('an answer clears only its original branch text and keeps current attachments', async t => {
+test('an answer leaves both branch drafts and current attachments untouched', async t => {
   const { f, a, drafts, response } = await delayedAnswer(t, { operationId: 'current' })
-  const sending = a.submit()
+  const sending = a.answerQuestion('SQLite')
   const files = [{ id: 'updated', selection: { kind: 'project-file', path: 'next.txt' } }]
   a.setFiles(files)
   f.nodes.set('next', { id: 'next', sessionId: 'a', parentId: null, input: 'previous', output: 'result' })
@@ -1536,7 +1536,7 @@ test('an answer clears only its original branch text and keeps current attachmen
   a.setDraft('SQLite')
   response.resolve({ operationId: 'current', requestId: 'q', answer: 'SQLite' }); await sending
   assert.equal(a.snapshot().draft, 'SQLite')
-  assert.deepEqual(drafts.get('a', null), { ...draftFromInput('', [imageRef('photo')]), files })
+  assert.deepEqual(drafts.get('a', null), { ...draftFromInput('SQLite', [imageRef('photo')]), files })
 })
 
 test('suggestion buttons and failed answer requests leave the composer intact', async t => {
@@ -1547,7 +1547,7 @@ test('suggestion buttons and failed answer requests leave the composer intact', 
   response.resolve({ requestId: 'q', answer: 'SQLite' }); await click
   assert.deepEqual(drafts.get('a', null), original)
   const retry = await delayedAnswer(t)
-  const sending = retry.a.submit()
+  const sending = retry.a.answerQuestion('SQLite')
   retry.response.reject(new Error('offline')); await sending
   assert.equal(retry.a.snapshot().notice, 'offline')
   assert.deepEqual(retry.drafts.get('a', null), original)
@@ -1564,8 +1564,174 @@ test('a lost answer race keeps the draft and explains that the question is alrea
   })
   await f.load(a); await flushReads(); t.after(() => a.dispose())
   assert.equal(a.snapshot().question?.question, 'Proceed?')
-  a.setDraft('yes'); await a.submit()
+  a.setDraft('yes'); await a.answerQuestion('yes')
   assert.equal(a.snapshot().draft, 'yes')
   assert.equal(a.snapshot().notice, '这个提问已在其他地方回答。')
   assert.equal(a.snapshot().answering, false)
+})
+
+async function inboxFixture(t, { extra, legacy = false } = {}) {
+  const f = fixture(), responses = new Map()
+  const snapshot = { inboxes: [], messages: [] }
+  const writes = () => f.calls.filter(call => call.body && call.url === '/sessions/a/inbox')
+  const runs = () => f.calls.filter(call => call.body && call.url === '/sessions/a/runs')
+  let override
+  const active = (id, parentNodeId = null) => {
+    const row = { id, sessionId: 'a', input: id, history: { kind: 'tree', parentNodeId }, status: 'running', revision: 1, createdAt: id }
+    f.rows.set(id, row)
+    return row
+  }
+  f.intercept((url, body) => {
+    const custom = override?.(url, body)
+    if (custom !== undefined) return custom
+    if (url === '/sessions/a/inbox/actions') return structuredClone(snapshot)
+    if (url.startsWith('/sessions/a/inbox/by-key/')) {
+      const receipt = responses.get(url.split('/').at(-1))
+      if (!receipt) throw Object.assign(new Error('missing'), { status: 404, code: 'inbox-not-found' })
+      return receipt
+    }
+    if (url !== '/sessions/a/inbox') return
+    if (!body) return structuredClone(snapshot)
+    const inboxId = body.inboxId ?? body.runId
+    const row = { id: 'message-' + responses.size, sequence: responses.size + 1, inboxId, revision: 1, delivery: body.delivery,
+      status: 'pending', input: body.input, ...(body.delivery === 'steer' ? { runId: body.runId } : {}) }
+    if (!snapshot.inboxes.some(item => item.id === inboxId)) snapshot.inboxes.push({ id: inboxId, currentNodeId: null, activeRunId: body.runId, revision: 1 })
+    snapshot.messages.push(row)
+    responses.set(body.idempotencyKey, row)
+    return row
+  })
+  const a = f.make('a', { drafts: createDraftStore(f.store), questions: async () => true, inbox: async () => !legacy, ...extra })
+  await f.load(a); t.after(() => a.dispose())
+  return { ...f, a, snapshot, responses, active, writes, runs, override: fn => { override = fn } }
+}
+
+test('idle is guarded, active input queues, steering targets the exact Run and parallel branches stay explicit', async t => {
+  const f = await inboxFixture(t), { a } = f
+  a.setDraft('first'); await a.submit(); await a.refresh()
+  assert.equal(f.runs()[0].body.onlyIfIdle, true)
+  const [original] = f.rows.keys()
+  a.setDraft('second'); await a.submit(); await a.refresh()
+  assert.deepEqual(f.writes()[0].body, { delivery: 'queue', runId: original, input: 'second', questions: true, idempotencyKey: f.writes()[0].body.idempotencyKey })
+  assert.equal(f.pending.get('a'), undefined)
+  assert.equal(a.snapshot().inbox.messages.length, 1)
+  a.setDraft('adjust'); await a.submit('steer'); await a.refresh()
+  assert.deepEqual(f.writes()[1].body, { delivery: 'steer', runId: original, input: 'adjust', idempotencyKey: f.writes()[1].body.idempotencyKey })
+  assert.equal(f.runs().length, 1)
+  a.setDraft('another branch'); await a.submit('parallel'); await a.refresh()
+  assert.equal(f.runs().length, 2)
+  assert.equal(f.runs()[1].body.onlyIfIdle, undefined)
+  assert.equal(f.runs()[1].body.parentNodeId, null)
+})
+
+test('a branch draft survives sibling churn, refresh and completion without being redirected', async t => {
+  const f = await inboxFixture(t), { a } = f
+  f.active('a1'); f.active('a2'); f.active('other', 'elsewhere'); await a.refresh()
+  assert.equal(a.snapshot().destination.mode, 'choose')
+  assert.equal(a.snapshot().destination.choices.length, 2)
+  a.setDraft('specific'); await a.submit()
+  assert.equal(f.runs().length + f.writes().length, 0)
+  a.selectTarget({ kind: 'run', id: 'a1' })
+  const restored = createDraftStore(f.store)
+  assert.deepEqual(restored.get('a', null).target, { kind: 'run', id: 'a1' })
+  a.focusRun('a2')
+  f.finish('a1'); await a.refresh()
+  assert.equal(a.snapshot().destination.mode, 'stale')
+  await a.submit(); await a.submit('steer')
+  assert.equal(f.runs().length + f.writes().length, 0)
+  assert.equal(a.snapshot().draft, 'specific')
+  await a.submit('continue')
+  assert.equal(f.runs()[0].body.parentNodeId, 'node-a1')
+  assert.equal(f.runs()[0].body.onlyIfIdle, true)
+})
+
+test('the original branch follows the actual queue cursor even when several completions happened between hints', async t => {
+  const f = await inboxFixture(t), { a, snapshot } = f
+  f.active('seed'); await a.refresh()
+  a.setDraft('follow'); await a.submit(); await a.refresh()
+  f.finish('seed')
+  f.active('next', 'node-seed'); f.finish('next')
+  f.active('last', 'node-next')
+  snapshot.inboxes[0] = { id: 'seed', currentNodeId: 'node-next', activeRunId: 'last', revision: 3 }
+  snapshot.messages = []
+  await a.refresh()
+  assert.equal(a.snapshot().position.viewNodeId, 'node-next')
+  assert.equal(a.snapshot().position.follow.runId, 'last')
+  assert.equal(a.snapshot().destination.selected.run.id, 'last')
+  a.setDraft('stay here')
+  f.finish('last'); snapshot.inboxes[0] = { id: 'seed', currentNodeId: 'node-last', revision: 4 }
+  await a.refresh()
+  assert.equal(a.snapshot().position.viewNodeId, 'node-next')
+  assert.equal(a.snapshot().draft, 'stay here')
+})
+
+test('a missing inbox receipt is queried using only the original key and never submitted as a Run', async t => {
+  const f = await inboxFixture(t), { a } = f
+  f.active('one'); await a.refresh()
+  f.override((url, body) => {
+    if (url === '/sessions/a/inbox' && body) {
+      assert.equal(f.pending.get('a').destination.delivery, 'steer')
+      assert.equal(createPendingStore(f.store).get('a').destination.runId, 'one')
+      throw new Error('reply lost')
+    }
+  })
+  a.setDraft('guide'); await a.submit('steer'); await a.refresh()
+  const value = f.pending.get('a')
+  assert.ok(value)
+  assert.equal(f.writes().length, 1); assert.equal(f.runs().length, 0)
+  f.responses.set(value.idempotencyKey, { id: 'm', status: 'bound', runId: 'one', inboxId: 'one', delivery: 'steer', input: 'guide' })
+  await a.refresh()
+  assert.equal(f.pending.get('a'), undefined)
+  assert.equal(f.writes().length, 1); assert.equal(f.runs().length, 0)
+  assert.equal(f.calls.some(call => call.url.includes('/runs/by-key/')), false)
+})
+
+test('queued files are prepared once, images and files cannot accidentally become a text-only steering request', async t => {
+  const f = await inboxFixture(t), { a } = f
+  f.active('one'); await a.refresh()
+  a.setDraft('with attachment')
+  a.setFiles([{ id: 'f', selection: { kind: 'project-file', path: 'example.txt' } }])
+  f.override((url, body) => {
+    if (url.endsWith('/project-files/prepare')) return [fileRef]
+    if (url.endsWith('/project-files/renew')) return { valid: [fileRef], invalid: [] }
+  })
+  await a.submit('steer')
+  assert.equal(f.writes().length, 0)
+  assert.equal(a.snapshot().files.length, 1)
+  assert.equal(a.snapshot().draft, 'with attachment')
+  await a.submit()
+  assert.deepEqual(f.writes()[0].body.files, [{ snapshotId: fileRef.snapshotId }])
+  assert.equal(f.calls.filter(call => call.url.endsWith('/project-files/prepare')).length, 1)
+  assert.equal(f.runs().length, 0)
+})
+
+test('paused queues keep their identity, actions are revision-checked and invalid selection restores the draft', async t => {
+  const f = await inboxFixture(t), { a, snapshot } = f
+  snapshot.inboxes.push({ id: 'q', currentNodeId: null, paused: 'failed', revision: 8 })
+  snapshot.messages.push({ id: 'queued', inboxId: 'q', sequence: 0, revision: 1, status: 'pending', delivery: 'queue', input: 'pending' })
+  await a.refresh()
+  a.setDraft('wait'); await a.submit(); await a.refresh()
+  assert.equal(f.writes()[0].body.inboxId, 'q')
+  assert.equal(f.writes()[0].body.runId, undefined)
+  const action = { id: 'q', action: 'resume', revision: 8 }
+  await a.inboxAction(action)
+  assert.deepEqual(f.calls.find(call => call.url.endsWith('/inbox/actions')).body, action)
+  f.override((url, body) => {
+    if (body && url.endsWith('/inbox')) throw Object.assign(new Error('stale'), { code: 'inbox-stale', status: 409 })
+  })
+  a.setDraft('recover'); await a.submit()
+  assert.equal(a.snapshot().draft, 'recover'); assert.equal(f.pending.get('a'), undefined)
+  assert.equal(f.runs().length, 0)
+})
+
+test('legacy capability keeps direct sends while a failed lookup cannot silently open a sibling', async t => {
+  const legacy = await inboxFixture(t, { legacy: true })
+  legacy.active('one'); await legacy.a.refresh()
+  assert.equal(legacy.a.snapshot().destination.mode, 'legacy')
+  legacy.a.setDraft('parallel'); await legacy.a.submit()
+  assert.equal(legacy.runs().length, 1)
+  assert.equal(legacy.runs()[0].body.onlyIfIdle, undefined)
+  assert.equal(legacy.calls.some(call => call.url.endsWith('/inbox')), false)
+  const unavailable = await inboxFixture(t, { extra: { inbox: async () => undefined } })
+  unavailable.a.setDraft('unsent'); await unavailable.a.submit()
+  assert.equal(unavailable.runs().length, 0); assert.equal(unavailable.a.snapshot().draft, 'unsent')
 })

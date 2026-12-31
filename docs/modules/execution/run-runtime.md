@@ -25,7 +25,7 @@ RunRuntime 独占每个已接管 Run 的 program、在途操作、取消控制�
 
 同 ID、同 program 的重复 `start` 复用已有 Promise；同 ID、不同 program 被拒绝。Runtime 区分 `started` 与 `finished`：第一次实际启动操作后可以返回 started；尚未启动即失败时由 finished 决定返回值。调用方通过 `wait` 等待完成。
 
-程序收到的 `RunHost` 包含取消 `signal`、`perform(descriptor, start)`、`executeTools(requests, 'serial')`、`publish(frame)`。`OperationDescriptor` 指定 ID、`model | operation` 类型、序列化 intent、可选初始记录，以及必需的结果转换函数 `observe`。`OwnedCall` 的 `result` 是业务结果，`done` 是资源实际退出，两者必须都被观察。
+程序收到的 `RunHost` 包含取消 `signal`、`readSteers(conclusion?)`、`perform(descriptor, start)`、`executeTools(requests, 'serial')`、`publish(frame)`。`OperationDescriptor` 指定 ID、`model | operation` 类型、序列化 intent、可选初始记录，以及必需的结果转换函数 `observe`。`OwnedCall` 的 `result` 是业务结果，`done` 是资源实际退出，两者必须都被观察。
 
 ## 操作屏障与工具循环
 
@@ -45,9 +45,19 @@ Computer 适配在本轮依赖快照内创建，惰性打开原观察 scope；Op
 
 最终文本最多 65,536 UTF-8 字节；累计工具输出不设 Run 级上限，不因累计字节数终止任务。Session 继续持久统计 `totalToolOutputBytes`：旧 Bash 计 stdout/stderr，其他工具计结果 JSON，进程关闭时收集的尾部输出也计入；图片原字节不进入工具文本结果。各工具自身的单次输出和缓冲限制保持有效。除纯预检拒绝反馈的三批额度外，当前不设置固定模型轮次或工具次数上限。`publish` 每个活跃 Run 只保存一份不超过 1,048,576 UTF-8 字节的克隆快照，广播 `harness.run-view`；展示监听和不可序列化帧不能破坏执行，结束时删除快照。
 
-协议 program 发布展示 v2 的有界完整快照，Runtime 不解释其原生内容类型、停止状态或诊断。模型工具请求保留其来源 exchange；本地工具事实仍只写入 `tool-started`、`tool-observed`、`tool-failed` 事件。前端按 Run、来源模型 exchange、请求 ID、名称和事件位置关联事实，不发布额外 `tools-N` 临时 exchange，也不以请求快照推断工具完成。取消和清理失败时，已经保存的真实工具结果及部分补丁事实继续可查询。
+协议 program 发布展示 v2 的有界完整快照，Runtime 不解释其原生内容类型、停止状态或诊断。模型工具请求保留其来源 exchange；已接纳的本地调用使用 `tool-started`、`tool-observed`、`tool-failed` 事件。前端按 Run、来源模型 exchange、请求 ID、名称和事件位置关联事实，不发布额外 `tools-N` 临时 exchange，也不以请求快照推断工具完成。取消和清理失败时，已经保存的真实工具结果及部分补丁事实继续可查询。
 
 多工作区会话按模型实际发出的别名查回原工具、工作区绑定和确切目标，并把这几项随操作意图持久保存。Runtime 只为实际使用的目标取得作用域。恢复先定位各自曾经打开的作用域，仍使用原操作 ID。各台 Computer 分别提供取消、关闭和实际退出回执，任一目标退出仍未证实时保留失败事实。模型回填和对话历史使用当时的别名。相关用例覆盖[目标分派与恢复](../../../packages/execution-environments/tests/targets.test.mjs)和[四种原生协议往返](../../../tests/native-protocol-agents.test.mjs)。
+
+## 运行中引导
+
+Runtime 通过本轮依赖快照和所有权代次访问 [Session](../sessions/session.md) 的引导。当前模型请求等待结果及实际退出。已登记意图的工具同样等待实际观察，重启后只按原操作身份查回。已开始的脚本及其内部调用作为同一个顶层工具处理。正在等回答的 `ask_user` 仍需单独作答，引导不会代答。
+
+- 每个顶层工具写意图时，由 Session 在同一事务内判断是否已有待处理引导。若有，未准入的调用保存 `tool-skipped`，没有工具意图、开始事件、执行计数或执行耗时。恢复重走该批次时沿用同一决定。应用仍须关闭准备阶段已取得的目标作用域。
+- 下一次[协议允许的模型请求](protocol-agent-registry.md#运行中引导)读取已排定的引导。模型操作意图、原生请求和引导 ID 同事务绑定。准备期间再到的引导留给下一次检查。失败或中断后不会按新操作重发结果未知的请求。
+- 协议完成时，带候选结论的 `readSteers` 在同一事务中返回引导或保存清理阶段和结论。进入清理后拒绝新引导。清理、取消和结算遵循原退出规则。
+
+[原生行为测试](../../../tests/native-protocol-agents.test.mjs)覆盖已提问时接收引导和同批后续跳过。[轨迹测试](../../../packages/app-harness/tests/trajectory.test.mjs)验证跳过与真实执行的区分及补充输入顺序。
 
 ## 用户级 Skill
 
@@ -126,6 +136,6 @@ Runtime 进程 SIGKILL 后，worker 存活且模型响应已保存时可接续�
 
 [harness server 核心测试](../../../tests/harness-server-core.test.mjs) 覆盖早期取消、结果/退出分离、清理异常、Runtime 组件替换；[工具循环](../../../tests/tool-loop.test.mjs) 覆盖串行批次、纯预检反馈、超过旧累计输出门槛后的后续工具与模型调用、最终文本限额、退出等待；[工具库运行期测试](../../../tests/tool-library-runtime.test.mjs) 覆盖文件读取累计超过旧门槛仍能完成，以及进程尾部输出不再导致超限失败；[Apply Patch 循环](../../../tests/apply-patch-loop.test.mjs) 覆盖错误参数修正、部分变更与取消；[会话树](../../../tests/conversation-tree.test.mjs) 覆盖结算原子性；[真实故障注入](../../../tests/computer-worker-resume.test.mjs)覆盖独立 worker 与 Runtime 进程 SIGKILL、确认丢失、取消断网和清理接续；[协议恢复测试](../../../tests/computer-protocol-resume.test.mjs) 验证工具预检修正额度跨恢复继承。统一执行 `npm run check`。
 
-[工具脚本测试](../../../tests/tool-scripts.test.mjs)覆盖：程序组合 Computer、自定义环境和 MCP 工具，每次调用单独登记和观察；程序失败、被拒绝的调用和未声明的名称作为结果交回模型；工具底层失败时程序和 Run 的结局与模型直接调用相同；引擎身份不一致时不执行程序；取消和撤权后嵌套调用、脚本进程都实际退出；服务进程被强杀后，接管方不重跑程序、不重复任何调用。
+[工具脚本测试](../../../tests/tool-scripts.test.mjs)覆盖：程序组合 Computer、自定义环境和 MCP 工具，每次调用单独登记和观察；引导到达时已登记的程序及其子调用继续执行，同批后续顶层工具跳过；程序失败、被拒绝的调用和未声明的名称作为结果交回模型；工具底层失败时程序和 Run 的结局与模型直接调用相同；引擎身份不一致时不执行程序；取消和撤权后嵌套调用、脚本进程都实际退出；服务进程被强杀后，接管方不重跑程序、不重复任何调用。
 
 图片读取和 data URL 编码属于模型 operation 的内部工作，与网络请求共享取消和实际退出屏障。文件工具使用图片组件导入原字节；Runtime 将图片引用与工具观察交给 Session 同事务保留，只在提交后交 program 私有许可表接纳，不接触原图字节；图片读取/校验失败阻止发出模型请求，清理失败不创建成功节点。

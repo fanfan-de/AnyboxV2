@@ -16,6 +16,8 @@ export interface ProjectFilesPort {
   read(scopeId: string, ids: readonly string[], signal?: AbortSignal): OwnedCall<readonly FileContent[]>
   renew(scopeId: string, ids: readonly string[]): Promise<FileRenewal>
   retainIn(tx: StorageTransaction, scopeId: string, ownerKey: string, refs: readonly FileRef[]): void
+  holdPendingIn(tx: StorageTransaction, scopeId: string, messageId: string, snapshotIds: readonly string[]): readonly FileRef[]
+  releasePendingIn(tx: StorageTransaction, scopeId: string, messageId: string, snapshotIds: readonly string[]): void
 }
 export interface ProjectFilesOptions extends Partial<RuntimeInputs> {
   readonly collectionIntervalMs?: number

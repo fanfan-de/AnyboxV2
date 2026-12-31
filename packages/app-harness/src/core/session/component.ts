@@ -19,7 +19,7 @@ import { projectServiceKey } from '../project/component.js'
 import type { ProjectPort } from '../project/component.js'
 import { localStorageServiceKey } from '@anybox/storage-sqlite/port'
 import type { LocalStoragePort } from '@anybox/storage-sqlite/port'
-import { runChangedEvent } from '../run/notifications.js'
+import { inboxChangedEvent, runChangedEvent } from '../run/notifications.js'
 import { sessionServiceKey, sessionRunServiceKey } from './port.js'
 import type { SessionPort, SessionRunPort } from './port.js'
 import { openSqliteSessionRecords } from './sqlite-records.js'
@@ -53,7 +53,11 @@ export function createSessionComponent(inputs: RuntimeInputs, agents: readonly A
         const change = Object.freeze({ sessionId: run.sessionId, runId: run.id, revision: run.revision })
         try { await ctx.parallel(runChangedEvent, change) }
         catch { ctx.logger.warn('Run change notification failed after commit', change) }
-      }, images, files, deps[computerOperationsServiceKey], deps[unitAttachmentsServiceKey], projects, environments, manager, bindings, assembly?.runTargets)
+      }, images, files, deps[computerOperationsServiceKey], deps[unitAttachmentsServiceKey], projects, environments, manager, bindings, assembly?.runTargets,
+      async sessionId => {
+        try { await ctx.parallel(inboxChangedEvent, sessionId) }
+        catch { ctx.logger.warn('Inbox change notification failed after commit', { sessionId }) }
+      })
       const functionsFor = (units: readonly import('../unit/port.js').UnitAttachment[]) =>
         bindings?.available(assembly?.inventoryTargets(units)) ?? []
       const refreshLocal = () => (deps[localComputerWorkerServiceKey] as ComputerWorkerPort | undefined)?.refreshInfo?.()
@@ -258,6 +262,18 @@ export function createSessionComponent(inputs: RuntimeInputs, agents: readonly A
         getContextCompaction: (sessionId, id) => track(() => records.getContextCompaction(sessionId, id)),
       }
       const runs: SessionRunPort = {
+        inbox: {
+          submit: (id, input) => track(() => records.inbox.submit(id, input)),
+          snapshot: id => track(() => records.inbox.snapshot(id)),
+          find: (id, key) => track(() => records.inbox.find(id, key)),
+          act: (id, action) => track(() => records.inbox.act(id, action)),
+          ready: () => track(() => records.inbox.ready()),
+          failedExit: target => track(() => records.inbox.failedExit(target)),
+          claim: (id, previous) => track(() => records.inbox.claim(id, previous)),
+          block: (claim, reason) => track(() => records.inbox.block(claim, reason)),
+          recover: () => track(() => records.inbox.recover()),
+        },
+        readSteers: (id, epoch, conclusion) => track(() => records.readSteers(id, epoch, conclusion)),
         readFileSnapshots: (id, ids, signal) => resourceCall(id, signal, async signal => files.read(id, ids, signal), 'file'),
         describeImages: (sessionId, assetIds) => track(() => images.describe(sessionId, assetIds)),
         findAcceptedRun: input => track(() => records.findAcceptedRun(input)),

@@ -20,6 +20,8 @@ export interface ImageAssetsPort {
   describe(scopeId: string, assetIds: readonly string[]): Promise<readonly ImageRef[]>
   /** Synchronous participant in the caller's transaction on the same local-storage service. */
   retainIn(tx: StorageTransaction, scopeId: string, ownerKey: string, refs: readonly ImageRef[]): readonly ImageRef[]
+  holdPendingIn(tx: StorageTransaction, scopeId: string, messageId: string, assetIds: readonly string[]): readonly ImageRef[]
+  releasePendingIn(tx: StorageTransaction, scopeId: string, messageId: string, assetIds: readonly string[]): void
   readImage(scopeId: string, assetId: string, signal?: AbortSignal): OwnedCall<Uint8Array>
   renew(scopeId: string, assetIds: readonly string[]): Promise<ImageRenewal>
 }

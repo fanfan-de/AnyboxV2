@@ -36,6 +36,9 @@ import { protocolAgentServiceKey, runResumeCheckpoint } from './program.js'
 import type { ApplicationHistory, NativeHistory, ProtocolAgentPort, PrepareRunInput, PreparedRunProgram, NativeInitialization, NativeRunInput, RunResumeRecord } from './program.js'
 import { sessionServiceKey, sessionRunServiceKey } from '../session/port.js'
 import type { RunResumeCandidate, SessionPort, SessionRunPort } from '../session/port.js'
+import { inboxChangedEvent } from './notifications.js'
+import { createInboxDispatch } from './inbox-dispatch.js'
+import { inboxError, type InboxClaim } from './inbox.js'
 import { createWaiters } from './waiters.js'
 import { computerOperationsServiceKey, type ComputerOperationsPort } from '../computer/operations-port.js'
 import { unitAttachmentsServiceKey } from '../unit/port.js'
@@ -56,7 +59,8 @@ export interface RunAdmissionPort {
   pauseIfIdle(): (() => void) | undefined
   closeAdmission(): void
 }
-export interface RunPort {
+type InboxCommands = ReturnType<typeof createInboxDispatch>['commands']
+export interface RunPort extends InboxCommands {
   startRun(input: RunInput): Promise<Run>
   cancelRun(id: string): Promise<Run | undefined>
   /** Answers the ask_user call that is waiting in an active Run. */
@@ -255,12 +259,17 @@ export function createRunComponent(inputs: RuntimeInputs, agents: readonly Agent
         trackRecovery(deps[computerOperationsServiceKey].recoverCancelledRuns([...runIds, ...stopped.runIds]))
       })
       trackRecovery(recoveryReady)
-      const stopPreparing = (reason: RunCancelReason) => {
+      let closingRuns: readonly string[] = []
+      const stopAdmission = (reason: RunCancelReason) => {
         if (shutdown.signal.aborted) return
         shutdown.abort(reason)
         for (const controller of opening) controller.abort()
+        // Stop accepted work before protocol revocation can settle it as a dependency failure.
+        // The Effect still joins cancellation writes, late handoffs and actual exits.
+        closingRuns = [...owned]
+        for (const id of closingRuns) if (!untransferred.has(id)) trackRecovery(runtime.cancel(id, reason))
       }
-      const closeAdmission = () => stopPreparing('owner-disposed')
+      const closeAdmission = () => stopAdmission('owner-disposed')
       ctx.effect(() => {
         if (closingSignal?.aborted) closeAdmission()
         else closingSignal?.addEventListener('abort', closeAdmission)
@@ -269,14 +278,11 @@ export function createRunComponent(inputs: RuntimeInputs, agents: readonly Agent
       ctx.effect(() => async () => {
         continuationCache.clear()
         cachedBytes = 0
-        const reason = shutdownReason()
-        stopPreparing(reason)
-        const initial = [...owned]
-        const cancelling = Promise.allSettled(initial.filter(id => !untransferred.has(id)).map(id => runtime.cancel(id, reason)))
+        stopAdmission(shutdownReason())
         // Late recoveries cancel at transfer and may register more work while we wait.
         while (admissions.size) await Promise.allSettled([...admissions])
-        const pending = [...new Set([...initial, ...owned])]
-        const joined = [...await Promise.allSettled(pending.map(id => runtime.wait(id))), ...await cancelling]
+        const pending = [...new Set([...closingRuns, ...owned])]
+        const joined = await Promise.allSettled(pending.map(id => runtime.wait(id)))
         const failures = [...new Set([...cleanupFailures, ...joined.flatMap(value => value.status === 'rejected' ? [value.reason] : [])])]
         if (failures.length === 1) throw failures[0]
         if (failures.length > 1) throw new AggregateError(failures, 'Run shutdown failed')
@@ -288,15 +294,19 @@ export function createRunComponent(inputs: RuntimeInputs, agents: readonly Agent
           if (isClosed() || busy()) return undefined
           pauseCount++
           let active = true
-          return () => { if (active) { active = false; pauseCount-- } }
+          return () => {
+            if (!active) return
+            active = false
+            if (--pauseCount === 0) inbox.resume()
+          }
         },
         closeAdmission,
       }
       const ensureOpen = () => { if (isClosed() || pauseCount > 0) throw new Error('run service is closing') }
-      const service: RunPort = {
-        startRun(raw) {
+      const launcher = {
+        startRun(raw: RunInput, claim?: InboxClaim) {
           ensureOpen()
-          const input = validateRunInput(raw), key = JSON.stringify([input.sessionId, input.idempotencyKey])
+          const input = validateRunInput(raw), key = JSON.stringify([input.sessionId, input.idempotencyKey, !!claim])
           const pending = requests.get(key)
           if (pending) {
             if (!sameRunInput(pending.input, input)) return Promise.reject(treeError('idempotency-conflict'))
@@ -307,7 +317,11 @@ export function createRunComponent(inputs: RuntimeInputs, agents: readonly Agent
           const result = Promise.resolve().then(async () => {
             ensureOpen()
             const prior = await records.findAcceptedRun(input)
-            if (prior) return prior
+            if (prior) {
+              if (claim) throw inboxError('inbox-idempotency-conflict')
+              return prior
+            }
+            if (!claim && input.idempotencyKey.startsWith('inbox:')) throw inboxError('inbox-reserved-key', 400)
             const session = await sessions.getSession(input.sessionId)
             if (!session) throw new Error(`unknown session ${input.sessionId}`)
             if (session.archivedAt !== null) throw treeError('session-archived')
@@ -479,16 +493,28 @@ export function createRunComponent(inputs: RuntimeInputs, agents: readonly Agent
               if (pressure === 'exceeded') throw modelFailure('context-window-exceeded')
               const handoff = Promise.resolve().then(async () => {
                 const accepted = await records.registerRun(id, input, inputs.now(), [...initialization.prompts, ...(template ? [template] : [])], program.modelSnapshot,
-                  { access, selectionVersion: session.environmentSelection?.version, grantRevision: grants?.revision, binding: program.binding, initialization: program.initialization, input: program.input,
+                  { ...(claim ? { inbox: claim } : {}), access, selectionVersion: session.environmentSelection?.version, grantRevision: grants?.revision, binding: program.binding, initialization: program.initialization, input: program.input,
                     parentContextRef: cached?.contextRef ?? history?.contextRef ?? applicationHistory?.contextRef ?? null,
                     ...(applicationHistory ? { applicationPrefix: true } : {}), ...(boundary ? { compactionId: boundary.id } : {}),
-                    estimatedInputTokens: program.estimatedInputTokens, units })
-                if (!accepted.created) return accepted.run
+                    estimatedInputTokens: program.estimatedInputTokens, units }).catch(async error => {
+                    // A lost commit acknowledgement must not strand a bound message or cause a second registration.
+                    // Only this admission's exact Run can take ownership of the still-unstarted program.
+                    const run = await records.findAcceptedRun(input).catch(() => undefined)
+                    if (run?.id !== id || (run.status !== 'running' && run.status !== 'cancelling') ||
+                      !isDeepStrictEqual(run.protocolBinding, program.binding) ||
+                      !isDeepStrictEqual(run.modelSnapshot, program.modelSnapshot)) throw error
+                    return { run, created: true }
+                  })
+                if (!accepted.created) {
+                  if (claim) throw inboxError('inbox-idempotency-conflict')
+                  return accepted.run
+                }
                 owned.add(id)
                 try {
-                  if (isClosed() || controller.signal.aborted || program.signal.aborted) {
+                  const cancelled = accepted.run.status === 'cancelling' || controller.signal.aborted
+                  if (isClosed() || cancelled || program.signal.aborted) {
                     const report = await closeUntransferred()
-                    return records.settleRun(id, { ...(isHarnessServerClosing() || controller.signal.aborted ? { kind: 'cancelled' as const }
+                    return records.settleRun(id, { ...(isHarnessServerClosing() || cancelled || controller.signal.aborted ? { kind: 'cancelled' as const }
                       : { kind: 'failed' as const, category: 'dependency-unavailable' as const, error: 'model dependency is unavailable' }), records: report.records }, inputs.now())
                   }
                   let started: Promise<Run>
@@ -542,6 +568,18 @@ export function createRunComponent(inputs: RuntimeInputs, agents: readonly Agent
           void result.finally(() => { requests.delete(key); admissions.delete(result); opening.delete(controller) }).catch(() => {})
           return result
         },
+      }
+      const inbox = createInboxDispatch({
+        store: records.inbox, stopping: () => isClosed() || pauseCount > 0, ensureOpen, admissions,
+        wait: id => service.waitRun(id), start: claim => launcher.startRun(claim.input, claim), track: trackRecovery,
+        async changed(sessionId) {
+          try { await ctx.parallel(inboxChangedEvent, sessionId) }
+          catch { ctx.logger.warn('Inbox change notification failed after commit', { sessionId }) }
+        },
+      })
+      const service: RunPort = {
+        ...inbox.commands,
+        startRun: input => launcher.startRun(input),
         async cancelRun(id) {
           const opening = untransferred.get(id)
           if (opening) { opening.abort(); return records.requestCancellation(id, inputs.now()) }
@@ -564,6 +602,8 @@ export function createRunComponent(inputs: RuntimeInputs, agents: readonly Agent
         },
         getView: id => runtime.getView(id),
       }
+      ctx.on(inboxChangedEvent, inbox.wake)
+      inbox.wake()
       ctx.provide(runServiceKey, service)
       ctx.provide(runAdmissionServiceKey, admission)
     },

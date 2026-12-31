@@ -17,11 +17,25 @@ Run 把外部请求验证为一个已接受的执行计划，并把所有权交�
 | 方法 | 行为 |
 | --- | --- |
 | `startRun(input)` | 接受并启动 Run；返回已启动或提前结算的 Run，不承诺执行已经完成 |
+| `submitInbox(sessionId, input)` | 接受排队消息或本轮引导，返回消息回执 |
+| `getInbox(sessionId)` | 读取执行链位置、待发消息与引导状态 |
+| `findInboxMessage(sessionId, key)` | 按原提交键查回消息，包括已经绑定和撤回的消息 |
+| `updateInbox(sessionId, action)` | 按修订号编辑、撤回、提升或恢复，返回快照 |
 | `cancelRun(id)` | 对准备交接中的 program 或 Runtime 发出取消，并返回当前 Run；未知 ID 可返回 undefined |
 | `waitRun(id, signal?)` | 等待恢复候选登记、本 Run 准入交接及实际结束，返回 Run；中止 signal 只退出此次等待 |
 | `getView(id)` | 获取当前有界临时展示快照；结束后通常为 undefined |
 
 `RunInput` 必须包含非空 `sessionId`、`idempotencyKey`，以及显式的 `parentNodeId: string | null`；可选非空 `modelId` 是 Models 执行配置 ID。`input` 是文本字符串，`images?: { assetId }[]` 为有序图片引用，`files?: { snapshotId }[]` 为已准备的有序文件快照引用；三者至少一项非空，支持纯图片或纯文件输入。不能直接传文件路径或正文代替 snapshotId。旧 `modelProfileId`、`model`、`selection`、`llmPlan` 参数被拒绝。
+
+## Inbox 调度
+
+[消息契约](../../../packages/app-harness/src/core/run/inbox.ts)与[调度器](../../../packages/app-harness/src/core/run/inbox-dispatch.ts)归 Run 组件。每条执行链在首次投递时由 [Session](../sessions/session.md#排队与引导) 建立 Inbox。普通空闲发送带 `onlyIfIdle: true`，登记事务复核同父位置，已占用返回 `inbox-busy`。用户显式并行发送和旧客户端仍可从同一父节点发起独立 Run。引导交给 [RunRuntime](run-runtime.md) 在当前 Run 内处理。
+
+调度器启动或收到 `harness.inbox.changed` 时重读可执行的队列。冻结准入期间收到的通知留到解冻时处理。通知监听器只唤醒调度，提交方无需等待后续执行。每条链先用 `waitRun` 确认前驱实际退出，再按前驱身份和队头状态原子领取一条消息。成功后自动继续，失败、取消或中断后由用户决定是否从上次成功节点继续。退出未确认时禁止恢复。
+
+出队复用完整准入流程，此时才校验模型、项目、权限与上下文。新 Run 保留 `inbox:` 键前缀供内部派发使用，旧键仍可查回。登记回执丢失时只核对本次生成的 Run ID、原始请求及模型与协议快照，确认后交接一次。重启时尚未绑定的准备可能已经调用过压缩模型，必须暂停等待用户确认。已绑定的 Run 按原身份恢复。
+
+[调度集成测试](../../../tests/harness-inbox.test.mjs)覆盖并行分支、退出顺序、准入失败、丢失回执、重启唤醒、关闭和 HTTP 操作。
 
 ## 准入流程
 
@@ -138,6 +152,6 @@ Effect 清理先关闭新准入、中止准备并取消已接管的 Run，再等
 
 `harness.run-admission` 与 Run 属于同一个 Nya 组件，向宿主提供同步 `busy()`、`pauseIfIdle()` 和 `closeAdmission()`。`busy()` 同时检查准备、接受交接、未转移 program 与已接受执行所有权，不只查询 SQLite 的 running 状态。`pauseIfIdle()` 在无异步间隙的检查中，忙时返回 undefined，空闲时冻结新 Run 并返回幂等释放函数；允许多个冻结持有者，直到最后一个释放才恢复准入。
 
-产品活动服务在保存停用目标前调用该冻结端口，覆盖 HTTP 请求已经返回但实际执行仍在继续的 Run。宿主运行期装配器在撤销 Agent 能力前再次取得冻结；忙碌拒绝不取消任务。停用仅在最后一个产品不再引用 Agent 能力时卸载该组件。停止保护和总关闭都按安装时的服务名映射，从根 Context 读取当前准入端口。总关闭调用 `closeAdmission()` 中止准备，由 Run/Runtime Effect 取消并等待在途执行。
+产品活动服务在保存停用目标前调用该冻结端口，覆盖 HTTP 请求已经返回但实际执行仍在继续的 Run。宿主运行期装配器在撤销 Agent 能力前再次取得冻结；忙碌拒绝不取消任务。停用仅在最后一个产品不再引用 Agent 能力时卸载该组件。停止保护和总关闭都按安装时的服务名映射，从根 Context 读取当前准入端口。总关闭调用 `closeAdmission()` 时停止派发、中止准备并立即请求取消已接管的 Run。Run 与 Runtime 的 Effect 等待在途准入、调度和执行实际退出。
 
 [产品运行期测试](../../../tests/harness-server-runtime.test.mjs) 覆盖首次异步读取前的准备窗口、结果早于实际退出、嵌套冻结、恢复准入和 harness server 独立清理。

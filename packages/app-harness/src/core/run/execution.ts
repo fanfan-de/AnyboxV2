@@ -22,6 +22,8 @@ export type RunEventData =
   | { readonly kind: 'model-tool-calls'; readonly calls: readonly ValidatedToolRequest[] }
   /** `parentRequestId` names the run_tool_script call whose program made this call. */
   | { readonly kind: 'tool-started'; readonly operationId?: string; readonly call: ValidatedToolRequest; readonly parentRequestId?: string }
+  /** A Steer superseded this top-level request before any operation was admitted. */
+  | { readonly kind: 'tool-skipped'; readonly operationId: string; readonly call: ValidatedToolRequest }
   | ({ readonly kind: 'tool-observed'; readonly operationId?: string; readonly requestId: string } & ToolObservation)
   | { readonly kind: 'tool-failed'; readonly operationId?: string; readonly name: ValidatedToolRequest['name']; readonly requestId: string; readonly category: RunFailureCategory; readonly result?: JsonValue; readonly images?: readonly ImageRef[] }
   | { readonly kind: 'terminal'; readonly status: RunStatus; readonly errorCategory?: RunFailureCategory }
@@ -95,6 +97,9 @@ export function parseRunEvent(raw: string, seq: number, at: string): RunEvent {
         ...(value.result === undefined ? {} : { result: value.result as JsonValue }) }; break
     case 'model-started': event = { kind: value.kind }; break
     case 'model-tool-calls': event = { kind: value.kind, calls: validateToolBatch(value.calls) }; break
+    case 'tool-skipped':
+      if (typeof value.operationId !== 'string' || !value.operationId || value.parentRequestId !== undefined) throw new Error('invalid skipped tool event')
+      event = { kind: value.kind, operationId: value.operationId, call: validateToolBatch([value.call])[0]! }; break
     case 'tool-started':
       if (value.parentRequestId !== undefined && (typeof value.parentRequestId !== 'string' || !value.parentRequestId)) throw new Error('invalid stored tool event')
       event = { kind: value.kind, ...toolIdentity(), call: validateToolBatch([value.call])[0]!,

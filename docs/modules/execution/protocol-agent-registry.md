@@ -23,7 +23,7 @@
 
 `PrepareRunInput` 包含 runId、sessionId、modelId、signal、initialization、input，以及可选 history 和 fileContents。新 initialization 使用 `schemaVersion: 2`、`tool-library-v1`、Prompt 快照、实际工具定义与 Session 不可变 toolSelection；声明必须属于已选择的稳定 ID/版本，且完整定义精确匹配。旧 schemaVersion 1/known-tools-v1 仅接纳原 Bash/Apply Patch 定义，原 JSON 不改写；均不允许重名。新 input v3 保存 raw、text、template、有序 images 和 files 引用；旧 v1 无附件，v2 按 files=[] 读取。fileContents 是受管读取的本轮文件正文，编码前核对其引用与 input.files 一致，仅忽略会变化的 expiresAt。
 
-`ProtocolBindingSnapshot` 保存 protocolId、由绑定代和驱动代组成的 generationId、实际 driverVersion、Loop 版本（四种协议均为 1.4.0）、execution 实际记录格式（四种协议均为 2）和新 Run 的 `viewSchemaVersion: 2`。驱动、Loop 与记录格式用于恢复兼容判断；展示版本不是原生恢复的新门槛。旧 binding 的展示版本保留原值，旧原生记录在查询时重新投影为展示 v2，不改写历史 JSON。
+`ProtocolBindingSnapshot` 保存 protocolId、由绑定代和驱动代组成的 generationId、实际 driverVersion、Loop 版本（四种协议均为 1.5.0）、execution 实际记录格式（四种协议均为 2）和新 Run 的 `viewSchemaVersion: 2`。驱动、Loop 与记录格式用于恢复兼容判断；展示版本不是原生恢复的新门槛。旧 binding 的展示版本保留原值，旧原生记录在查询时重新投影为展示 v2，不改写历史 JSON。
 
 ## 准备与执行
 
@@ -43,7 +43,7 @@ program 的退出报告在新 Run 每次干净退出时给出 `estimatedContinua
 
 反馈 JSON 为 `{error:{code:'invalid-tool-request',reason,message,executed:false,availableTools,schema?}}`。reason 是 `unknown-tool`、`invalid-arguments` 或同批同伴的 `batch-rejected`；message 使用固定说明，availableTools 是实际声明的精确调用名，已选择工具的参数错误附相应 schema。Responses/Chat/Gemini 按原生工具结果结构传回 JSON，Anthropic 同时设置 `is_error:true`。缺失、重复、过长或损坏 ID、损坏原生响应/参数 JSON 仍为致命错误；存储、工具执行、超时、取消及清理故障不转换为预检反馈，也不自动重试副作用。
 
-每个 Run 最多返回三批预检拒绝反馈，第四批拒绝以 `invalid-tool-request` 结束；成功批次不重置累计数。计数位于既有不透明 protocolCursor 的可选 `toolRequestCorrections` 字段，旧游标缺省为零，并随下一次模型响应原子保存。恢复最后耐久响应时从已保存额度开始；在下一请求登记前崩溃会确定性地产生同一拒绝，不重复消耗额度，进入 model-pending 后仍不重发未知模型请求。该续轮语义写为 Loop 1.4.0，兼容读取 1.0.0 至 1.4.0，不新增数据库 schema、服务或组件。
+每个 Run 最多返回三批预检拒绝反馈，第四批拒绝以 `invalid-tool-request` 结束；成功批次不重置累计数。计数位于既有不透明 protocolCursor 的可选 `toolRequestCorrections` 字段，旧游标缺省为零，并随下一次模型响应原子保存。恢复最后耐久响应时从已保存额度开始；在下一请求登记前崩溃会确定性地产生同一拒绝，不重复消耗额度，进入 model-pending 后仍不重发未知模型请求。引导跳过工具与预检拒绝分开处理，前者不消耗纠错额度。
 
 共享交换管道在 prepare 后立即发布白名单输入投影，响应增量及最终替换保留同一 exchange 的 inputs。持久记录投影按 exchange 合并 request/response，只有请求的失败也可展示。`projectNativeRequest` 只读取各协议明确的文本位置；确实包含初始化内容的首请求以接受时 Prompt 快照的 kind 区分 system/context，继承的 Prompt 不附加到后代的增量请求。工具返还、assistant 续轮、图片编码及未知内容块不成为用户文本；本轮 task-template 已执行一次，投影直接读取实际编码文本。没有快照的旧样本按明确原生 role 保守显示。
 
@@ -54,6 +54,21 @@ program 的退出报告在新 Run 每次干净退出时给出 `estimatedContinua
 inputs 与响应共用既有 48KiB 展示预算和唯一截断提示，裁剪后移除无法定位到正文的引用。展示信封仍为 1，`viewSchemaVersion` 为 2；四个协议各自定义带协议前缀的内容类型、纯投影和流式归约，公共层只固定分派、管理 exchange 与预算，不把语义不同的内容归并为 text/reasoning/tool/status。实时与持久投影使用相同身份和结构，保留父子顺序、消息阶段和原生停止状态；诊断仅显示已保存的白名单部分输出或状态。原生完整事实及私有 continuation 仍归 execution/Session，展示不作为恢复依据，不升级驱动、Loop 或原生记录版本。
 
 program 的 `close()` 缓存关闭 Promise，等待 execution 退出，返回原生记录、可序列化 checkpoint 和 cleanup 状态；`release()` 幂等释放 Run owner 及驱动租约。关闭和释放是两个步骤：资源退出与持久结算完成后才能 release。
+
+## 运行中引导
+
+四种协议都沿用已接纳的 Run、原生 execution、工具声明和累计纠错额度。每次协议 Loop 返回候选成功结果时，注册表请 [RunRuntime](run-runtime.md#运行中引导) 在当前 Run 内检查待投递的引导。若有，沿原对话继续请求模型，只有最后一次确认的响应进入结果关联。此前的回答仍可在过程和原生记录里查看。拒绝、失败或取消不触发额外调用。
+
+[交换管道](../../../packages/app-harness/src/core/protocol-agents/shared.ts)在工具反馈之后、准备下一请求之前读取引导。首请求、恢复时回放的响应和 Anthropic 的 `pause_turn` 空消息续接均保持原样。每条引导使用一条独立用户消息，按接纳顺序放在工具结果和工具图片之后。它只含原始文字，不重新套用任务模板、加载文件或修改提示词和工具。这样后代通过原生恢复、跨协议历史和压缩都能按实际顺序读取引导。
+
+| 协议 | 引导在增量请求中的位置 |
+| --- | --- |
+| Responses | `input` 中的 `user` 文本，排在所有 `function_call_output` 之后 |
+| Chat Completions | `messages` 中的 `user` 文本，排在所有 `tool` 消息之后 |
+| Anthropic Messages | `messages` 中单独的 `user` 文本块消息，工具结果消息只包含 `tool_result` 块 |
+| Gemini Interactions | `input` 中单独的 `user_input` 文本步骤，排在所有 `function_result` 之后 |
+
+工具因引导跳过时仍使用原始调用 ID 按顺序返回 `error.code = user-steered`、`executed = false`，Anthropic 同时设置 `is_error`。模型请求携带引导 ID 到受信持久化端口，ID 不进入模型正文。[原生协议测试](../../../tests/native-protocol-agents.test.mjs)验证四协议工具配对、候选结果续轮、投影与跨协议历史。[恢复测试](../../../tests/computer-protocol-resume.test.mjs)覆盖旧版响应回放和服务端暂停。
 
 ## 绑定代撤销与失败
 
@@ -75,7 +90,7 @@ program 的 `close()` 缓存关闭 Promise，等待 execution 退出，返回原
 
 各协议把模板文本与图片资源 URI 编码为同一个用户 content 数组（Gemini 使用 user_input）；每个 exchange 携带其增量 intent 中图片的匹配 resourceRefs，工具续轮不重复声明无关祖先资源。注册表始终提供 execution 私有读取端口，初始许可仅包含本轮与所选成功父路径资源；工具图片必须先随 Session 工具观察同事务保留，再由 program 接纳引用。作用域固定为当前 Session。Models 在受管 start 后读取字节并生成实际请求。Session 不解释协议 URI，Runtime 不解释图片块。
 
-四种协议均接受 Loop 1.0.0/1.1.0/1.2.0/1.3.0/1.4.0 与记录 v1/v2，checkpoint 与历史 binding/snapshot 必须自洽；驱动版本兼容由 Models 明确检查。旧链可包含 v1/v2 的不同 Run，本 Run 内仍固定一种记录格式。
+四种协议均接受 Loop 1.0.0 至 1.5.0 与记录 v1/v2，checkpoint 与历史 binding/snapshot 必须自洽；驱动版本兼容由 Models 明确检查。旧链可包含 v1/v2 的不同 Run，本 Run 内仍固定一种记录格式。
 
 ## 用户级 Skill
 
@@ -91,4 +106,4 @@ program 的 `close()` 缓存关闭 Promise，等待 execution 退出，返回原
 
 ## 项目文件资料
 
-PrepareRunInput.fileContents 是 Run 从 Session 读取的本轮文件内容。注册表将相对路径、实际行范围和正文按 project-file-context v1 JSON 附加在本轮用户文本之后、图片之前。文件正文不参与 task-template，不成为系统提示词；NativeRunInput v3 只保存引用，原生请求记录保存实际资料文本。父链恢复直接复用原生记录，不读取源文件、不重复附加祖先文件。四种协议复用现有文本编码和 Models 图片 resourceRefs；新初始化为 v2，活跃游标绑定当前 Loop 1.4.0，驱动和原生记录格式不因本次工具反馈改动升级。
+PrepareRunInput.fileContents 是 Run 从 Session 读取的本轮文件内容。注册表将相对路径、实际行范围和正文按 project-file-context v1 JSON 附加在本轮用户文本之后、图片之前。文件正文不参与 task-template，不成为系统提示词；NativeRunInput v3 只保存引用，原生请求记录保存实际资料文本。父链恢复直接复用原生记录，不读取源文件、不重复附加祖先文件。四种协议复用现有文本编码和 Models 图片 resourceRefs；新初始化为 v2，驱动和原生记录格式不因本次工具反馈改动升级。

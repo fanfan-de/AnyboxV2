@@ -13,7 +13,7 @@ import type { Run, RunOutcome, ToolObservation, ValidatedToolRequest, RunFailure
 import { modelFailure, normalizeModelFailure, isModelFailure } from './model.js'
 import { sessionRunServiceKey } from '../session/port.js'
 import type { SessionRunPort, RunOperationStart, RunOperationObservation } from '../session/port.js'
-import type { NativeInitialization, PreparedRunProgram, RunHost, ProgramExitReport, OperationDescriptor, RunResumeRecord } from './program.js'
+import type { NativeInitialization, PreparedRunProgram, RunHost, ProgramExitReport, OperationDescriptor, ProtocolConclusion, RunResumeRecord, SkippedTool } from './program.js'
 import { runViewEvent } from './notifications.js'
 import { executeSkillTool, skillTools } from '../skill/runtime.js'
 import { skillsServiceKey, type SkillDocument, type SkillsPort } from '../skill/port.js'
@@ -90,6 +90,11 @@ function toolFailure(error: unknown): RunFailure {
 function toolObservation(request: ValidatedToolRequest, value: unknown): ToolObservation {
   if (value && typeof value === 'object' && 'name' in value && value.name === request.name && 'result' in value) return value as ToolObservation
   return { name: request.name, result: value as JsonValue }
+}
+
+function sameIntent(saved: RunOperationStart, next: RunOperationStart): boolean {
+  return saved.kind === next.kind && JSON.stringify(saved.intent) === JSON.stringify(next.intent) &&
+    JSON.stringify(saved.steerIds ?? []) === JSON.stringify(next.steerIds ?? [])
 }
 
 function toolSnapshot(initialization: NativeInitialization) {
@@ -392,12 +397,12 @@ export function createRunRuntimeComponent(inputs: RuntimeInputs, binding?: ToolE
           const persist = async <T>(work: () => Promise<T>): Promise<T> => {
             try { return await work() } catch (error) { stateFailed = true; stopOperations(); throw error }
           }
-          const perform = async <T>(operation: RunOperationStart, start: (resuming: boolean) => OwnedCall<T>, observeValue: (value: T) => RunOperationObservation,
-            onObserved?: (observation: RunOperationObservation) => void): Promise<T> => {
+          const perform = async <T, S = never>(operation: RunOperationStart, start: (resuming: boolean) => OwnedCall<T>, observeValue: (value: T) => RunOperationObservation,
+            onObserved?: (observation: RunOperationObservation) => void, onSkipped?: () => S): Promise<T | S> => {
             ensureRunning()
             const prior = await persist(() => records.getRunOperation(runId, operation.id))
             if (prior?.observation) {
-              if (JSON.stringify(prior.start.intent) !== JSON.stringify(operation.intent)) throw new RunFailure('state-write-failure')
+              if (!sameIntent(prior.start, operation)) throw new RunFailure('state-write-failure')
               if (prior.observation.kind === 'value') return (prior.observation.tool ?? prior.observation.result) as T
               if (prior.observation.kind === 'cleanup-failed') { markCleanup(operation.kind === 'tool' ? 'tool-cleanup-failure' : 'cleanup-failure'); throw modelFailure('cleanup-failure') }
               const category = prior.observation.errorCategory
@@ -422,15 +427,20 @@ export function createRunRuntimeComponent(inputs: RuntimeInputs, binding?: ToolE
               } else scope()
               ensureRunning()
             }
-            let accepted: boolean
+            let accepted: boolean | 'skipped'
             try { accepted = await records.startOperation(runId, operation, inputs.now(), ownerEpoch) }
             catch (error) {
               const committed = await persist(() => records.getRunOperation(runId, operation.id))
-              if (!committed || JSON.stringify(committed.start.intent) !== JSON.stringify(operation.intent)) { stateFailed = true; stopOperations(); throw error }
+              if (!committed || !sameIntent(committed.start, operation)) { stateFailed = true; stopOperations(); throw error }
               accepted = true
             }
             if (!accepted) throw modelFailure('dependency-unavailable')
             ensureRunning()
+            if (accepted === 'skipped') {
+              // Session decides only at admission. Never discard an earlier owner's intent or a script's nested call.
+              if (!onSkipped || prior || !operation.tool || operation.parent) throw new RunFailure('state-write-failure')
+              return onSkipped()
+            }
             let call: OwnedCall<T>
             try {
               // No await between this cancellation check and synchronous handle ownership.
@@ -467,14 +477,24 @@ export function createRunRuntimeComponent(inputs: RuntimeInputs, binding?: ToolE
             ensureRunning()
             return observed.value
           }
+          let sealed: ProtocolConclusion | undefined
           const host: RunHost = {
             signal: controller.signal,
+            async readSteers(conclusion) {
+              ensureRunning()
+              if (!records.readSteers) return []
+              const steers = await persist(() => records.readSteers(runId, ownerEpoch, conclusion))
+              if (conclusion && !steers.length) sealed = conclusion
+              ensureRunning()
+              return steers
+            },
             perform<T>(descriptor: OperationDescriptor<T>, start: () => OwnedCall<T>) {
               return track(perform(descriptor, start, value => ({ kind: 'value', ...descriptor.observe(value) })))
             },
             async executeTools(requests, scheduling = 'serial', batchId) {
               if (scheduling !== 'serial') throw new RunFailure('invalid-tool-request')
-              const batch = validateToolBatch(requests, withRunTools(program.initialization.tools, program.input), originalComputerNames(program.initialization)), output: ToolObservation[] = []
+              const batch = validateToolBatch(requests, withRunTools(program.initialization.tools, program.input), originalComputerNames(program.initialization))
+              const output: (ToolObservation | SkippedTool)[] = []
               await checkAccess()
               ensureRunning()
               const ids = batch.map((_request, index) => batchId ? `${runId}:tool:${batchId}:${index}` : inputs.newId())
@@ -482,15 +502,16 @@ export function createRunRuntimeComponent(inputs: RuntimeInputs, binding?: ToolE
               for (const [index, request] of batch.entries()) {
                 const operation: RunOperationStart = { id: ids[index]!, kind: 'tool', tool: request, intent: toolIntent(request) }
                 acceptedTools.add(operation.id)
-                let value: ToolObservation
+                const skipped: SkippedTool = { name: request.name, skipped: 'steer' }
+                let value: ToolObservation | SkippedTool
                 // An answer is reported as saved only once it is this call's durable observation.
                 try {
-                  value = await track(perform<ToolObservation>(operation, resuming => executeTool(request, operation.id, resuming),
+                  value = await track(perform<ToolObservation, SkippedTool>(operation, resuming => executeTool(request, operation.id, resuming),
                     value => ({ kind: 'value', tool: value }),
-                    observation => questions.get(operation.id)?.settle(observation.kind === 'value' ? undefined : questionError('question-unavailable'))))
+                    observation => questions.get(operation.id)?.settle(observation.kind === 'value' ? undefined : questionError('question-unavailable')),
+                    () => skipped))
                 } catch (error) { questions.get(operation.id)?.settle(questionError('question-unavailable')); throw error }
-                const observation = toolObservation(request, value)
-                output.push(observation)
+                output.push(value === skipped ? skipped : toolObservation(request, value))
               }
               return Object.freeze(output)
             },
@@ -550,7 +571,7 @@ export function createRunRuntimeComponent(inputs: RuntimeInputs, binding?: ToolE
                 ensureRunning()
               }
               const conclusion = resume?.state.conclusion && ['cleanup','settling'].includes(resume.state.stage) ? resume.state.conclusion : await program.execute(host)
-              await persist(() => records.saveRunResume(runId, ownerEpoch, {stage: 'cleanup', conclusion}, inputs.now()))
+              if (sealed !== conclusion) await persist(() => records.saveRunResume(runId, ownerEpoch, { stage: 'cleanup', conclusion }, inputs.now()))
               if (conclusion.kind === 'completed' && (typeof conclusion.output !== 'string' || Buffer.byteLength(conclusion.output, 'utf8') > runLimits.finalBytes)) throw new RunFailure('limit-exceeded')
               return conclusion.kind === 'completed'
                 ? { kind: 'completed', output: conclusion.output, resultRecordIds: conclusion.resultRecordIds }
@@ -596,7 +617,7 @@ export function createRunRuntimeComponent(inputs: RuntimeInputs, binding?: ToolE
               if (!stateFailed) await persist(() => reconcileTools(environment))
               if (!stateFailed) {
                 cleanup = await persist(() => resolveEnvironmentCleanup(records, runId, resume !== undefined))
-                recorded = await persist(() => records.startOperation(runId, cleanup.start, inputs.now(), ownerEpoch))
+                recorded = await persist(() => records.startOperation(runId, cleanup.start, inputs.now(), ownerEpoch)) === true
               }
             } catch { await cancelEnvironments() }
             const proofs: { readonly target: ToolScopeTarget; readonly proven: boolean }[] = []

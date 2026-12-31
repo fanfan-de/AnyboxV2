@@ -97,15 +97,19 @@ export interface ContentSegment {
 
 /** Keep the same ordered stages before and after settlement. Only the outer boundary changes.
  * Positions are half-open. A hidden block never splits a stage. */
-export function planContent(rows: readonly { kind: IndexedBlock['kind']; result?: boolean }[], completed: boolean, authoritative = false) {
+export function planContent(rows: readonly { kind: IndexedBlock['kind']; result?: boolean; exchangeId?: string }[], completed: boolean, authoritative = false) {
   const segments: ContentSegment[] = []
+  // A Steer can follow a provider's "final" answer. The committed result relation takes priority.
+  // Full live frames have no result relation, but only the last exchange can own the final answer.
+  const lastExchange = rows.at(-1)?.exchangeId
+  const isResult = (row: typeof rows[number]) => authoritative ? row.result : row.exchangeId === lastExchange
   let answer = -1, lastTool = -1, explicit = -1
   let start = 0, process: boolean | undefined
   for (const [i, row] of rows.entries()) {
     if (row.kind === 'hidden') continue
     if (row.kind === 'protected') completed = false
     if (row.kind === 'tools') lastTool = i
-    if (row.kind === 'final' && explicit < 0) explicit = i
+    if (row.kind === 'final' && explicit < 0 && isResult(row)) explicit = i
     const part = row.kind === 'tools' || row.kind === 'reasoning'
     if (process !== undefined && part !== process) {
       segments.push({ from: start, to: i, process })
@@ -115,10 +119,8 @@ export function planContent(rows: readonly { kind: IndexedBlock['kind']; result?
   }
   if (rows.length) segments.push({ from: start, to: rows.length, process: Boolean(process) })
   if (completed) {
-    // The server has a result relation. A complete replacement frame only has phases and tool order.
-    answer = authoritative ? rows.findIndex(row => row.result && (row.kind === 'message' || row.kind === 'final')) :
-      explicit >= 0 ? explicit : rows.findIndex((row, i) => i > lastTool && row.kind === 'message')
-    if (answer <= 0 || explicit >= 0 && explicit < answer || !segments.some(s => s.process && s.from < answer) ||
+    answer = explicit >= 0 ? explicit : rows.findIndex((row, i) => i > lastTool && isResult(row) && row.kind === 'message')
+    if (answer <= 0 || !segments.some(s => s.process && s.from < answer) ||
       rows.some((row, i) => i >= answer && row.kind !== 'hidden' &&
         (row.kind === 'tools' || row.kind === 'reasoning' || authoritative && !row.result))) answer = -1
   }

@@ -50,6 +50,10 @@ export function forwardCommands(projects: () => ProjectPort, sessions: () => Ses
     getContextCompaction: (...args) => sessions().getContextCompaction(...args),
 
     waitRun: (...args) => runs().waitRun(...args),
+    submitInbox: (...args) => runs().submitInbox(...args),
+    getInbox: (...args) => runs().getInbox(...args),
+    findInboxMessage: (...args) => runs().findInboxMessage(...args),
+    updateInbox: (...args) => runs().updateInbox(...args),
     startRun: (...args) => runs().startRun(...args),
     cancelRun: (...args) => runs().cancelRun(...args),
     answerQuestion: (...args) => runs().answerQuestion(...args),

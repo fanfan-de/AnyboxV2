@@ -132,6 +132,31 @@ export function conversationClient(http: Http, redact?: (text: string) => string
       }
       return path.reverse()
     },
+    async deliver(run: Run, delivery: 'queue' | 'steer', input: string, key: string, questions: boolean) {
+      const value = await post('/sessions/' + segment(run.sessionId) + '/inbox', {
+        delivery, runId: run.id, input, idempotencyKey: key, ...(delivery === 'queue' && questions ? { questions: true } : {}),
+      })
+      if (!isCliObject(value) || value.delivery !== delivery || typeof value.id !== 'string' || !value.id ||
+        delivery === 'steer' && value.runId !== run.id) throw invalid()
+    },
+    async queued(sessionId: string, key: string) {
+      const path = '/sessions/' + segment(sessionId) + '/inbox'
+      const receipt = await get(path + '/by-key/' + segment(key))
+      if (!isCliObject(receipt)) throw invalid()
+      if (receipt.delivery === 'steer' || receipt.status === 'withdrawn') return 'removed'
+      if (receipt.delivery !== 'queue') throw invalid()
+      if (receipt.status === 'bound') {
+        const run = runValue(await get('/runs/' + segment(id(receipt.runId))))
+        if (run.sessionId !== sessionId || run.id !== receipt.runId) throw invalid()
+        return run
+      }
+      if (receipt.status !== 'pending' && receipt.status !== 'preparing') throw invalid()
+      const state = await get(path)
+      if (!isCliObject(state)) throw invalid()
+      const inbox = records(state.inboxes).find(box => box.id === receipt.inboxId)
+      if (!inbox) throw invalid()
+      return inbox.paused ? 'paused' : 'waiting'
+    },
     async cancel(run: Run) {
       const result = runValue(await post('/runs/' + segment(run.id) + '/cancel', {}))
       if (result.id !== run.id || result.sessionId !== run.sessionId) throw invalid()
@@ -151,10 +176,11 @@ export function conversationClient(http: Http, redact?: (text: string) => string
 }
 
 /** Only an interactive terminal can answer ask_user, and only a server that advertises it receives the declaration. */
-export async function supportsQuestions(http: Http): Promise<boolean> {
+export async function conversationCapabilities(http: Http) {
   try {
     const info = await http.request('/api/v1/instance')
-    return isCliObject(info) && Array.isArray(info.capabilities) && info.capabilities.includes('user-questions.v1')
-  } catch { return false }
+    const capabilities = isCliObject(info) && Array.isArray(info.capabilities) ? info.capabilities : []
+    return { questions: capabilities.includes('user-questions.v1'), inbox: capabilities.includes('inbox.v1') }
+  } catch { return { questions: false, inbox: false } }
 }
 export type Conversations = ReturnType<typeof conversationClient>

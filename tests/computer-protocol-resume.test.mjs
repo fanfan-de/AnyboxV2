@@ -101,6 +101,48 @@ for (const protocolId of Object.keys(factories)) test(`${protocolId}: restored L
   finalProgram.release()
 })
 
+test('an earlier Loop response is replayed once before a Steer, and Anthropic pause_turn keeps its exact continuation', async t => {
+  const protocolId = 'anthropic-messages'
+  const paused = { type: 'message', role: 'assistant', stop_reason: 'pause_turn', content: [{ type: 'text', text: 'pausing' }] }
+  const f = await fixture(protocolId, count => count === 1 ? paused : answer(protocolId, false))
+  t.after(() => f.root.fiber.dispose())
+  const input = { schemaVersion: 1, raw: 'initial', text: 'original transformed input', template: null }
+  const initialization = { schemaVersion: 1, toolContractVersion: 'known-tools-v1', prompts: [], tools: [bashToolDefinition] }
+  const program = await f.registry.prepare({ runId: 'run', sessionId: 'session', modelId: 'default', initialization, input, signal: new AbortController().signal })
+  const records = new Map(), cursors = [], noTools = async () => assert.fail('unexpected tool')
+  const first = recorder(records, cursors, noTools)
+  try {
+    const perform = first.perform
+    first.perform = async (...args) => { await perform(...args); throw new Error('owner lost after paused response commit') }
+    await program.execute(first)
+  } finally { await program.close(); program.release() }
+  assert.equal(f.requests.length, 1)
+  const resume = { run: { id: 'run', sessionId: 'session', modelId: 'default', status: 'running',
+    protocolBinding: { ...program.binding, loopVersion: '1.4.0' }, modelSnapshot: program.modelSnapshot,
+    nativeInput: input, history: { kind: 'tree', parentNodeId: null } }, projectId: 'project', initialization,
+    records: [...records.values()].map(record => ({ ...record, runId: 'run', protocolId })),
+    state: { schemaVersion: 1, runOwnerEpoch: 2, revision: 1, stage: 'response', protocolCursor: cursors.at(-1), totalToolOutputBytes: 0 } }
+  const restored = await f.registry.prepareResume({ resume, signal: new AbortController().signal })
+  const next = recorder(records, cursors, noTools), reads = [], bindings = []
+  const perform = next.perform
+  next.perform = (descriptor, start) => { bindings.push(descriptor.steerIds); return perform(descriptor, start) }
+  next.readSteers = async conclusion => {
+    reads.push({ exchange: f.requests.length, result: conclusion?.resultRecordIds })
+    return reads.length === 1 ? [{ id: 'correction', input: 'follow up' }] : []
+  }
+  try {
+    const result = await restored.execute(next)
+    assert.equal(result.kind, 'completed')
+    assert.equal(f.requests.length, 3)
+    assert.deepEqual(f.requests[1].messages.at(-1), { role: 'assistant', content: paused.content })
+    assert.deepEqual(f.requests[2].messages.at(-1), { role: 'user', content: [{ type: 'text', text: 'follow up' }] })
+    assert.deepEqual(bindings, [undefined, ['correction']])
+    assert.deepEqual(reads.map(read => read.exchange), [2, 3])
+    assert.notDeepEqual(result.resultRecordIds, reads[0].result)
+    assert.deepEqual(result.resultRecordIds, reads[1].result)
+  } finally { await restored.close(); restored.release() }
+})
+
 test('active Run restoration rejects an account epoch change without sending another request', async t => {
   const f = await fixture('chat-completions'); t.after(() => f.root.fiber.dispose())
   const input = { schemaVersion: 1, raw: 'fixed task', text: 'fixed task', template: null }

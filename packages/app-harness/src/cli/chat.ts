@@ -4,7 +4,7 @@ import { resolve } from 'node:path'
 import { cliExit, cliFailure, isCliFailure, type CliContext, type CliInvocation } from '@anybox/application-api/cli'
 import { createHarnessCliHttp, segment } from './http.js'
 import { targetConfigPath, type HarnessCliTarget } from './config.js'
-import { conversationClient, supportsQuestions, type Conversations, type Project, type Session, type Position } from './conversations.js'
+import { conversationClient, conversationCapabilities, type Conversations, type Project, type Session, type Position } from './conversations.js'
 import { recentSession } from './recent.js'
 import { submitRun, watch, type Http } from './runs.js'
 import { plain } from '../tui/display.js'
@@ -162,6 +162,8 @@ const help = [
   '/model [id]       Select a runnable model',
   '/agent [id]       Start a new session with another Agent',
   '/status           Show server, project and branch',
+  '/steer <message>  Guide the active Run on supported servers',
+  '/queue <message>  Queue the next turn (also the default during a Run)',
   '/cancel           Request cancellation during a Run',
   '/exit             Disconnect without cancelling a Run',
   'Use \\ then Enter for a new line. Use // for a literal leading slash.',
@@ -169,7 +171,7 @@ const help = [
 
 async function interactive(options: Options, context: CliContext, ui: Terminal, target: HarnessCliTarget,
   api: Conversations, http: Http, project: Project, recent: ReturnType<typeof recentSession>, initial: Conversation) {
-  const { observeRun } = await import('../tui/run.js')
+  const { observeRun, observeQueue } = await import('../tui/run.js')
   let state = initial, next = options.prompt
   const status = () => ui.write([
     '## Anybox Harness  ·  ' + target.name + '  ·  ' + target.endpoint,
@@ -181,26 +183,43 @@ async function interactive(options: Options, context: CliContext, ui: Terminal, 
   const save = () => recent.save(state.session.id, state.active?.id ?? state.parent)
   await status()
   // Print mode never declares this, so a scripted Run is never offered a question it cannot answer.
-  const questions = await supportsQuestions(http)
+  const { questions, inbox } = await conversationCapabilities(http)
+  const queued: string[] = []
   for (;;) {
     try {
       if (state.active) {
-        const run = await observeRun(state.active, target, context, ui)
+        const run = await observeRun(state.active, target, context, ui, inbox ? { keys: queued, questions } : undefined)
         if (!run) return
         if (run.status === 'completed') {
           if (typeof run.resultNodeId !== 'string' || !run.resultNodeId) throw cliFailure('invalid-response', 'Completed Run has no node. Resume the session to reconcile it.', cliExit.unavailable)
           state.parent = run.resultNodeId
-        } else next = undefined
+        } else {
+          next = undefined
+          if (queued.length) await ui.write('Queue paused. Review the pending messages in the session.')
+          queued.length = 0
+        }
         state.active = undefined
         await save()
+        if (queued.length) {
+          const following = await observeQueue(state.session.id, queued, target, ui)
+          if (following === null) return
+          if (!following) queued.length = 0
+          state.active = following
+          await save()
+        }
         continue
       }
       const initialPrompt = next !== undefined
-      const line = next ?? await ui.read()
+      const typed = initialPrompt ? undefined : await ui.readLine()
+      const line = next ?? typed?.text ?? null
       if (next) await ui.write('❯ ' + next)
       next = undefined
       if (line === null || !initialPrompt && line.trim() === '/exit') return
       if (!line.trim()) continue
+      if (typed && !ui.isCurrentInput(typed)) {
+        await ui.write('The previous question ended. Please re-enter your message.')
+        continue
+      }
       if (!initialPrompt && line.startsWith('/') && !line.startsWith('//')) {
         const [command, argument, extra] = line.trim().split(/\s+/)
         if (extra || argument && !['/resume', '/model', '/agent'].includes(command)) throw usage('Invalid command arguments. Use /help.')
@@ -220,9 +239,10 @@ async function interactive(options: Options, context: CliContext, ui: Terminal, 
       }
       const requestId = randomUUID()
       await ui.write('Request ' + requestId)
-      state.active = await submitRun(http, state.session.id, state.parent, !initialPrompt && line.startsWith('//') ? line.slice(1) : line, requestId, undefined, questions)
+      state.active = await submitRun(http, state.session.id, state.parent, !initialPrompt && line.startsWith('//') ? line.slice(1) : line, requestId, undefined, questions, inbox)
       await save()
     } catch (error) {
+      queued.length = 0
       if (ui.signal.aborted || !isCliFailure(error) || state.active || ![2, 4, 5].includes(error.exitCode)) throw error
       await ui.write('✗ ' + error.message)
     }

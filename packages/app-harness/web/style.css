@@ -754,7 +754,23 @@ details[open] > .environment-summary > .environment-chevron { transform: rotate(
 .question-panel .question-options button:hover:not(:disabled) { background: var(--hover); }
 .question-panel .question-options button:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
 .question-panel .question-options button:disabled { cursor: default; color: var(--muted); }
-.question-panel .question-hint { margin: 8px 0 0; font-size: 11px; line-height: 1.5; color: var(--muted); }
+.composer-delivery { flex: none; width: min(calc(100% - var(--gutter) * 2), var(--reading-width)); align-self: center; max-height: min(34cqh, 270px); overflow: auto; overscroll-behavior: contain; }
+.composer-delivery [hidden] { display: none; }
+.question-controls, .inbox-toolbar, .inbox-row, .inbox-editor { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+.question-controls, .inbox-editor { margin-top: 8px; }
+.composer-delivery textarea { resize: vertical; color: var(--text); border: 1px solid var(--line); line-height: 1.5; flex: 1 1 140px; min-width: 0; min-height: 32px; max-height: 80px; background: var(--sidebar); padding: 5px 8px; border-radius: 5px; font-size: 13px; }
+.composer-delivery textarea:focus { outline: 1px solid var(--line-strong); outline-offset: -1px; }
+.inbox { padding-bottom: 8px; margin-bottom: 6px; border-bottom: 1px solid var(--line); font-size: 12px; }
+.inbox-hint { flex: 1 1 auto; color: var(--secondary); line-height: 1.6; }
+.inbox-toolbar select { max-width: 100%; min-width: 0; flex: 1 1 100px; color: var(--text); font: inherit; }
+.inbox button, .answer-button { background: transparent; color: var(--secondary); font-size: 12px; padding: 4px 7px; border-radius: 5px; border: 1px solid transparent; white-space: nowrap; }
+.inbox-toolbar button, .answer-button { border-color: var(--line-strong); color: var(--text); }
+.inbox button:hover:not(:disabled), .answer-button:hover:not(:disabled) { background: var(--hover); color: var(--text); }
+.inbox-other button { max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
+.inbox-row { padding: 4px 0 0; gap: 2px; }
+.inbox-row>span { font-size: 12px; color: var(--secondary); flex: 1 1 100px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.steer-message { text-align: right; color: var(--secondary); font-size: 11px; }
+.steer-message p { margin: 4px 0 0 auto; background: var(--sidebar); width: fit-content; max-width: 90%; font-size: 14px; color: var(--text); white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.6; text-align: left; padding: 7px 12px; border-radius: 8px; }
 .context-usage { position: relative; flex: 0 0 auto; color: var(--secondary); }
 .context-usage[data-open=true]::before { content: ''; position: absolute; bottom: 100%; left: 0; width: 100%; height: 10px; }
 .context-usage[data-side=below]::before { bottom: auto; top: 100%; }

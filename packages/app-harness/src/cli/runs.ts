@@ -64,8 +64,9 @@ export async function watch(http: Http, initial: Run, context: CliContext, rende
   } finally { lifetime.abort(); await hints }
 }
 
-export async function submitRun(http: Http, sessionId: string, parent: string, input: string, requestId: string, modelId?: string, questions = false): Promise<Run> {
+export async function submitRun(http: Http, sessionId: string, parent: string, input: string, requestId: string, modelId?: string, questions = false, onlyIfIdle = false): Promise<Run> {
   const response = await http.request(`${applicationBase}/sessions/${segment(sessionId)}/runs`, {
+    ...(onlyIfIdle ? { onlyIfIdle: true } : {}),
     parentNodeId: parent === 'root' ? null : parent, input, idempotencyKey: requestId, ...(modelId ? { modelId } : {}), ...(questions ? { questions: true } : {}),
   })
   try {

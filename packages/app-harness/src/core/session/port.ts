@@ -5,6 +5,8 @@ import type { FileSelection, FileContent, FileRef, FileSearch, FilePreview, File
 import type { Session, SessionDefaults, AgentToolsSelection, AgentToolsInput, ConversationNode, NodePage, NodeQuery, ContextCompaction } from './domain.js'
 import type { PortableHistoryEvent } from './portable-history.js'
 import type { Run, RunInput, RunOutcome, RunQuery, RunSummaryPage, RunSummaryQuery } from '../run/domain.js'
+import type { InboxClaim, InboxStore, SteerInput } from '../run/inbox.js'
+import type { ProtocolConclusion } from '../run/program.js'
 import type { RunEvent, RunExecution } from '../run/execution.js'
 import type { NativeModelSnapshot, JsonValue } from '@anybox/models'
 import type { ApplicationHistory, ProtocolBindingSnapshot, NativeInitialization, NativeRunInput, NativeHistory, StoredProtocolRecord, ProtocolRecord, RunResumeRecord, RunResumePatch, RunResumeState } from '../run/program.js'
@@ -90,6 +92,8 @@ export interface RunResumeCandidate {
 
 /** Trusted execution-facing operations on the same Session owner, not an access boundary. */
 export interface SessionRunPort {
+  readonly inbox: InboxStore
+  readSteers(runId: string, ownerEpoch: number, conclusion?: ProtocolConclusion): Promise<readonly SteerInput[]>
   readFileSnapshots(sessionId: string, ids: readonly string[], signal?: AbortSignal): OwnedCall<readonly FileContent[]>
   describeImages(sessionId: string, assetIds: readonly string[]): Promise<readonly ImageRef[]>
   findAcceptedRun(input: RunInput): Promise<Run | undefined>
@@ -116,7 +120,7 @@ export interface SessionRunPort {
   getRunOperation(runId: string, id: string): Promise<SavedRunOperation | undefined>
   /** Resolve a legacy model call ID only when exactly one operation used it and that operation is still open. */
   resolvePendingTool(runId: string, requestId: string): Promise<{ readonly operationId: string } | 'ambiguous' | undefined>
-  startOperation(runId: string, operation: RunOperationStart, at: string, ownerEpoch?: number): Promise<boolean>
+  startOperation(runId: string, operation: RunOperationStart, at: string, ownerEpoch?: number): Promise<boolean | 'skipped'>
   observeOperation(runId: string, operationId: string, observation: RunOperationObservation, at: string, ownerEpoch?: number): Promise<void>
   getRun(id: string): Promise<Run | undefined>
   getRunExecution(id: string): Promise<RunExecution | undefined>
@@ -139,6 +143,7 @@ export interface SavedRunOperation {
 }
 
 export interface NativeRunRegistration {
+  readonly inbox?: InboxClaim
   readonly access?: RunEnvironmentAccess
   readonly selectionVersion?: number
   readonly grantRevision?: number
@@ -154,6 +159,7 @@ export interface NativeRunRegistration {
   readonly units?: RunUnitBindings
 }
 export interface RunOperationStart {
+  readonly steerIds?: readonly string[]
   readonly id: string
   readonly kind: 'model' | 'operation' | 'tool'
   readonly cleanup?: true

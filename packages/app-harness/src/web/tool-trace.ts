@@ -70,6 +70,10 @@ export function toolTrace(run: Pick<RunView, 'status'>, events: readonly RunEven
   for (const [eventIndex, event] of events.entries()) {
     if (event.kind === 'model-tool-calls') {
       for (const call of event.calls) calls.push({ ...call, state: 'queued', eventIndex })
+    } else if (event.kind === 'tool-skipped') {
+      // A skipped request never owned resources or a process. Keep it out of start/finish timing.
+      const { kind: _kind, at: _at, seq: _seq, requestId: _requestId, ...call } = event
+      calls.push({ ...call, state: 'skipped', skipReason: 'steer', eventIndex })
     } else if (event.kind === 'tool-started') {
       const call = latest(event)
       if (call?.state === 'queued') {
@@ -128,7 +132,7 @@ export function toolTrace(run: Pick<RunView, 'status'>, events: readonly RunEven
     } else if ((event.kind === 'operation-observed' || event.kind === 'operation-failed') && event.processes) {
       for (const closed of event.processes) {
         for (const call of calls) {
-          if (!isLibraryToolTrace(call) || closed.targetId && closed.targetId !== call.environmentTool?.targetId) continue
+          if (call.state === 'skipped' || !isLibraryToolTrace(call) || closed.targetId && closed.targetId !== call.environmentTool?.targetId) continue
           const name = call.workspace?.originalName ?? call.name
           const stdin = name === 'write_stdin'
           if (!isBuiltinLibraryTool(name, call) || !stdin && name !== 'exec_command') continue

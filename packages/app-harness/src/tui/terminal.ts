@@ -174,6 +174,7 @@ export function createTerminal(context: CliContext) {
     signal,
     // A new prompt may arrive while a line is being edited or queued behind an earlier write.
     beginInput() { return version = Symbol() },
+    isCurrentInput(line: InputLine) { return line.version === version },
     readLine,
     async read(label?: string) { return (await readLine(label))?.text ?? null },
     cancelRead,

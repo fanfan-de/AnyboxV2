@@ -167,7 +167,9 @@ function fixture(t, { runs = [run('first')], position = {}, initialScroll = { di
     setTraceViewport(ids) { calls.push(['viewport', ids]) }, setTraceSearch(query) { calls.push(['search', query]); changed() }, retryTrace(id) { calls.push(['retry', id]) },
     cancel(id) { calls.push(['cancel', id]); return Promise.resolve() },
     setDraft(value) { state.draft = value; changed() }, setFiles(value) { state.files = value; changed() },
-    submit() { calls.push(['submit']); return Promise.resolve() }, moreChildren() { return Promise.resolve() },
+    selectTarget(target) { calls.push(['target', target]) },
+    inboxAction(action) { calls.push(['inbox', action]); return Promise.resolve(true) },
+    submit(...args) { calls.push(['submit', ...args]); return Promise.resolve() }, moreChildren() { return Promise.resolve() },
     morePath() { calls.push(['morePath']); return Promise.resolve() },
     answerQuestion(value) { calls.push(['answer', value]); return Promise.resolve() },
     setModel(id) { calls.push(['model', id]); state.session.modelId = id; state.busy = true; changed(); return Promise.resolve() },
@@ -302,7 +304,7 @@ test('Composer keyboard model selection skips unknown protocols and can set anot
 
 test('Composer model list closes on outside input, view changes and disposal', t => {
   const f = fixture(t, { models: pickerCatalog() }), trigger = f.find('.composer-model')
-  trigger.click(); f.find('textarea').dispatch('pointerdown')
+  trigger.click(); f.find('.message-input').dispatch('pointerdown')
   assert.equal(trigger.getAttribute('aria-expanded'), 'false')
   trigger.click(); f.history().click()
   assert.equal(trigger.getAttribute('aria-expanded'), 'false')
@@ -318,11 +320,11 @@ test('composer context details open with hover, keyboard and touch and close wit
   const root = f.find('.context-usage'), button = f.find('.context-usage-button')
   root.dispatch('pointerenter')
   assert.equal(button.getAttribute('aria-expanded'), 'true')
-  f.find('textarea').dispatch('keydown', { key: 'Escape' })
+  f.find('.message-input').dispatch('keydown', { key: 'Escape' })
   assert.equal(button.getAttribute('aria-expanded'), 'false', 'Escape dismisses hover details while input keeps focus')
   button.dispatch('focusin')
   assert.equal(button.getAttribute('aria-expanded'), 'true')
-  f.find('textarea').dispatch('pointerdown')
+  f.find('.message-input').dispatch('pointerdown')
   assert.equal(button.getAttribute('aria-expanded'), 'false')
   button.click()
   root.dispatch('pointerleave')
@@ -633,7 +635,7 @@ test('only legacy dialogue falls back to saved Markdown when native presentation
   const assistant = f.find('.message.assistant .message-content')
   assert.equal(assistant.querySelector('strong').textContent, 'Answer')
   assert.deepEqual(assistant.querySelectorAll('li').map(item => item.textContent), ['first', 'second'])
-  assert.equal(f.find('textarea').disabled, true)
+  assert.equal(f.find('.message-input').disabled, true)
 })
 
 test('protocol reasoning uses Markdown but status and tool details keep literal operational facts', t => {
@@ -720,7 +722,7 @@ test('turn icons name and dispatch continuation, editing the original input and 
   tools.querySelector('[data-view-node]').click()
   tools.querySelector('[data-edit-node]').click()
   await Promise.resolve()
-  assert.equal(f.document.activeElement, f.find('.composer textarea'))
+  assert.equal(f.document.activeElement, f.find('.message-input'))
   tools.querySelector('[data-regenerate-node]').click()
   assert.deepEqual(f.calls.filter(([kind]) => ['navigate', 'regenerate', 'submit'].includes(kind)), [
     ['navigate', node.id], ['navigate', node.parentId, node.input, node.images, node.files], ['regenerate', node],
@@ -878,7 +880,7 @@ test('empty run history stays visible and archived or legacy dialogue keeps its 
   assert.equal(f.find('.empty-state').hidden, true); assert.equal(f.find('.composer').hidden, true)
   for (const session of [{ archivedAt: '2026-10-02T00:00:00.000Z' }, { historyMode: 'dialogue-v1' }]) {
     f.state.session = { ...f.state.session, archivedAt: undefined, historyMode: 'native-local-v1', ...session }; f.panel.render(); f.dialogue().click()
-    assert.equal(f.find('textarea').disabled, true); assert.equal(f.find('.send-button').disabled, true)
+    assert.equal(f.find('.message-input').disabled, true); assert.equal(f.find('.send-button').disabled, true)
     f.history().click(); assert.equal(f.find('.composer').hidden, true)
   }
 })
@@ -1845,7 +1847,7 @@ test('a submission waiting for a summary and a context-limit refusal each show t
   Object.assign(f.state, { busy: false, notice: '对话已超出所选模型的上下文上限。', contextLimit: true, compaction: { state: 'none' } }); f.panel.render()
   const buttons = () => notice.children.filter(node => node.tagName === 'button')
   assert.deepEqual(buttons().map(button => button.textContent), ['压缩上下文', '从更早的节点继续'])
-  assert.equal(f.find('textarea').value, 'Unsent draft', 'the refused input stays in the draft')
+  assert.equal(f.find('.message-input').value, 'Unsent draft', 'the refused input stays in the draft')
   buttons()[0].click()
   assert.deepEqual(f.calls.at(-1), ['compact'])
   buttons()[1].click()
@@ -1860,19 +1862,28 @@ test('a submission waiting for a summary and a context-limit refusal each show t
 
 test('a waiting ask_user question shows its options above the composer and a chosen option is sent as the answer', t => {
   const f = fixture(t)
-  const panel = f.find('.question-panel'), input = f.find('.composer textarea'), send = f.find('.send-button')
+  const panel = f.find('.question-panel'), input = f.find('.message-input'), send = f.find('.send-button')
   assert.equal(panel.hidden, true)
   f.state.question = { runId: 'first', requestId: 'q', question: 'Which database?', options: ['SQLite', 'PostgreSQL'] }
   f.state.answering = false
   f.panel.render()
   assert.equal(panel.hidden, false)
   assert.equal(f.find('.question-text').textContent, 'Which database?')
-  assert.equal(input.getAttribute('placeholder'), '输入回答，按 Enter 发送')
-  assert.equal(send.getAttribute('aria-label'), '发送回答')
+  assert.equal(input.getAttribute('placeholder'), '随心输入，或输入 / 选择 Skill')
+  assert.equal(send.getAttribute('aria-label'), '发送消息')
+  const answer = f.find('.question-answer')
+  assert.equal(answer.value, ''); assert.equal(input.value, 'Unsent draft')
+  answer.value = 'new answer'; answer.dispatch('input')
+  answer.dispatch('keydown', { key: 'Enter', isComposing: true })
+  answer.dispatch('keydown', { key: 'Enter', shiftKey: true })
+  assert.equal(f.calls.some(call => call[0] === 'answer'), false)
+  answer.dispatch('keydown', { key: 'Enter' })
+  assert.deepEqual(f.calls.filter(call => call[0] === 'answer'), [['answer', 'new answer']])
+  assert.equal(input.value, 'Unsent draft')
   const options = f.find('.question-options').querySelectorAll('button')
   assert.deepEqual(options.map(button => button.textContent), ['SQLite', 'PostgreSQL'])
   options[1].click()
-  assert.deepEqual(f.calls.filter(call => call[0] === 'answer'), [['answer', 'PostgreSQL']])
+  assert.deepEqual(f.calls.filter(call => call[0] === 'answer'), [['answer', 'new answer'], ['answer', 'PostgreSQL']])
   f.state.answering = true; f.panel.render()
   assert.ok(f.find('.question-options').querySelectorAll('button').every(button => button.disabled))
   delete f.state.question; f.state.answering = false; f.panel.render()
@@ -1897,7 +1908,7 @@ test('a click or submit before the panel redraws cannot answer a newer question 
   delete f.state.question
   f.find('.composer').dispatch('submit')
   assert.equal(f.calls.some(call => call[0] === 'submit'), false)
-  assert.equal(f.find('.composer textarea').value, 'Unsent draft')
+  assert.equal(f.find('.message-input').value, 'Unsent draft')
   assert.equal(f.find('.question-panel').hidden, true)
 })
 
@@ -1919,4 +1930,115 @@ test('even a small scroll pause exposes a held live frame when actual new output
   jump.click()
   assert.equal(jump.hidden, true)
   assert.match(transcript.textContent, /New text/)
+})
+
+function inboxPanel(t) {
+  const live = run('live', 'running', 'node-first')
+  const f = fixture(t, { runs: [run('first'), live], position: { focusedRunId: live.id } })
+  const inbox = { id: 'chain', activeRunId: live.id, currentNodeId: 'node-first', revision: 9 }
+  const selected = { run: live, inbox }
+  f.state.destination = { mode: 'queue', selected, choices: [selected] }
+  f.state.inbox = { inboxes: [inbox], messages: [] }
+  f.state.views.set('live', projection('live', 'Working', 'provisional'))
+  f.find('form').requestSubmit = () => f.find('form').dispatch('submit')
+  f.panel.render()
+  return { ...f, live, inbox, selected, input: f.find('.message-input'), action: name => f.find(`[data-inbox-action="${name}"]`) }
+}
+
+test('keyboard and buttons distinguish queue, steer, parallel, IME and the independent question controls', t => {
+  const f = inboxPanel(t), { input } = f
+  assert.equal(f.find('.send-button').getAttribute('aria-label'), '排到下一轮')
+  assert.equal(input.dispatch('keydown', { key: 'Enter', shiftKey: true }).defaultPrevented, false)
+  assert.equal(input.dispatch('keydown', { key: 'Enter', isComposing: true }).defaultPrevented, false)
+  input.dispatch('keydown', { key: 'Enter' })
+  input.dispatch('keydown', { key: 'Enter', metaKey: true })
+  input.dispatch('keydown', { key: 'Enter', ctrlKey: true })
+  f.action('steer').click()
+  f.action('parallel').click()
+  f.state.question = { runId: 'live', operationId: 'p', requestId: 'r', question: 'Where?', options: [] }
+  f.panel.render()
+  input.dispatch('keydown', { key: 'Enter' })
+  assert.deepEqual(f.calls.filter(call => call[0] === 'submit'), [['submit'], ['submit', 'steer'], ['submit', 'steer'], ['submit', 'steer'], ['submit', 'parallel'], ['submit']])
+  assert.equal(f.calls.some(call => call[0] === 'answer'), false)
+  const answer = f.find('.question-answer')
+  answer.value = 'Shanghai'; answer.dispatch('input')
+  f.state.question = { ...f.state.question, operationId: 'next' }
+  answer.dispatch('keydown', { key: 'Enter' })
+  assert.equal(f.calls.some(call => call[0] === 'answer'), false)
+  assert.equal(answer.value, '')
+  assert.equal(input.value, 'Unsent draft')
+  f.state.files = [{ id: 'file', selection: { kind: 'project-file', path: 'file.txt' } }]
+  f.panel.render()
+  assert.equal(f.action('steer').disabled, true)
+  input.dispatch('keydown', { key: 'Enter', ctrlKey: true })
+  assert.equal(f.calls.filter(call => call[0] === 'submit').length, 6, 'a blocked steer shortcut never becomes a queue submission')
+})
+
+test('queue actions use the displayed revision, retain composer text, and never send an old promotion to a new Run', async t => {
+  const f = inboxPanel(t)
+  const message = { id: 'm', inboxId: 'chain', revision: 2, delivery: 'queue', sequence: 1, status: 'pending', input: 'Follow-up' }
+  f.state.inbox.messages.push(message)
+  f.panel.render()
+  f.action('edit').click()
+  const editor = f.find('.inbox-editor textarea')
+  assert.equal(editor.value, 'Follow-up')
+  editor.value = 'Updated text'
+  f.action('save').click()
+  await Promise.resolve()
+  assert.deepEqual(f.calls.filter(call => call[0] === 'inbox').at(-1)[1], { action: 'edit', id: 'm', revision: 2, input: 'Updated text' })
+  assert.equal(f.input.value, 'Unsent draft')
+  f.action('withdraw').click()
+  f.action('promote').click()
+  assert.deepEqual(f.calls.filter(call => call[0] === 'inbox').slice(-2), [
+    ['inbox', { action: 'withdraw', id: 'm', revision: 2 }], ['inbox', { action: 'promote', id: 'm', revision: 2, runId: 'live' }],
+  ])
+  const stale = f.action('promote')
+  f.inbox.activeRunId = 'next'; f.inbox.revision++
+  stale.click()
+  assert.equal(f.calls.filter(call => call[0] === 'inbox').length, 3)
+  delete f.inbox.activeRunId; f.inbox.revision++; f.inbox.paused = 'failed'; f.panel.render()
+  f.action('resume').click()
+  assert.deepEqual(f.calls.filter(call => call[0] === 'inbox').at(-1)[1], { action: 'resume', id: 'chain', revision: 11 })
+})
+
+test('a pending selection never switches to a sibling automatically, and steer history is scoped to its Run', t => {
+  const f = inboxPanel(t)
+  f.state.destination = { mode: 'choose', choices: [f.selected, { run: run('another', 'running', 'node-first') }] }
+  f.state.inbox = { ...f.state.inbox, messages: [{ id: 's', inboxId: 'chain', runId: 'live', delivery: 'steer', sequence: 1, status: 'responded', input: '<new direction>' },
+    { id: 'hidden', inboxId: 'unrelated', runId: 'other', delivery: 'steer', sequence: 1, status: 'responded', input: 'Other branch' }] }
+  f.panel.render()
+  assert.equal(f.find('.send-button').disabled, true)
+  const select = f.find('.inbox select')
+  select.value = '1'; select.dispatch('change')
+  assert.deepEqual(f.calls.at(-1), ['target', { kind: 'run', id: 'another' }])
+  const guide = f.find('.steer-message')
+  assert.match(guide.textContent, /已收到模型响应/)
+  assert.equal(guide.querySelector('p').textContent, '<new direction>')
+  assert.equal(f.panel.element.querySelectorAll('.steer-message').length, 1)
+  const mapped = mapResourceIds({ inboxId: 'q', currentNodeId: 'n', activeRunId: 'r', idempotencyKey: 'key' }, id => 'scope-' + id)
+  assert.deepEqual(mapped, { inboxId: 'scope-q', currentNodeId: 'scope-n', activeRunId: 'scope-r', idempotencyKey: 'key' })
+})
+
+test('accepted guidance is never withdrawable, failed delivery stays visible, and unconfirmed exits allow only withdrawal', t => {
+  const f = inboxPanel(t)
+  const steer = { inboxId: 'chain', delivery: 'steer', runId: 'live', input: 'change course', sequence: 1, revision: 1 }
+  f.state.inbox = { inboxes: [f.inbox], messages: [{ ...steer, id: 'a', status: 'pending' },
+    { ...steer, id: 'b', status: 'unknown' }, { ...steer, id: 'c', status: 'undelivered' }] }
+  f.panel.render()
+  assert.equal(f.panel.element.querySelector('[data-inbox-action="withdraw"]'), null)
+  assert.deepEqual(f.panel.element.querySelectorAll('.steer-message span').map(item => item.textContent),
+    ['本轮引导 · 等待送入本轮', '本轮引导 · 送达情况未知', '本轮引导 · 未送达本轮'])
+  delete f.inbox.activeRunId
+  f.inbox.paused = 'exit-unconfirmed'
+  const selected = { inbox: f.inbox }
+  f.state.destination = { mode: 'queue', choices: [selected], selected }
+  f.state.inbox = { inboxes: [f.inbox], messages: [{ id: 'q', delivery: 'queue', inboxId: 'chain', sequence: 1,
+    revision: 2, status: 'pending', input: 'waiting' }] }
+  f.panel.render()
+  assert.equal(f.find('.send-button').hidden, true)
+  assert.match(f.find('.inbox-hint').textContent, /退出.*核对/)
+  assert.deepEqual(f.find('.inbox-row').querySelectorAll('button').map(button => button.dataset.inboxAction), ['withdraw'])
+  assert.equal(f.action('parallel').hidden, true)
+  f.input.dispatch('keydown', { key: 'Enter' })
+  assert.equal(f.calls.some(call => call[0] === 'submit'), false)
 })

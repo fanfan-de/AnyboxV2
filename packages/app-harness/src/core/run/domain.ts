@@ -150,6 +150,8 @@ export interface Run {
 }
 
 export interface RunInput {
+  /** Recheck this position when a client intended to send into an idle conversation. */
+  readonly onlyIfIdle?: boolean
   readonly modelId?: string
   readonly sessionId: string
   readonly parentNodeId: string | null
@@ -169,6 +171,18 @@ export type RunOutcome = (
 ) & { readonly records?: readonly ProtocolRecord[]; readonly checkpoint?: import('@anybox/models').JsonValue }
 
 export function validateRunInput(input: RunInput): RunInput {
+  if (input?.onlyIfIdle !== undefined && typeof input.onlyIfIdle !== 'boolean') throw new TypeError('onlyIfIdle must be a boolean')
+  return Object.freeze({
+    ...validateRunContent(input),
+    ...(input.onlyIfIdle ? { onlyIfIdle: true } : {}),
+    sessionId: nonEmpty(input?.sessionId, 'sessionId'),
+    parentNodeId: input?.parentNodeId === null ? null : nonEmpty(input?.parentNodeId, 'parentNodeId'),
+  })
+}
+
+export type RunContent = Omit<RunInput, 'sessionId' | 'parentNodeId' | 'onlyIfIdle'>
+
+export function validateRunContent(input: RunContent): RunContent {
   if (input && ('modelProfileId' in input || 'model' in input || 'selection' in input || 'llmPlan' in input)) {
     throw new TypeError('RunInput accepts only a modelId for model selection')
   }
@@ -184,9 +198,7 @@ export function validateRunInput(input: RunInput): RunInput {
   if (input.questions !== undefined && typeof input.questions !== 'boolean') throw new TypeError('questions must be a boolean')
   return Object.freeze({
     ...(input.questions ? { questions: true } : {}),
-    sessionId: nonEmpty(input?.sessionId, 'sessionId'),
     ...(input?.modelId === undefined ? {} : { modelId: nonEmpty(input.modelId, 'modelId') }),
-    parentNodeId: input?.parentNodeId === null ? null : nonEmpty(input?.parentNodeId, 'parentNodeId'),
     input: input.input.trim(),
     files: Object.freeze(files.map(snapshotId => Object.freeze({ snapshotId }))),
     images: Object.freeze(images.map(image => Object.freeze({ assetId: nonEmpty(image.assetId, 'assetId') }))),

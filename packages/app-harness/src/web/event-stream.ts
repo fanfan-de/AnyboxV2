@@ -26,6 +26,7 @@ export function openChangeStream(url: string, headers: Readonly<Record<string, s
             }
             if (controller.signal.aborted) break
             if (event === 'ready') handlers.ready()
+            else if (event === 'inbox-changed') handlers.inbox?.(data.join('\n'))
             else if (event === 'run-changed') handlers.change(data.join('\n'))
             else if (event === 'protocol-view') handlers.view(data.join('\n'))
             else if (event === 'compaction-changed') handlers.compaction?.(data.join('\n'))

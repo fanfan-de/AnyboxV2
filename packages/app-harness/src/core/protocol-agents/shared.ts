@@ -1,5 +1,6 @@
 import { nativeImageResourceUri, type JsonValue, type NativeExecution, type NativeObject, type NativeRecordDraft, type NativeReply, type NativeImageResourceRef } from '@anybox/models'
 import type { NativeInitialization, ProtocolConclusion, ProtocolRecord, RunHost } from '../run/program.js'
+import type { SteerInput } from '../run/inbox.js'
 import { modelFailure } from '../run/model.js'
 import { RunFailure, validateToolBatch } from '../run/domain.js'
 import { askUserTool, validateQuestionText, type RunQuestions } from '../run/questions.js'
@@ -7,6 +8,7 @@ import type { ToolObservation, ValidatedToolRequest } from '../run/domain.js'
 import type { ProtocolViewExchange, ProtocolViewSnapshot } from '../view/types.js'
 import { boundProtocolView, projectNativeRequest, projectNativeExchange } from './projection.js'
 import { createStreamBatch } from './stream-batch.js'
+import { encodePortableHistory } from './portable-history.js'
 import type { PromptSnapshot } from '../prompt/domain.js'
 import type { ToolDefinition } from '@anybox/tool-api'
 import { validateImageBatch } from '../image/limits.js'
@@ -59,6 +61,15 @@ export const maxToolRequestCorrections = 3
 export interface ExchangeRunner {
   call(intent: NativeObject): Promise<NativeReply>
   tools(calls: readonly NativeToolCall[]): Promise<readonly ProtocolToolObservation[]>
+  continueAfter(conclusion: ProtocolConclusion): Promise<boolean>
+}
+
+/** Keep all tool results (including image inputs) in order. Each correction is an ordinary
+ * user message of its own, never a tool output, initialization prompt or templated task. */
+function appendSteers(protocolId: string, intent: NativeObject, steers: readonly SteerInput[]): NativeObject {
+  const field = protocolId === 'chat-completions' || protocolId === 'anthropic-messages' ? 'messages' : 'input'
+  const { items } = encodePortableHistory(protocolId, steers.map(({ input }) => ({ role: 'user', parts: [{ type: 'text', text: input }] })))
+  return { ...intent, [field]: [...nativeArray(intent[field] ?? []), ...items] }
 }
 
 interface ExchangeTools {
@@ -75,6 +86,7 @@ export function createExchangeRunner(execution: NativeExecution, host: RunHost, 
   replay?: NativeReply, toolRequestCorrections = 0): ExchangeRunner {
   let initial = replay === undefined, replayReply = replay, latestExchangeId: string | undefined
   let nextResources: readonly NativeImageResourceRef[] = []
+  let afterTools = false, followUp: readonly SteerInput[] | undefined
   let exchanges: readonly ProtocolViewExchange[] = []
   let revision = 0
   const update = (exchange: ProtocolViewExchange) => {
@@ -89,6 +101,12 @@ export function createExchangeRunner(execution: NativeExecution, host: RunHost, 
     host.publish({ protocolId: snapshot.protocolId, schemaVersion: 2, exchangeId, payload: serializable(snapshot) })
   }
   return {
+    async continueAfter(conclusion) {
+      if (conclusion.kind !== 'completed' || !host.readSteers) return false
+      // The decision to seal or continue must be atomic with accepting a concurrent Steer.
+      followUp = await host.readSteers(conclusion)
+      return followUp.length > 0
+    },
     async call(intent) {
       host.signal.throwIfAborted()
       if (replayReply) {
@@ -99,8 +117,14 @@ export function createExchangeRunner(execution: NativeExecution, host: RunHost, 
         publish(reply.exchangeId)
         return reply
       }
+      // In particular, never change the original first request, a replay, or a native pause_turn continuation.
+      const steers = followUp ?? (afterTools ? await host.readSteers?.() : undefined)
+      followUp = undefined
+      afterTools = false
+      host.signal.throwIfAborted()
       const resources = initial ? initialResources : nextResources
-      const prepared = execution.prepareExchange(intent, resources.length ? { resourceRefs: resources } : undefined)
+      const next = steers?.length ? appendSteers(execution.snapshot.protocolId, intent, steers) : intent
+      const prepared = execution.prepareExchange(next, resources.length ? { resourceRefs: resources } : undefined)
       nextResources = []
       const inputs = projectNativeRequest(execution.snapshot.protocolId, prepared.record.payload, initial ? prompts : undefined)
       initial = false
@@ -112,6 +136,7 @@ export function createExchangeRunner(execution: NativeExecution, host: RunHost, 
       let reply: NativeReply
       try {
         reply = await host.perform({ id: prepared.exchangeId, kind: 'model', intent: serializable(prepared.request),
+          ...(steers?.length ? { steerIds: steers.map(steer => steer.id) } : {}),
           records: [toProtocolRecord(prepared.record)], observe: reply => ({ records: reply.records.map(toProtocolRecord),
             protocolCursor: { schemaVersion: 1, protocolId: execution.snapshot.protocolId, exchangeId: reply.exchangeId, toolRequestCorrections } }) },
         () => prepared.start(batch.push))
@@ -130,6 +155,7 @@ export function createExchangeRunner(execution: NativeExecution, host: RunHost, 
     async tools(calls) {
       host.signal.throwIfAborted()
       if (!execution.capabilities.tools) throw modelFailure('unsupported-request')
+      afterTools = true
       // Feedback must remain unambiguously paired with the original native calls.
       const ids = new Set<string>()
       if (!calls.length || calls.some(call => {
@@ -176,7 +202,11 @@ export function createExchangeRunner(execution: NativeExecution, host: RunHost, 
         })
       }
       host.signal.throwIfAborted()
-      const results = await host.executeTools(validated, 'serial', latestExchangeId)
+      const observations = await host.executeTools(validated, 'serial', latestExchangeId)
+      const results = observations.map<ProtocolToolObservation>(value => 'skipped' in value ? {
+        name: value.name, rejected: true, result: { error: { code: 'user-steered', executed: false,
+          message: 'The user provided new instructions. Reconsider this call after reading them.' } },
+      } : value)
       const images = results.flatMap(result => 'images' in result ? result.images ?? [] : [])
       validateImageBatch(images)
       nextResources = [...new Map(images.map(image => [image.assetId, { id: image.assetId, sha256: image.sha256,

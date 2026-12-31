@@ -15,6 +15,8 @@ import type { DraftImage, DraftStore, DraftFile, MessageDraft } from './draft-cl
 import type { ImageRenewal } from './image-client.js'
 import { validateImageBatch } from '../core/image/limits.js'
 import type { SessionDefaults } from '../core/session/domain.js'
+import type { InboxSnapshot, InboxMessage, InboxAction } from '../core/run/inbox.js'
+import { captureTarget, destination, exitWarning, inboxReceipt, inboxSubmissionValid, type ComposerDestination, type DraftTarget } from './inbox-client.js'
 import type { QuestionAnswer } from '../core/run/questions.js'
 import { splitScopedId } from './harness-client.js'
 import { runFailureNotice } from './client-errors.js'
@@ -43,7 +45,7 @@ export function createPendingStore(storage: BrowserStorage): PendingStore {
             (value.modelId !== undefined && typeof value.modelId !== 'string') ||
             (value.parentNodeId !== undefined && value.parentNodeId !== null && typeof value.parentNodeId !== 'string')) continue
         const images = Array.isArray(value.images) ? value.images.filter(isImageRef) : []
-        const invalidImages = value.invalidImages === true || (value.images !== undefined && (!Array.isArray(value.images) || images.length !== value.images.length)) || (![2, 3].includes(Number(value.schemaVersion)) && images.length > 0)
+        const invalidImages = value.invalidImages === true || (value.images !== undefined && (!Array.isArray(value.images) || images.length !== value.images.length)) || (![2, 3, 4].includes(Number(value.schemaVersion)) && images.length > 0)
         const protocolId = value.protocolId === undefined || typeof value.protocolId === 'string' ? value.protocolId : ''
         entries.set(id, { ...value, images, protocolId, ...(!pendingFilesValid(value as unknown as PendingSubmission) ? { invalidFiles: true } : {}), ...(invalidImages ? { invalidImages: true } : {}) } as unknown as PendingSubmission)
       }
@@ -113,7 +115,9 @@ export interface SessionSnapshot {
   readonly compacting: boolean
   /** Whether the current notice is the context-limit refusal, which offers its own next steps. */
   readonly contextLimit: boolean
-  /** The ask_user call a running Run waits on. Sending the composer text answers it. */
+  readonly inbox?: InboxSnapshot
+  readonly destination: ComposerDestination
+  /** Only the separate answer control can satisfy a question. */
   readonly question?: PendingQuestion
   readonly answering: boolean
 }
@@ -164,7 +168,9 @@ export interface SessionController {
   readFile(id: string, signal: AbortSignal): Promise<FileContent>
   fileMessage(error: unknown): string
   dispose(): void
-  submit(): Promise<void>
+  selectTarget(target: DraftTarget): void
+  inboxAction(action: InboxAction): Promise<boolean>
+  submit(intent?: 'default' | 'steer' | 'parallel' | 'continue'): Promise<void>
   cancel(id: string): Promise<void>
   answerQuestion(answer: string): Promise<void>
   toggleTrace(id: string): void
@@ -190,6 +196,7 @@ export interface SessionEnvironment {
   readonly savePosition?: (value: SessionPosition) => void
   /** Whether this Session's server delivers answers to ask_user; unknown or failed checks count as no. */
   readonly questions?: () => Promise<boolean>
+  readonly inbox?: () => Promise<boolean | undefined>
 }
 
 /** One controller per Session. A view may detach while its already-issued write still settles. */
@@ -211,7 +218,11 @@ export function createSessionController(ref: SessionRef, env: SessionEnvironment
     pathRuns = new Set(nodes.map(node => node.sourceRunId))
   }
   let notice = '', busy = false, loading = true, locationScope = new AbortController()
+  let followingInbox: string | undefined
+  let selectedTarget: DraftTarget | undefined
   const leaveLocation = () => {
+    followingInbox = undefined
+    selectedTarget = undefined
     locationScope.abort()
     locationScope = new AbortController()
   }
@@ -257,6 +268,20 @@ export function createSessionController(ref: SessionRef, env: SessionEnvironment
     if (!env.questions) return
     void env.questions().then(supported => { questionsSupported = supported === true }, () => { questionsSupported = false })
   }
+  let inbox: InboxSnapshot | undefined, inboxSupported: boolean | undefined = env.inbox ? undefined : false
+  const currentDestination = () => destination(position, runs, inbox, inboxSupported, draftAt(position.viewNodeId).target ?? selectedTarget)
+  // A question on another branch never takes over the selected destination.
+  const currentQuestion = () => {
+    const selected = currentDestination().selected?.run?.id
+    const here = runs.filter(run => run.history?.kind === 'tree' && run.history.parentNodeId === position.viewNodeId)
+    return pendingQuestion(here, events, selected ?? position.focusedRunId)
+  }
+  const pinDraft = (draft: MessageDraft) => {
+    if (!draft.target && inboxSupported && (draft.text || draft.files.length || draft.images.length)) {
+      return { ...draft, target: captureTarget(currentDestination()) }
+    }
+    return draft
+  }
   const uploads = createImageUploads({ sessionId: ref.sessionId, drafts, newId: env.newId, changed: emit,
     upload: (file, signal) => env.uploadImage ? env.uploadImage(ref.sessionId, file, signal) : Promise.reject(new Error('图片上传暂不可用。')),
     error: error => {
@@ -266,6 +291,7 @@ export function createSessionController(ref: SessionRef, env: SessionEnvironment
   })
   const remember = () => env.savePosition?.(position)
   const stopFollowing = () => {
+    followingInbox = undefined
     if (position.follow) { position = { ...position, follow: undefined }; remember() }
   }
   const clearTimer = () => { if (timer !== undefined) env.clear(timer); timer = undefined }
@@ -295,6 +321,26 @@ export function createSessionController(ref: SessionRef, env: SessionEnvironment
       if (generation !== version || !attached() || signal.aborted) throw new DOMException('Stale view', 'AbortError')
       return value
     } finally { reads.delete(abort) }
+  }
+  const adoptInbox = (value: InboxSnapshot) => {
+    if (!Array.isArray(value?.inboxes) || !Array.isArray(value?.messages)) throw new Error('Invalid inbox')
+    // Unchanged polling and ordinary Run events must not rebuild the transcript or its controls.
+    if (!inbox || inbox.inboxes.length !== value.inboxes.length || inbox.messages.length !== value.messages.length ||
+      value.inboxes.some((item, i) => item.id !== inbox!.inboxes[i]?.id || item.revision !== inbox!.inboxes[i]?.revision) ||
+      value.messages.some((item, i) => item.id !== inbox!.messages[i]?.id || item.revision !== inbox!.messages[i]?.revision)) inbox = value
+    const follow = position.follow
+    if (follow) followingInbox ??= inbox.inboxes.find(item => item.activeRunId === follow.runId || item.id === follow.runId)?.id
+  }
+  const readInbox = async (version: number) => {
+    if (!env.inbox || session?.historyMode === 'dialogue-v1') return
+    try {
+      const supported = inboxSupported ?? await env.inbox()
+      if (generation !== version || !attached()) return
+      inboxSupported = supported
+      if (supported) adoptInbox(await read<InboxSnapshot>(`${path}/inbox`, version))
+    } catch {
+      if (generation === version && attached()) inbox = undefined
+    }
   }
   const save = (value: PendingSubmission | undefined): boolean => {
     try { env.pending.set(ref.sessionId, value); return true }
@@ -617,6 +663,30 @@ export function createSessionController(ref: SessionRef, env: SessionEnvironment
     emit()
   }
   const followResult = async () => {
+    const chain = followingInbox && inbox?.inboxes.find(item => item.id === followingInbox)
+    if (!position.follow && chain && !loading && !locationJob) {
+      const active = chain.activeRunId && runsById.get(chain.activeRunId)
+      if (chain.currentNodeId !== position.viewNodeId && chain.currentNodeId !== null) {
+        // A queue can finish several Runs between two notifications. Its server cursor is authoritative.
+        const id = followingInbox
+        const location = locationScope.signal, version = generation, node = chain.currentNodeId
+        const page = await readPath(node, version)
+        if (location.aborted || followingInbox !== id) return
+        const childrenPage = await readChildren(node, version)
+        if (location.aborted || followingInbox !== id) return
+        leaveLocation()
+        followingInbox = id
+        position = { viewNodeId: node, viewMode: position.viewMode }
+        setPath(page)
+        children = childrenPage.nodes; childCursor = childrenPage.nextCursor; childrenDirty = false
+        remember(); emit(); void readCompaction()
+      }
+      if (active && isActive(active) && active.history.kind === 'tree' && active.history.parentNodeId === position.viewNodeId) {
+        position = { ...position, focusedRunId: active.id, follow: { runId: active.id, parentNodeId: position.viewNodeId } }
+        remember(); emit()
+      }
+      if (!chain.activeRunId && !inbox?.messages.some(item => item.inboxId === chain.id && item.delivery === 'queue')) followingInbox = undefined
+    }
     const follow = position.follow
     if (!follow || position.viewNodeId !== follow.parentNodeId) return
     const run = runsById.get(follow.runId)
@@ -635,7 +705,9 @@ export function createSessionController(ref: SessionRef, env: SessionEnvironment
           const page = await readChildren(nodeId, version)
           if (!current()) return
           // Position and content become visible together; user navigation or typing cancels this follow.
+          const inboxId = followingInbox
           leaveLocation()
+          followingInbox = inboxId
           if (views.get(run.id)?.status === 'provisional') views.delete(run.id)
           position = { viewNodeId: nodeId, viewMode: position.viewMode }
           setPath(nodes)
@@ -656,6 +728,7 @@ export function createSessionController(ref: SessionRef, env: SessionEnvironment
       locationJob = job
       await job
       finishLocation(job)
+      if (followingInbox && !position.follow) await followResult()
     }
     else {
       const failure = runFailureNotice(run.errorCategory, run.error)
@@ -682,17 +755,55 @@ export function createSessionController(ref: SessionRef, env: SessionEnvironment
     }
     const fileIds = new Set(restored.files.map(file => file.id))
     const files = [...restored.files, ...current.files.filter(file => !fileIds.has(file.id))]
-    setDraftAt(parent, { text, images, files })
+    const target = current.target ?? (submission.onlyIfIdle ? { kind: 'idle' as const } : submission.destination?.runId ? { kind: 'run' as const, id: submission.destination.runId }
+      : submission.destination?.inboxId ? { kind: 'inbox' as const, id: submission.destination.inboxId } : undefined)
+    setDraftAt(parent, { text, images, files, ...(target ? { target } : {}) })
     if (pending()?.idempotencyKey === submission.idempotencyKey) save(undefined)
     return Boolean(current.text && current.text !== restored.text) || images.length > restored.images.length || files.length > restored.files.length
+  }
+  const acceptedInbox = (submission: PendingSubmission, receipt: InboxMessage, location?: AbortSignal) => {
+    if (!inboxReceipt(receipt, submission)) throw new Error('消息回执不匹配，请重新查询。')
+    if (pending()?.idempotencyKey === submission.idempotencyKey) {
+      if (!save(undefined)) return
+      notice = ''
+    }
+    if (location && !location.aborted && position.viewNodeId === submission.parentNodeId) {
+      followingInbox = receipt.inboxId
+      const runId = submission.destination?.runId
+      if (runId) {
+        position = { ...position, focusedRunId: runId, follow: { runId, parentNodeId: position.viewNodeId } }
+        remember()
+      }
+      selectedTarget = undefined
+    }
+    refreshAgain = true
+  }
+  // Inbox messages and direct Runs have separate idempotency domains. Never retry an uncertain
+  // message through the Run endpoint, including when a device has been downgraded.
+  const findInbox = async (submission: PendingSubmission, version: number) => {
+    if (!inboxSupported || !inboxSubmissionValid(submission)) {
+      notice = '无法核对待提交消息，请检查设备版本并刷新会话。'
+      return true
+    }
+    try {
+      const receipt = await read<InboxMessage>(`${path}/inbox/by-key/${encodeURIComponent(submission.idempotencyKey)}`, version)
+      acceptedInbox(submission, receipt)
+      return true
+    } catch (error) {
+      if (isApiError(error) && error.status === 404 && error.code === 'inbox-not-found') return false
+      throw error
+    }
   }
   const submitStored = async (submission: PendingSubmission, followLocation?: AbortSignal) => {
     if (busy) return
     if (session?.archivedAt) { notice = '会话已归档，请先恢复后再继续。'; emit(); return }
     if (submission.invalidFiles || !pendingFilesValid(submission)) { notice = '待提交文件引用无效，请移除后重新添加。'; emit(); return }
     if (submission.invalidImages) { notice = '待提交图片信息不兼容，请移除后重新添加。'; emit(); return }
+    if ((submission.schemaVersion === 4 || submission.destination) && (!inboxSubmissionValid(submission) || !inboxSupported)) {
+      notice = '待提交消息的目标不可用，请刷新会话。'; emit(); return
+    }
     const expectedProtocol = submission.protocolId ?? session?.protocolId
-    const encoded = encodeInput(submission.input, submission.modelId, submission.images, submission.files?.length || submission.fileSelections?.length || 0, expectedProtocol)
+    const encoded = submission.destination?.delivery === 'steer' ? { input: submission.input } : encodeInput(submission.input, submission.modelId, submission.images, submission.files?.length || submission.fileSelections?.length || 0, expectedProtocol)
     if (encoded === undefined) {
       // Existing submissions reach here only after their key was confirmed unaccepted.
       const combined = restoreUnaccepted(submission)
@@ -725,26 +836,40 @@ export function createSessionController(ref: SessionRef, env: SessionEnvironment
         applyImageRenewal(drafts, ref.sessionId, renewed)
         if (renewed.invalid.length) throw Object.assign(new Error('图片已失效，请重新添加。'), { status: 409, code: 'asset-expired' })
       }
-      const accepted = await env.api<RunView>(`${path}/runs`, {
-        input: encoded.input, idempotencyKey: submission.idempotencyKey, parentNodeId: submission.parentNodeId,
+      const payload = {
+        input: encoded.input, idempotencyKey: submission.idempotencyKey,
         ...(submission.files?.length ? { files: submission.files.map(file => ({ snapshotId: file.snapshotId })) } : {}),
         ...(submission.images?.length ? { images: submission.images.map(image => ({ assetId: image.assetId })) } : {}),
         ...(submission.modelId !== undefined ? { modelId: submission.modelId } : {}),
-        ...(questionsSupported ? { questions: true } : {}),
+        ...((submission.questions ?? questionsSupported) ? { questions: true } : {}),
+      }
+      if (submission.destination) {
+        const { delivery, inboxId, runId } = submission.destination
+        const target = delivery === 'steer' ? { delivery, runId, input: encoded.input, idempotencyKey: submission.idempotencyKey }
+          : { delivery, ...(runId ? { runId } : { inboxId }), ...payload }
+        const receipt = await env.api<InboxMessage>(`${path}/inbox`, target)
+        acceptedInbox(submission, receipt, followLocation)
+        return
+      }
+      const accepted = await env.api<RunView>(`${path}/runs`, {
+        ...payload, parentNodeId: submission.parentNodeId, ...(submission.onlyIfIdle === true ? { onlyIfIdle: true } : {}),
       })
       if (accepted.sessionId !== ref.sessionId) throw new Error('session mismatch')
       adopt([accepted])
       refreshAgain = true
       expanded.add(accepted.id)
       if (followLocation && !followLocation.aborted && position.viewNodeId === submission.parentNodeId) {
+        followingInbox = selectedTarget = undefined
         position = { ...position, focusedRunId: accepted.id, follow: { runId: accepted.id, parentNodeId: submission.parentNodeId! } }
         remember()
       }
       if (pending()?.idempotencyKey === submission.idempotencyKey) save(undefined)
     } catch (error) {
       notice = env.messageFor(error)
+      if (submission.destination && (!isApiError(error) || error.status >= 500)) refreshAgain = true
       contextLimit = isApiError(error) && error.code === 'context-window-exceeded'
-      if (isApiError(error) && error.code === 'session-archived') {
+      if (isApiError(error) && (error.code === 'session-archived' || error.code.startsWith('inbox-') && error.status < 500 ||
+        submission.destination && error.status < 500 && error.code !== 'project-unavailable')) {
         restoreUnaccepted(submission); refreshAgain = true
       } else if (isApiError(error) && error.status < 500 && error.code !== 'project-unavailable') {
         const parent = submission.parentNodeId ?? null
@@ -760,6 +885,12 @@ export function createSessionController(ref: SessionRef, env: SessionEnvironment
   const recover = async (version: number) => {
     const submission = pending()
     if (!submission || busy) return
+    if (submission.destination || submission.schemaVersion === 4) {
+      if (await findInbox(submission, version)) return
+      if (session?.archivedAt) restoreUnaccepted(submission)
+      else notice = '尚未确认这条消息，请核对后重试提交。'
+      return
+    }
     let existing: RunView | undefined
     try { existing = await read<RunView>(`${path}/runs/by-key/${encodeURIComponent(submission.idempotencyKey)}`, version) }
     catch (error) { if (!isApiError(error) || error.status !== 404) throw error }
@@ -778,7 +909,7 @@ export function createSessionController(ref: SessionRef, env: SessionEnvironment
     } else await submitStored(submission)
   }
   /** The Run keeps waiting until the device saves the answer as the call's result. */
-  const answer = async (question: PendingQuestion | undefined, text: string, onConfirmed?: () => void): Promise<void> => {
+  const answer = async (question: PendingQuestion | undefined, text: string): Promise<void> => {
     const value = text.trim()
     if (!question || !value || answering) return
     const { requestId, operationId } = question
@@ -795,7 +926,6 @@ export function createSessionController(ref: SessionRef, env: SessionEnvironment
       if (!confirmed || confirmed.operationId !== operationId || confirmed.requestId !== requestId || confirmed.answer !== value) {
         notice = '回答确认与提交内容不符，请刷新会话查看提问状态。'; return
       }
-      onConfirmed?.()
     } catch (error) {
       const code = isApiError(error) ? error.code : undefined
       notice = code === 'question-answered' ? '这个提问已在其他地方回答。'
@@ -892,6 +1022,8 @@ export function createSessionController(ref: SessionRef, env: SessionEnvironment
             if (version !== generation || !attached()) continue
             adopt(listing)
           }
+          await readInbox(version)
+          if (version !== generation || !attached()) continue
           // A display failure must not prevent pending reconciliation or following a successful result.
           const affected = updated ? updated.map(run => runsById.get(run.id)!) : runs
           await Promise.allSettled(affected.filter(run => isActive(run) || terminalTrace.has(run.id) || expanded.has(run.id) ||
@@ -922,12 +1054,12 @@ export function createSessionController(ref: SessionRef, env: SessionEnvironment
   }
   const controller: SessionController = {
     readHistory,
-    snapshot: () => ({ session, runs, run: position.focusedRunId ? runsById.get(position.focusedRunId) : undefined, position,
+    snapshot: () => ({ session, runs, inbox, destination: currentDestination(), run: position.focusedRunId ? runsById.get(position.focusedRunId) : undefined, position,
       path: pathNodes, morePath: Boolean(pathNodes[0]?.parentId), children, moreChildren: Boolean(childCursor), pending: pending(), busy, loading, notice, defaultModelId, savingDefaultModel,
       draft: draftAt(position.viewNodeId).text, images: draftAt(position.viewNodeId).images, files: draftAt(position.viewNodeId).files, events, expanded, views, traceLoading: traceLoading(),
       ...(compaction && compactionNode === position.viewNodeId ? { compaction } : {}), summaries,
       compacting: busy && typeof submittingParent === 'string' && compactionHints.get(submittingParent) === 'running', contextLimit,
-      ...(() => { const question = pendingQuestion(runs, events, position.focusedRunId); return question ? { question } : {} })(), answering }),
+      ...(() => { const question = currentQuestion(); return question ? { question } : {} })(), answering }),
     attach(value) { listener = value; session = undefined; loading = true; invalidate(); checkQuestions(); void controller.refresh() },
     detach() {
       listener = undefined
@@ -1106,18 +1238,25 @@ export function createSessionController(ref: SessionRef, env: SessionEnvironment
     },
     setDraft(value) {
       if (readOnly()) return
-      setDraftAt(position.viewNodeId, { ...draftAt(position.viewNodeId), text: value })
+      setDraftAt(position.viewNodeId, pinDraft({ ...draftAt(position.viewNodeId), text: value }))
       stopFollowing()
     },
-    addImages(files) { if (!readOnly() && !busy && !pending() && files.length) { stopFollowing(); uploads.add(position.viewNodeId, files) } },
+    addImages(files) {
+      if (readOnly() || busy || pending() || !files.length) return
+      const target = captureTarget(currentDestination())
+      stopFollowing()
+      uploads.add(position.viewNodeId, files)
+      const draft = draftAt(position.viewNodeId)
+      if (inboxSupported && !draft.target && draft.images.length) setDraftAt(position.viewNodeId, { ...draft, target })
+    },
     removeImage(id) { if (!readOnly() && !busy && !pending()) { stopFollowing(); uploads.remove(position.viewNodeId, id) } },
     retryImage(id) { if (!readOnly() && !busy && !pending()) { stopFollowing(); uploads.retry(position.viewNodeId, id) } },
     imagesChanged: emit,
     setFiles(files) {
       if (readOnly() || busy || pending()) return
       if (files.length > fileLimits.maxFiles) { notice = '每次最多引用 8 个文件。'; emit(); return }
-      stopFollowing()
-      setDraftAt(position.viewNodeId, { ...draftAt(position.viewNodeId), files }); emit()
+      setDraftAt(position.viewNodeId, pinDraft({ ...draftAt(position.viewNodeId), files }))
+      stopFollowing(); emit()
     },
     applyFileReference(input) {
       if (readOnly() || busy || loading || pending()) return false
@@ -1141,7 +1280,7 @@ export function createSessionController(ref: SessionRef, env: SessionEnvironment
         draft.text.slice(mention.start, mention.end) === mention.text && mention.text.length === mention.end - mention.start
       const text = matchingMention ? draft.text.slice(0, mention.start) + draft.text.slice(mention.end) : draft.text
       const files = previous ? draft.files.map(item => item.id === input.item.id ? input.item : item) : [...draft.files, input.item]
-      setDraftAt(position.viewNodeId, { ...draft, text, files })
+      setDraftAt(position.viewNodeId, pinDraft({ ...draft, text, files }))
       stopFollowing()
       notice = mention && !matchingMention ? '文件已引用；输入已变化，原 @ 文本已保留。' : ''
       emit()
@@ -1192,39 +1331,102 @@ export function createSessionController(ref: SessionRef, env: SessionEnvironment
       finishLocation(job)
     },
     refresh: () => refresh(),
-    async submit() {
+    selectTarget(target) {
+      if (readOnly() || busy || loading || pending() || !inboxSupported) return
+      const draft = draftAt(position.viewNodeId)
+      selectedTarget = target
+      setDraftAt(position.viewNodeId, { ...draft, target })
+      stopFollowing()
+      emit()
+    },
+    async inboxAction(action) {
+      if (readOnly() || busy || !inbox || loading) return false
+      const message = inbox.messages.find(item => item.id === action.id)
+      if (action.action !== 'resume' && (message?.delivery !== 'queue' || message.status !== 'pending')) return false
+      const owner = inbox.inboxes.find(item => item.id === (action.action === 'resume' ? action.id : message?.inboxId))
+      if (owner?.paused === 'exit-unconfirmed' && action.action !== 'withdraw') { notice = exitWarning; emit(); return false }
+      if (action.action === 'promote' && currentQuestion()?.runId === action.runId) {
+        notice = '请先回答当前提问，再发送引导。'; emit(); return false
+      }
+      busy = true; invalidate(); notice = ''; emit()
+      const location = locationScope.signal
+      try {
+        adoptInbox(await env.api<InboxSnapshot>(`${path}/inbox/actions`, action))
+        const draft = draftAt(position.viewNodeId)
+        if (action.action === 'resume' && !location.aborted && !draft.text && !draft.images.length && !draft.files.length &&
+          inbox.inboxes.some(item => item.id === action.id && item.currentNodeId === position.viewNodeId)) {
+          stopFollowing()
+          followingInbox = action.id
+        }
+        return true
+      } catch (error) { notice = env.messageFor(error); return false }
+      finally { refreshAgain = true; finishWrite() }
+    },
+    async submit(intent = 'default') {
       if (!session || busy || loading) return
       if (session.archivedAt) { await recover(generation); notice = '会话已归档，请先恢复后再继续。'; emit(); return }
       if (session.historyMode === 'dialogue-v1') { notice = '旧版会话仅供查看，请新建原生会话。'; emit(); return }
-      // While a Run waits on ask_user, the composer text is the answer; attachments stay in the draft.
-      const question = pending() ? undefined : pendingQuestion(runs, events, position.focusedRunId)
-      if (question) {
-        const parent = position.viewNodeId, version = drafts.textVersion(ref.sessionId, parent)
-        await answer(question, draftAt(parent).text, () => {
-          if (drafts.textVersion(ref.sessionId, parent) === version) setDraftAt(parent, { ...draftAt(parent), text: '' })
-        })
-        return
-      }
       let submission = pending()
       if (!submission) {
-        if (env.models && !canUseModel(env.models().find(value => value.id === session?.modelId))) {
+        const draft = draftAt(position.viewNodeId)
+        const target = currentDestination(), run = target.selected?.run
+        let parentNodeId = position.viewNodeId
+        let destination: PendingSubmission['destination']
+        if (target.selected?.inbox?.paused === 'exit-unconfirmed') { notice = exitWarning; emit(); return }
+        if (target.mode === 'unavailable') { notice = '消息队列暂不可用，请刷新会话后再发送。'; emit(); return }
+        if (intent === 'steer') {
+          if (run?.status !== 'running') { notice = '请先选择正在运行的任务。'; emit(); return }
+          if (currentQuestion()?.runId === run.id) { notice = '请先回答当前提问，再发送引导。'; emit(); return }
+          if (draft.files.length || draft.images.length || !draft.text.trim() || new TextEncoder().encode(draft.text.trim()).length > 16384) {
+            notice = '立即引导仅支持 16 KiB 以内的纯文本。含附件的消息可以排队。'; emit(); return
+          }
+          destination = { delivery: 'steer', runId: run.id }
+        } else if (intent === 'continue') {
+          if (!target.previous?.resultNodeId) return
+          parentNodeId = target.previous.resultNodeId
+        } else if (intent !== 'parallel') {
+          if (target.mode === 'choose' || target.mode === 'stale' || run?.status === 'cancelling') {
+            notice = '发送目标已变化，请选择要继续的任务或并行发送。'; emit(); return
+          }
+          if (target.mode === 'queue') destination = run ? { delivery: 'queue', runId: run.id }
+            : { delivery: 'queue', inboxId: target.selected!.inbox!.id }
+        }
+        if (intent !== 'steer' && env.models && !canUseModel(env.models().find(value => value.id === session?.modelId))) {
           notice = '请先选择一个可用模型；没有可用模型时，请打开“Anybox Harness 设置”的“模型管理”配置提供方和模型。'; emit(); return
         }
-        const draft = draftAt(position.viewNodeId)
         if (draft.images.some(image => image.status !== 'ready' || !image.image)) { notice = '请等待图片上传完成，或移除无法使用的图片。'; emit(); return }
         if (draft.files.some(file => !file.selection || file.error)) { notice = '请修复或移除无法使用的文件引用。'; emit(); return }
         const fileSelections = validateFileSelections(draft.files.map(file => file.selection))
         const images = draft.images.map(image => image.image!)
-        const encoded = encodeInput(draft.text.trim(), session.modelId, images, fileSelections.length)
+        const encoded = intent === 'steer' ? { input: draft.text.trim() } : encodeInput(draft.text.trim(), session.modelId, images, fileSelections.length)
         if (encoded === undefined) return
-        submission = { schemaVersion: 3, sessionId: ref.sessionId, ...encoded, images, fileSelections, ...(fileSelections.length ? { preparationKey: env.newId() } : {}), idempotencyKey: env.newId(), parentNodeId: position.viewNodeId, ...(session.modelId ? { modelId: session.modelId } : {}) }
+        submission = {
+          schemaVersion: destination ? 4 : 3, sessionId: ref.sessionId, ...encoded, images, fileSelections,
+          ...(fileSelections.length ? { preparationKey: env.newId() } : {}), idempotencyKey: env.newId(), parentNodeId,
+          ...(session.modelId && intent !== 'steer' ? { modelId: session.modelId } : {}),
+          ...(destination ? { destination, questions: questionsSupported } : inboxSupported && intent !== 'parallel' ? { onlyIfIdle: true } : {}),
+        }
         if (!save(submission)) return
         setDraftAt(position.viewNodeId, draftFromInput(''))
-      }
-      else {
+        selectedTarget = undefined
+        if (intent === 'continue') {
+          await controller.navigate(parentNodeId)
+          if (pending()?.idempotencyKey !== submission.idempotencyKey) return
+        }
+      } else {
+        if (intent !== 'default') return
         // Resolve a possibly accepted request before current capabilities or image TTL are consulted.
-        try { const accepted = await env.api<RunView>(`${path}/runs/by-key/${encodeURIComponent(submission.idempotencyKey)}`); adopt([accepted]); save(undefined); emit(); return }
-        catch (error) { if (!isApiError(error) || error.status !== 404) { notice = env.messageFor(error); emit(); return } }
+        try {
+          if (submission.destination || submission.schemaVersion === 4) {
+            if (await findInbox(submission, generation)) { emit(); if (refreshAgain) void controller.refresh(); return }
+          } else {
+            const accepted = await env.api<RunView>(`${path}/runs/by-key/${encodeURIComponent(submission.idempotencyKey)}`)
+            adopt([accepted]); save(undefined); emit(); return
+          }
+        } catch (error) {
+          if (submission.destination || !isApiError(error) || error.status !== 404) { notice = env.messageFor(error); emit(); return }
+        }
+        if (pending()?.idempotencyKey !== submission.idempotencyKey) return
       }
       await submitStored(submission, locationScope.signal)
     },
@@ -1241,7 +1443,7 @@ export function createSessionController(ref: SessionRef, env: SessionEnvironment
       await controller.navigate(node.parentId)
       await submitStored(submission, locationScope.signal)
     },
-    async answerQuestion(text) { await answer(pendingQuestion(runs, events, position.focusedRunId), text) },
+    async answerQuestion(text) { await answer(currentQuestion(), text) },
     async cancel(id) {
       if (!isActive(runsById.get(id)) || busy) return
       busy = true
