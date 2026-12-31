@@ -113,6 +113,7 @@ test('container drawers are exclusive, release inert and focus, and close on app
   const f = domFixture(390)
   try {
     assert.equal(f.layout.rightVisible(), false)
+    assert.equal(f.element('toggle-files').getAttribute('aria-label'), '展开右侧栏')
     f.element('toggle-sidebar').focus(); f.dispatch(f.element('toggle-sidebar'), 'click')
     assert.equal(f.element('workspace-sidebar').hidden, false)
     assert.equal(f.element('session-workspace').inert, true)
@@ -120,6 +121,8 @@ test('container drawers are exclusive, release inert and focus, and close on app
     f.layout.openRight()
     assert.equal(f.element('workspace-sidebar').hidden, true)
     assert.equal(f.layout.rightVisible(), true)
+    assert.equal(f.element('toggle-files').getAttribute('aria-label'), '收起右侧栏')
+    assert.equal(f.element('sidebar-backdrop').getAttribute('aria-label'), '收起右侧栏')
     f.dispatch(f.document, 'keydown', { key: 'Escape' })
     assert.equal(f.layout.rightVisible(), false); assert.equal(f.element('session-workspace').inert, false)
     f.layout.openRight(); f.layout.setActive(false); f.layout.setActive(true)

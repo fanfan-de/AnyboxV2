@@ -187,14 +187,13 @@ export function setupWorkspace(api: Api, messageFor: (error: unknown) => string,
   const sidebarState = createSidebarStateStore(`${layoutKey}.sidebars.v1`, { storage,
     onStorageError: () => showNotice('浏览器无法保存边栏与文件视图位置，当前工作区仍可使用。'),
   })
-  const fileContent = get('agent--file-sidebar-content')
-  // A manual file or tab selection supersedes any filename lookup still in flight in chat.
-  fileContent.addEventListener('click', () => {
+  // Manual choices in the toolbar or content supersede pending filename lookups in chat.
+  get('agent--file-sidebar').addEventListener('click', () => {
     const pane = activePane()
     if (pane) bundles.get(pane.sessionId)?.view?.deactivate()
   }, { ...options, capture: true })
-  const fileSidebar = createFileSidebar(fileContent, {
-    api, messageFor,
+  const fileSidebar = createFileSidebar(get('agent--file-sidebar-content'), {
+    api, messageFor, toolbar: get('agent--file-sidebar-toolbar'),
     projectLabel: ref => { const project = projects.find(item => item.id === ref.projectId); return project && [project.harnessName, project.name, projectEnvironmentLabel(project)].filter(Boolean).join(' · ') },
     changed(sessionId, value) {
       if (disposed) return
