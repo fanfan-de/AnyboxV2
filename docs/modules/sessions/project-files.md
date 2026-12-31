@@ -20,11 +20,14 @@
 
 搜索匹配路径和文件名，按文件名精确、文件名前缀、路径包含及路径字典序排序。单次扫描最多 20,000 项、时间预算 2 秒、返回 50 项；达到限制或部分目录不可读时返回 `incomplete:true`。正在等待的文件系统调用仍须实际退出，预算不代表能强制终止系统 I/O。
 
-## 网页预览资源
+## 文件预览资源
 
-`readPreviewAsset` 按已授权的项目内 HTML 入口和相对入口目录的资源路径返回完整的 `{ bytes, contentType }`。例如 `demo/main.html` 的入口请求用 `main.html`，依赖请求用 `lib/app.js`。它复用普通文件的 10 MiB 上限、路径复核、变更检测、取消和句柄清理，允许二进制内容，不经过引用文本的 64 KiB 截断，不创建快照。
+`readPreviewAsset` 按项目内入口和相对入口目录的资源路径返回完整的 `{ bytes, contentType }`。它复用普通文件的 10 MiB 上限、路径复核、变更检测、取消和句柄清理，允许二进制内容，不经过引用文本的 64 KiB 截断，不创建快照。
 
-[资源规则](../../../packages/app-harness/src/core/project-files/preview-asset.ts)只允许入口本身及同目录或子目录中的脚本、样式、图片、字体和 WebGL 资源。逐段拒绝点开头的名称、已知敏感文件名、越界、符号链接和排除目录，拒绝其他 HTML、通用 JSON 与文本。MIME 由服务端按白名单确定。预览按请求读取当前版本，不保证多个资源的原子一致性。
+[资源规则](../../../packages/app-harness/src/core/project-files/preview-asset.ts)逐段拒绝点开头的名称、已知敏感文件名、越界和排除目录，文件系统提供方拒绝符号链接。服务端按扩展名白名单确定 MIME。预览按请求读取当前版本，不保证多个资源的原子一致性。
+
+- 独立文件仅允许读取入口本身。支持 Markdown（`.md`、`.markdown`）、JSON、PDF、SVG 和 PNG、JPEG、WebP、AVIF、GIF、BMP、ICO 图片。例如 `docs/a.pdf` 的资源路径只能是 `a.pdf`。浏览器可用 `documentType` 判断显示方式，该提示不授予读取权限。
+- HTML 入口允许读取自身及同目录或子目录中的脚本、样式、图片、字体和 WebGL 资源。例如 `demo/main.html` 的入口请求用 `main.html`，依赖请求用 `lib/app.js`。独立文件支持的 Markdown、JSON 和 PDF 不能作为网页依赖，其他 HTML 和通用文本也不可读。
 
 ## 接口
 
@@ -36,7 +39,7 @@
 | `onTreeRetired(listener)` | 通知 HTTP 释放游标观察租约；不是持久事实 |
 | `search(projectId, query, signal?)` | 返回 `OwnedCall<FileSearch>`，只有相对路径及 incomplete |
 | `preview(projectId, selection, signal?)` | 返回当前文件有界预览、实际范围、总行数和是否可引用；不持久化 |
-| `readPreviewAsset(projectId, entryPath, assetPath, signal?)` | 返回 [网页预览资源](#网页预览资源)的 `OwnedCall<PreviewAsset>` |
+| `readPreviewAsset(projectId, entryPath, assetPath, signal?)` | 返回 [文件预览资源](#文件预览资源)的 `OwnedCall<PreviewAsset>` |
 | `prepare(scopeId, projectId, key, selections, signal?)` | 对项目路径读取当前内容，对 snapshot 选择复用原内容；全批校验后原子保存，返回有序 FileRef |
 | `read(scopeId, ids, signal?)` | 返回有界内容副本；复核作用域、期限、字节数和 SHA-256，不回源文件补取 |
 | `renew(scopeId, ids)` | 未过期草稿续至当前时刻后 24 小时；已保留引用没有有效期；不复活过期内容 |
@@ -58,7 +61,7 @@ Session 允许旧 `dialogue-v1` 和归档会话浏览目录、搜索及预览当
 
 ## 执行、取消和退出
 
-目录树打开/翻页、网页资源读取和文件搜索/预览/准备/读取返回 OwnedCall。目录树采用按层分页：每页 100 项、扫描 1,000 项或 200ms，最多 16 个存活游标、空闲 60 秒回收。树只公开相对路径，包括隐藏和 ignore 文件，沿用排除及无符号链接规则；不借用 Projects 的全盘目录选择器。游标由内部树提供方拥有，结束、取消、关闭或过期均等待句柄关闭；关闭失败停止树浏览准入并使组件清理失败。
+目录树打开/翻页、预览资源读取和文件搜索/预览/准备/读取返回 OwnedCall。目录树采用按层分页：每页 100 项、扫描 1,000 项或 200ms，最多 16 个存活游标、空闲 60 秒回收。树只公开相对路径，包括隐藏和 ignore 文件，沿用排除及无符号链接规则；不借用 Projects 的全盘目录选择器。游标由内部树提供方拥有，结束、取消、关闭或过期均等待句柄关闭；关闭失败停止树浏览准入并使组件清理失败。
 
 树扫描与文件搜索、预览、准备读取共享并发 2 队列；排队取消不能提前占用或释放在途槽位。本机文件读取的 result 等待文件句柄关闭后才结算，done 表示实际退出；远端读取遵循下述观察边界。目录页 result/done 等待本页操作退出；有 nextPage 时本机提供方保留游标句柄，结束、取消或 closeTree 才等待其退休。闲置游标关闭不占扫描槽位。关闭失败拒绝相应 done 或 closeTree，并使组件清理失败。
 
@@ -68,4 +71,4 @@ Effect 停止新调用和计时器，取消全部受管调用，等待树游标�
 
 ## 验证
 
-[组件行为测试](../../../tests/project-files.test.mjs) 覆盖路径、网页资源类型和范围、远端响应校验、UTF-8、大小与行范围、原子批次、重启重试、保留回滚、过期墓碑、损坏、取消及实际关闭。[目录树行为测试](../../../tests/project-file-tree.test.mjs) 覆盖分页、作用域、预算、过期与实际退出，[目录树 HTTP 测试](../../../tests/project-file-tree-http.test.mjs) 覆盖认证撤销等待、代绑定与清理租约。[协议测试](../../../tests/native-protocol-agents.test.mjs) 覆盖四种协议、分支与重启，[浏览器控制器测试](../../../tests/session-client.test.mjs) 覆盖提交恢复，[HTTP 测试](../../../tests/harness-server-http.test.mjs) 验证宿主边界。完整入口 `npm run check`。
+[组件行为测试](../../../tests/project-files.test.mjs) 覆盖路径、网页与独立文件类型和读取范围、远端响应校验、UTF-8、大小与行范围、原子批次、重启重试、保留回滚、过期墓碑、损坏、取消及实际关闭。[目录树行为测试](../../../tests/project-file-tree.test.mjs) 覆盖分页、作用域、预算、过期与实际退出，[目录树 HTTP 测试](../../../tests/project-file-tree-http.test.mjs) 覆盖认证撤销等待、代绑定与清理租约。[协议测试](../../../tests/native-protocol-agents.test.mjs) 覆盖四种协议、分支与重启，[浏览器控制器测试](../../../tests/session-client.test.mjs) 覆盖提交恢复，[HTTP 测试](../../../tests/harness-server-http.test.mjs) 验证宿主边界。完整入口 `npm run check`。

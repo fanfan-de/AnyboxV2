@@ -125,7 +125,7 @@ Effect 停止新业务，取消并等待受管资源请求和 SSE、释放目录
 | `POST /sessions/:id/project-files/tree/close` | `{ cursorId }`；取消并等待游标退出 |
 | `GET /sessions/:id/project-files/search` | 可选 `q`，返回相对 paths 和 incomplete |
 | `POST /sessions/:id/project-files/preview` | `{ path, range?: { start, end } }`，有界当前内容预览；不保存快照 |
-| `GET /sessions/:id/project-files/asset` | 已认证的[客户端网关](client-gateway.md#网页预览)按会话读取单个[预览资源](../sessions/project-files.md)。`entry` 是项目内 HTML 入口，`path` 相对入口目录。响应含字节、MIME、长度及禁止执行脚本的 CSP。撤销认证或断开连接时取消读取并等待退出 |
+| `GET /sessions/:id/project-files/asset` | 已认证的[客户端网关](client-gateway.md#独立文件预览)按会话读取单个[预览资源](../sessions/project-files.md#文件预览资源)。`entry` 是项目内入口，`path` 相对入口目录，独立文件必须精确匹配入口文件名。响应含字节、MIME、长度及禁止执行脚本的 CSP。撤销认证或断开连接时取消读取并等待退出 |
 | `POST /sessions/:id/project-files/prepare` | `{ preparationKey, selections }`，原子准备最多 8 个有序快照，返回 FileRef 数组 |
 | `GET /sessions/:id/project-files/snapshots/:snapshotId` | 返回 `{ file, text }`，只读取保存内容 |
 | `POST /sessions/:id/project-files/renew` | `{ snapshotIds }`（最多 8 项），返回 `{ valid, invalid }` |

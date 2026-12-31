@@ -32,13 +32,17 @@ Effect 停止接收请求，取消网络、上传和流读取并等待实际关�
 
 网关通过 Anybox Harness 注册提供 /api/client/v1/apps/agent 下的应用相对路由，旧连接与代理路径是目录别名。handle 等待转发管道真实退出，并响应监听器的关闭信号。上游仍使用相同白名单及兼容执行入口；应用 open/stop/retry 的响应等待上限为 120 秒，普通连接握手 15 秒、活动空闲 35 秒。断连或超时不自动重试已接受控制。
 
+## 独立文件预览
+
+网关持有[文件预览适配器](../../../packages/app-harness/src/client/file-preview.ts)。`GET /api/connections/:connectionId/v1/sessions/:sessionId/project-files/document?path=…` 只接受一个项目相对路径。客户端必须通过请求头提供应用、实例和连接版本。网关按[独立文件规则](../sessions/project-files.md#文件预览资源)核对路径，通过[已认证的服务端接口](harness-http.md)读取并复核响应实例、MIME 和大小。响应为禁用缓存的 JSON，只有 `contentType`、`byteLength` 和 `base64`。网关不为独立文件签发资源地址，也不把上游 `asset` 路由加入通用代理。观察者断开时，托管角色代理会把这次 GET 的取消传递到网关和上游读取。
+
 ## 网页预览
 
-[预览适配器](../../../packages/app-harness/src/client/html-preview.ts)由网关持有。客户端通过 `POST /api/connections/:connectionId/v1/sessions/:sessionId/project-files/html` 提交项目相对路径。网关核对应用、连接版本和实例，通过[已认证的服务端接口](harness-http.md)读取完整入口。成功后返回 UTF-8 源码和随机预览 ID。首次导航复用同一份入口字节，后续依赖按需读取。网关最多保留 64 个授权，尚未消费的入口合计最多 32 MiB，超出时淘汰最早的授权。
+客户端通过 `POST /api/connections/:connectionId/v1/sessions/:sessionId/project-files/html` 提交项目内 HTML 入口路径。网关核对应用、连接版本和实例，通过[已认证的服务端接口](harness-http.md)读取完整入口。成功后返回 UTF-8 源码和随机预览 ID。首次导航复用同一份入口字节，后续依赖按需读取。网关最多保留 64 个授权，尚未消费的入口合计最多 32 MiB，超出时淘汰最早的授权。
 
 页面从 `GET /api/client/v1/apps/agent/sandbox-assets/:previewId/:path` 加载，授权绑定连接、会话和入口。每次请求复查连接，拒绝重定向、响应实例或 MIME 不符及超限内容。只把[允许的资源路径](../sessions/project-files.md)发给目标，页面查询参数不参与路径解析。网关决定响应头，CSP 沙箱允许脚本，禁止同源身份、嵌套框架、表单和外部网络资源。无凭据的跨源读取仅对不透明来源开放。网关不保存页面历史或凭据副本。
 
-切换或关闭预览时，客户端向原入口追加 `/close` 提交预览 ID，网关回收授权并等待在途读取退出。遗失的授权在 10 分钟后自动回收，之后要加载新资源可点击刷新。网关停止时清空授权、取消请求并等待退出。验证见[网页预览测试](../../../tests/html-preview.test.mjs)。
+切换或关闭预览时，客户端向原入口追加 `/close` 提交预览 ID，网关回收授权并等待在途读取退出。遗失的授权在 10 分钟后自动回收，之后要加载新资源可点击刷新。网关停止时清空授权、取消请求并等待退出。验证见[网页与独立文件预览测试](../../../tests/html-preview.test.mjs)。
 
 ## 用户级 Skill 代理
 

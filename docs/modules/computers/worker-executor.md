@@ -56,7 +56,7 @@ const worker = await openComputerWorker('./data/status-worker', { tools })
 
 `query({ attachmentId, query }, signal?)` 是只读查询面：`stat` 解析绝对路径并报告是否目录，`list` 返回项目目录一次有界列表与目录身份，`search` 与 `read` 复用 Project Files 的文件系统规则（符号链接、越界、文本限制与错误码相同）。查询要求附着 approved；worker 本机解析根及授权目录的 canonical 路径，同时复核设备 ceiling 与批准 scope 的 projects 交集，目录别名不能扩大读取范围（`worker-scope-rejected`），只读查询不受 tools 选择限制。后续读取使用校验后的 canonical 根，项目内条目仍不跟随符号链接。查询不写账本、不占用 Run scope，可自由重试。
 
-`preview-asset` 在通过相同的目录授权后重新执行 [Project Files 网页资源规则](../sessions/project-files.md#网页预览资源)，只读取入口 HTML 或允许的相对依赖。只读查询回传字节数和 Base64 内容，接收端校验规范编码、大小和字节数，按本地规则选择内容类型。该查询不执行网页脚本，不生成工具图片或文件引用记录。
+`preview-asset` 在通过相同的目录授权后重新执行 [Project Files 资源规则](../sessions/project-files.md#文件预览资源)，只读取入口本身或 HTML 入口允许的相对依赖。只读查询回传字节数和 Base64 内容，接收端校验规范编码、大小和字节数，按本地规则选择内容类型。该查询不执行网页脚本，不生成工具图片或文件引用记录。
 
 `list` 最多扫描 1,000 个目录项（忽略项也计入），额外读取一个条目判断是否截断；恰好 1,000 项且已到结尾时仍为完整列表。返回 `truncated:true` 时 Project Files 明确拒绝该目录的树浏览，不把前缀分页伪装为完整目录；搜索和手工文件引用仍可读取未列出的文件。单次查询内打开并关闭句柄，不建立跨请求的远端目录游标。
 

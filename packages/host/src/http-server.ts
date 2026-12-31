@@ -35,12 +35,14 @@ export async function startApplicationHttpServer(options: {
   const lifetime = new AbortController(), bodies = new Set<import('node:http').IncomingMessage>()
   const tasks = new Set<Promise<void>>(), responses = new Map<ServerResponse, string | undefined>()
   const unsubscribe = options.access?.onRevoked(id => { for (const [response, actor] of responses) if (actor === id) response.destroy() })
+  const policy = `default-src 'self'; script-src 'self' 'sha256-${createHash("sha256").update(applicationWebImportMap).digest("base64")}'; style-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'`
+  const shellPolicy = policy + "; img-src 'self' data:; worker-src 'self' blob:"
   const server = createServer((request, response) => {
     bodies.add(request); request.once('end', () => bodies.delete(request)); request.once('close', () => bodies.delete(request))
     responses.set(response, undefined); response.once('close', () => responses.delete(response))
     response.setHeader('Cache-Control', 'no-store')
     response.setHeader('X-Content-Type-Options', 'nosniff')
-    response.setHeader('Content-Security-Policy', `default-src 'self'; script-src 'self' 'sha256-${createHash("sha256").update(applicationWebImportMap).digest("base64")}'; style-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'`)
+    response.setHeader('Content-Security-Policy', policy)
     let lease: ActivityLease | undefined
     const retained: Promise<unknown>[] = []
     const task = (async () => {
@@ -81,6 +83,7 @@ export async function startApplicationHttpServer(options: {
       if (options.access && unitRoute) response.setHeader('X-Anybox-Instance-Id', options.access.instance.instanceId)
       if (method === 'GET' && options.catalog.assets.has(url.pathname)) {
         const asset = options.catalog.assets.get(url.pathname)!
+        if (base === '/api/client/v1' && url.pathname === '/') response.setHeader('Content-Security-Policy', shellPolicy)
         response.setHeader('Content-Type', asset.type); response.end(await readFile(asset.file)); return
       }
       if (base === '/api/client/v1' && (url.pathname === base + '/app-packages' || url.pathname.startsWith(base + '/app-packages/'))) {

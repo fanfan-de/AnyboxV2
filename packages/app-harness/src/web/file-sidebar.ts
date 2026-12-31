@@ -10,6 +10,7 @@ import type { FilePreview, FileContent, FileRange, FileSelection } from '../core
 import { createFileTreeClient } from './file-tree-client.js'
 import type { FileTreeClient, FileTreeEntry } from './file-tree-client.js'
 import { openHtmlPreview } from './html-preview.js'
+import { documentFormat, mountFileDocument, readFileDocument, type FileDocument } from './document-preview.js'
 
 export interface FilePreviewRequest {
   readonly ref: SessionRef; readonly parentNodeId: string | null; readonly kind: 'current' | 'draft' | 'history'
@@ -62,9 +63,14 @@ export function restoreFileSidebarSessionState(value: unknown): FileSidebarSessi
     treeWidth: typeof record.treeWidth === 'number' ? clampFileTreeWidth(record.treeWidth) : treeDefaultWidth }
 }
 
-interface HtmlSource { readonly html: true; readonly text: string; readonly byteLength: number; readonly canReference: boolean }
-interface Preview { readonly key: string; readonly value?: FilePreview | FileContent | HtmlSource; readonly error?: string; readonly loading: boolean }
-const isHtml = (tab: FileSidebarTab) => tab.kind === 'current' && tab.item.selection?.kind === 'project-file' && !tab.range && /\.html?$/i.test(tab.item.selection.path)
+interface HtmlSource { readonly format: 'html'; readonly text: string; readonly byteLength: number; readonly canReference: boolean }
+interface Preview { readonly key: string; readonly value?: FilePreview | FileContent | HtmlSource | FileDocument; readonly error?: string; readonly loading: boolean }
+function previewFormat(tab: FileSidebarTab) {
+  if (tab.kind !== 'current' || tab.item.selection?.kind !== 'project-file' || tab.range) return
+  const { path } = tab.item.selection
+  return /\.html?$/i.test(path) ? 'html' : documentFormat(path)
+}
+const binary = (format: ReturnType<typeof previewFormat>) => format === 'image' || format === 'pdf'
 const previewKey = (tab: FileSidebarTab) => JSON.stringify([tab.item.selection, tab.range])
 const currentSelection = (tab: FileSidebarTab): Extract<FileSelection, { kind: 'project-file' }> => ({
   kind: 'project-file', path: (tab.item.selection as Extract<FileSelection, { kind: 'project-file' }>).path, ...(tab.range ? { range: tab.range } : {}),
@@ -103,10 +109,11 @@ export function createFileSidebar(container: HTMLElement, environment: {
   const tabs = document.createElement('div'); tabs.className = 'file-tabs'; tabs.setAttribute('role', 'tablist'); tabs.setAttribute('aria-label', '打开的文件')
   const body = document.createElement('div'); body.className = 'file-preview-body'
   const toolbar = document.createElement('div'); toolbar.className = 'file-preview-toolbar'
-  const modes = document.createElement('div'); modes.className = 'file-html-modes'; modes.setAttribute('role', 'group'); modes.setAttribute('aria-label', 'HTML 显示方式')
+  const modes = document.createElement('div'); modes.className = 'file-preview-modes'; modes.setAttribute('role', 'group'); modes.setAttribute('aria-label', '文件显示方式')
   const page = document.createElement('button'); page.type = 'button'; page.textContent = '预览'
   const source = document.createElement('button'); source.type = 'button'; source.textContent = '源码'
   modes.append(page, source)
+  const summary = document.createElement('span'); summary.className = 'file-media-summary'
   const expand = document.createElement('button'); expand.type = 'button'; expand.textContent = '全屏'
   const title = document.createElement('h3'); title.className = 'file-preview-heading'
   const breadcrumbs = document.createElement('div'); breadcrumbs.className = 'file-preview-breadcrumbs'; breadcrumbs.setAttribute('aria-label', '当前文件路径')
@@ -124,7 +131,7 @@ export function createFileSidebar(container: HTMLElement, environment: {
   const apply = document.createElement('button'); apply.type = 'button'; apply.textContent = '引用文件'
   const current = document.createElement('button'); current.type = 'button'; current.textContent = '查看当前文件'
   const reload = document.createElement('button'); reload.type = 'button'; reload.textContent = '重新读取'
-  actions.append(current, reload, expand, apply); toolbar.append(modes, actions); body.append(toolbar, detail, rangeBox, pre); content.append(tabs, body, empty)
+  actions.append(current, reload, expand, apply); toolbar.append(modes, summary, actions); body.append(toolbar, detail, rangeBox, pre); content.append(tabs, body, empty)
   split.append(content, separator, treeSection); view.append(pathbar, split); container.append(view)
   const namespace = `agent--file-sidebar-${++viewSequence}`; body.id = `${namespace}-preview`; body.setAttribute('role', 'tabpanel')
   treeSection.id = `${namespace}-tree`; separator.setAttribute('aria-controls', treeSection.id); collapse.setAttribute('aria-controls', treeSection.id)
@@ -134,21 +141,23 @@ export function createFileSidebar(container: HTMLElement, environment: {
   let drag: { readonly pointerId: number; readonly origin: number; readonly width: number } | undefined
   const pending = new Set<Promise<unknown>>(), failures: unknown[] = [], previews = new Map<string, Preview>(), mentions = new Map<string, FileMention>()
   // Only explicit opens in this session enable scripts. Never persist page URLs or query strings.
-  const htmlTabs = new Map<string, { query: string; showPage: boolean }>()
-  let frame: HTMLIFrameElement | undefined, closePage: (() => Promise<void>) | undefined
+  const displays = new Map<string, { query: string; mode: 'preview' | 'source' | 'reference' }>()
+  const modeFor = (tab: FileSidebarTab, format: ReturnType<typeof previewFormat>) => !format ? 'reference'
+    : displays.get(tab.id)?.mode ?? (format === 'html' ? 'reference' : 'preview')
+  let reader: HTMLElement | undefined, closeReader: (() => Promise<void>) | undefined
   const setExpanded = (expanded: boolean) => {
-    if (expanded === body.classList.contains('file-html-expanded')) return
-    body.classList.toggle('file-html-expanded', expanded)
+    if (expanded === body.classList.contains('file-preview-expanded')) return
+    body.classList.toggle('file-preview-expanded', expanded)
     expand.textContent = expanded ? '退出全屏' : '全屏'
     expand.setAttribute('aria-pressed', String(expanded))
     // The top layer escapes the sidebar's clipping without reparenting (and reloading) the iframe.
     if (expanded) { body.popover = 'auto'; body.showPopover?.(); expand.focus() }
     else { body.removeAttribute('popover') }
   }
-  expand.addEventListener('click', () => setExpanded(!body.classList.contains('file-html-expanded')), options)
+  expand.addEventListener('click', () => setExpanded(!body.classList.contains('file-preview-expanded')), options)
   body.addEventListener('toggle', event => { if (event.newState === 'closed') setExpanded(false) }, options)
   body.addEventListener('keydown', event => {
-    if (event.key !== 'Escape' || !body.classList.contains('file-html-expanded')) return
+    if (event.key !== 'Escape' || !body.classList.contains('file-preview-expanded')) return
     event.preventDefault(); event.stopPropagation(); setExpanded(false); expand.focus()
   }, options)
   // Search may reveal previously loaded rows after collapse; these copies own no server cursor.
@@ -184,14 +193,14 @@ export function createFileSidebar(container: HTMLElement, environment: {
   const resizeTree = (width: number) => {
     state = { ...state, treeWidth: clampFileTreeWidth(width, splitWidth()) }; renderLayout(); changed()
   }
-  const releasePage = () => {
-    frame?.remove(); frame = undefined
-    if (closePage) { track(closePage().catch(error => failures.push(error))); closePage = undefined }
+  const releaseReader = () => {
+    reader?.remove(); reader = undefined
+    if (closeReader) { track(closeReader().catch(error => failures.push(error))); closeReader = undefined }
     previewAbort?.abort(); previewAbort = undefined
   }
   const cancelPreview = () => {
-    releasePage()
-    for (const [id, preview] of previews) if (preview.loading || preview.value && 'html' in preview.value) previews.delete(id)
+    releaseReader()
+    for (const [id, preview] of previews) if (preview.loading || preview.value && 'format' in preview.value) previews.delete(id)
   }
   const capture = () => {
     const tab = activeTab()
@@ -292,13 +301,22 @@ export function createFileSidebar(container: HTMLElement, environment: {
   const renderPreview = () => {
     const tab = activeTab(), preview = tab ? previews.get(tab.id) : undefined
     const currentFile = tab?.item.selection?.kind === 'project-file'
-    const html = Boolean(tab && isHtml(tab)), showingPage = Boolean(tab && html && htmlTabs.get(tab.id)?.showPage)
-    if (!html) setExpanded(false)
-    modes.hidden = !html; expand.hidden = !html
+    const format = tab && previewFormat(tab), showingPage = !!tab && modeFor(tab, format) === 'preview'
+    const value = preview?.value
+    summary.hidden = !binary(format)
+    if (tab && !summary.hidden) {
+      const type = tabPath(tab).split('.').at(-1)!.toUpperCase()
+      const bytes = value && 'byteLength' in value ? value.byteLength : undefined
+      summary.textContent = bytes === undefined ? type : `${type} · ${bytes.toLocaleString()} 字节`
+    }
+    if (!format) setExpanded(false)
+    modes.hidden = !format || binary(format); expand.hidden = !format
+    page.textContent = format === 'json' ? '格式化' : '预览'
     page.setAttribute('aria-pressed', String(showingPage)); source.setAttribute('aria-pressed', String(!showingPage))
-    reload.textContent = html ? '刷新' : '重新读取'
-    apply.hidden = pre.hidden = showingPage
-    detail.hidden = showingPage && Boolean(frame)
+    reload.textContent = format ? '刷新' : '重新读取'
+    pre.hidden = showingPage
+    apply.hidden = binary(format) || showingPage && format === 'html'
+    detail.hidden = showingPage && Boolean(reader) && !notice
     tabs.hidden = !tab; body.hidden = !tab; empty.hidden = Boolean(tab); view.classList.toggle('has-file-tabs', Boolean(tab))
     emptyHint.textContent = ref ? '从右侧目录选择文件，在这里查看内容。' : '选择一个会话以浏览项目文件。'
     treeList.hidden = state.treeCollapsed; filterBox.hidden = state.treeCollapsed; collapse.setAttribute('aria-expanded', String(!state.treeCollapsed)); collapse.setAttribute('aria-label', state.treeCollapsed ? '展开项目文件树' : '折叠项目文件树')
@@ -320,18 +338,18 @@ export function createFileSidebar(container: HTMLElement, environment: {
       const range = tab.range
       start.value = range ? String(range.start) : ''; end.value = range ? String(range.end) : ''
     }
-    const value = preview?.value
     const nextText = showingPage ? '' : value?.text ?? ''
     if (pre.textContent !== nextText) pre.textContent = nextText
     if (notice) detail.textContent = notice
     else if (preview?.loading) detail.textContent = '正在读取…'
     else if (preview?.error) detail.textContent = preview.error
     else if (value && 'file' in value) detail.textContent = `${tab.kind === 'history' ? '发送时快照' : '已固定快照'} · ${value.file.createdAt} · ${value.file.byteLength} 字节`
-    else if (value && 'html' in value) detail.textContent = `当前文件源码 · ${value.byteLength} 字节${value.canReference ? '' : ' · 请缩小行范围后引用'}`
+    else if (value && 'format' in value) detail.textContent = `当前文件源码 · ${value.byteLength} 字节${value.canReference ? '' : ' · 请缩小行范围后引用'}`
     else if (value) detail.textContent = `当前文件预览，发送时重新读取 · 共 ${value.totalLines} 行 · ${value.byteLength} 字节${value.canReference ? '' : ' · 仅显示开头，请缩小行范围后引用'}`
     else detail.textContent = '选择文件查看只读内容。'
     const loaded = Boolean(value && !preview?.loading && preview.key === previewKey(tab))
-    apply.disabled = !loaded || !editable() || dirtyRange || Boolean(value && 'canReference' in value && !value.canReference)
+    apply.disabled = apply.hidden || !loaded || !editable() || dirtyRange || Boolean(value && 'canReference' in value && !value.canReference)
+    apply.title = showingPage && value && 'canReference' in value && !value.canReference ? '请切换到源码，缩小行范围后引用' : ''
     const snapshot = controller?.snapshot(), previous = snapshot?.files.find(item => item.id === tab.item.id)
     const staleDraft = tab.kind === 'draft' && (tab.parentNodeId !== snapshot?.position.viewNodeId || !sameFileReference(previous, tab.item))
     if (staleDraft) apply.disabled = true
@@ -352,32 +370,54 @@ export function createFileSidebar(container: HTMLElement, environment: {
       wrapper.append(button, close); return wrapper
     }))
     const index = state.tabs.findIndex(tab => tab.id === state.activeTabId)
-    if (index >= 0) body.setAttribute('aria-labelledby', `${namespace}-tab-${index}`)
+    if (index >= 0) {
+      body.setAttribute('aria-labelledby', `${namespace}-tab-${index}`)
+      if (visible) tabs.children[index].scrollIntoView?.({ block: 'nearest', inline: 'nearest' })
+    }
     if (focused !== undefined && visible) [...tabs.querySelectorAll<HTMLButtonElement>('[data-file-tab]')].find(button => button.dataset.fileTab === focused)?.focus({ preventScroll: true })
   }
-  const loadPreview = (force = false, textOnly = false) => {
+  const showDocument = (tab: FileSidebarTab, value: FileDocument) => {
+    const pane = document.createElement('div'); pane.className = 'file-document-preview'
+    try {
+      const mounted = mountFileDocument(pane, tabPath(tab), value)
+      reader = pane; closeReader = mounted?.dispose
+      body.append(pane)
+    } catch (error) {
+      if (!(error instanceof SyntaxError || error instanceof RangeError) || value.format !== 'json' && value.format !== 'markdown') throw error
+      displays.set(tab.id, { mode: 'source', query: '' })
+      notice = error instanceof SyntaxError ? 'JSON 格式无效，已显示源码。' : '文件过长或结构过于复杂，已显示源码。'
+    }
+  }
+  const loadPreview = (force = false) => {
     const tab = activeTab(), bound = controller, session = ref
     if (!visible || disposed || !tab || !bound || !session) return
     const key = previewKey(tab)
     if (!force && previews.get(tab.id)?.key === key) { renderPreview(); pre.scrollTop = tab.scrollTop; pre.scrollLeft = tab.scrollLeft; return }
     cancelPreview(); const abort = new AbortController(); previewAbort = abort
     const version = generation, selection = tab.item.selection!
-    const html = !textOnly && isHtml(tab) ? htmlTabs.get(tab.id) : undefined
+    const format = previewFormat(tab), mode = modeFor(tab, format)
     previews.set(tab.id, { key, loading: true }); renderPreview()
     const job = (async () => {
       try {
-        if (html) {
-          const result = await openHtmlPreview(environment.api, session, tabPath(tab), html.query, abort.signal)
-          if (abort.signal.aborted || !html.showPage) track(result.close().catch(error => failures.push(error)))
+        if (format === 'html' && mode !== 'reference') {
+          const result = await openHtmlPreview(environment.api, session, tabPath(tab), displays.get(tab.id)?.query ?? '', abort.signal)
+          if (abort.signal.aborted || mode !== 'preview') track(result.close().catch(error => failures.push(error)))
           if (abort.signal.aborted) return
           const byteLength = new TextEncoder().encode(result.source).byteLength
-          previews.set(tab.id, { key, value: { html: true, text: result.source, byteLength, canReference: byteLength <= fileLimits.maxBytes }, loading: false })
-          if (html.showPage) {
-            closePage = result.close
-            frame = document.createElement('iframe'); frame.className = 'file-html-frame'
+          previews.set(tab.id, { key, value: { format: 'html', text: result.source, byteLength, canReference: byteLength <= fileLimits.maxBytes }, loading: false })
+          if (mode === 'preview') {
+            closeReader = result.close
+            const frame = document.createElement('iframe'); reader = frame; frame.className = 'file-html-frame'
             frame.setAttribute('sandbox', 'allow-scripts'); frame.referrerPolicy = 'no-referrer'
             frame.title = `网页预览 ${tabPath(tab)}`; frame.src = result.url; body.append(frame)
           }
+          return
+        }
+        if (format && mode !== 'reference') {
+          const value = await readFileDocument(environment.api, session.sessionId, tabPath(tab), abort.signal)
+          if (abort.signal.aborted) return
+          if (modeFor(tab, format) === 'preview') showDocument(tab, value)
+          previews.set(tab.id, { key, value, loading: false })
           return
         }
         const value = selection.kind === 'snapshot' ? await bound.readFile(selection.snapshotId, abort.signal) : await bound.previewFile(currentSelection(tab), abort.signal)
@@ -387,7 +427,7 @@ export function createFileSidebar(container: HTMLElement, environment: {
         if (disposed || abort.signal.aborted || version !== generation || controller !== bound || activeTab()?.id !== tab.id) return
         previews.set(tab.id, { key, error: environment.messageFor(error), loading: false })
       } finally {
-        if (previewAbort === abort && !frame) previewAbort = undefined
+        if (previewAbort === abort && !reader) previewAbort = undefined
         if (!disposed && !abort.signal.aborted && version === generation && activeTab()?.id === tab.id) { renderPreview(); pre.scrollTop = tab.scrollTop; pre.scrollLeft = tab.scrollLeft }
       }
     })()
@@ -395,8 +435,7 @@ export function createFileSidebar(container: HTMLElement, environment: {
   }
   const selectTab = (id: string) => {
     if (state.activeTabId === id || !state.tabs.some(tab => tab.id === id)) return
-    capture(); cancelPreview(); const previous = activeTab()
-    if (previous && previews.get(previous.id)?.loading) previews.delete(previous.id)
+    capture(); cancelPreview()
     state = { ...state, activeTabId: id }; dirtyRange = false; notice = ''
     const selection = activeTab()?.item.selection; selectedTreePath = selection?.kind === 'project-file' ? selection.path : undefined
     changed(); renderTabs(); renderTree(); loadPreview()
@@ -485,7 +524,7 @@ export function createFileSidebar(container: HTMLElement, environment: {
       capture(); const id = button.dataset.closeFileTab, index = state.tabs.findIndex(tab => tab.id === id), activeClosed = state.activeTabId === id
       const next = state.tabs.filter(tab => tab.id !== id)
       state = { ...state, tabs: next, activeTabId: state.activeTabId === id ? next[index]?.id ?? next[index - 1]?.id ?? null : state.activeTabId }
-      previews.delete(id); mentions.delete(id); htmlTabs.delete(id)
+      previews.delete(id); mentions.delete(id); displays.delete(id)
       if (activeClosed) {
         cancelPreview(); dirtyRange = false; notice = ''
         const selection = activeTab()?.item.selection; selectedTreePath = selection?.kind === 'project-file' ? selection.path : undefined
@@ -511,22 +550,39 @@ export function createFileSidebar(container: HTMLElement, environment: {
       saveTab({ ...tab, range }); dirtyRange = false; notice = ''; renderTabs(); loadPreview(true)
     } catch { notice = '行范围无效，请填写完整的起止行。'; renderPreview() }
   }, options)
+  body.addEventListener('click', event => {
+    const button = (event.target as HTMLElement).closest<HTMLButtonElement>('[data-project-file]')
+    if (!button || !reader?.contains(button) || !ref || !controller || !visible) return
+    const { projectFile: path, fileQuery } = button.dataset
+    if (path) sidebar.open({ ref, kind: 'current', query: fileQuery, parentNodeId: controller.snapshot().position.viewNodeId,
+      item: { id: crypto.randomUUID(), selection: { kind: 'project-file', path } } })
+  }, options)
   page.addEventListener('click', () => {
-    const tab = activeTab()
-    if (!tab || !isHtml(tab) || htmlTabs.get(tab.id)?.showPage) return
-    htmlTabs.set(tab.id, { query: htmlTabs.get(tab.id)?.query ?? '', showPage: true })
-    capture(); dirtyRange = false; notice = ''; loadPreview(true)
+    const tab = activeTab(), format = tab && previewFormat(tab)
+    if (!tab || !format || binary(format) || modeFor(tab, format) === 'preview') return
+    const pendingSource = modeFor(tab, format) === 'source' && format !== 'html' && previews.get(tab.id)?.loading
+    capture(); dirtyRange = false; notice = ''
+    displays.set(tab.id, { query: displays.get(tab.id)?.query ?? '', mode: 'preview' })
+    if (pendingSource) { renderPreview(); return }
+    const value = previews.get(tab.id)?.value
+    if (value && 'format' in value && value.format !== 'html') {
+      showDocument(tab, value); renderPreview()
+    } else loadPreview(true)
   }, options)
   source.addEventListener('click', () => {
-    const tab = activeTab(), html = tab && htmlTabs.get(tab.id)
-    if (!tab || !isHtml(tab) || !html?.showPage) return
-    html.showPage = false
-    const value = previews.get(tab.id)?.value
-    if (value && 'html' in value) { releasePage(); renderPreview(); pre.scrollTop = tab.scrollTop; pre.scrollLeft = tab.scrollLeft }
-    else {
-      // Plain text preview is still useful if the live view is unavailable on this device.
-      loadPreview(true, true)
+    const tab = activeTab(), format = tab && previewFormat(tab)
+    if (!tab || !format || binary(format) || modeFor(tab, format) !== 'preview') return
+    const preview = previews.get(tab.id), value = preview?.value
+    notice = ''
+    if (preview?.loading && format !== 'html') {
+      // The same complete read supplies both views. A pending switch must not truncate it.
+      displays.set(tab.id, { query: '', mode: 'source' }); renderPreview(); return
     }
+    const loaded = value && 'format' in value
+    displays.set(tab.id, { query: displays.get(tab.id)?.query ?? '', mode: loaded ? 'source' : 'reference' })
+    if (loaded) {
+      releaseReader(); renderPreview(); pre.scrollTop = tab.scrollTop; pre.scrollLeft = tab.scrollLeft
+    } else loadPreview(true)
   }, options)
   reload.addEventListener('click', () => { notice = ''; loadPreview(true) }, options)
   current.addEventListener('click', () => {
@@ -559,7 +615,7 @@ export function createFileSidebar(container: HTMLElement, environment: {
     setSession(nextRef, nextController, restored) {
       if (disposed) return
       if (ref?.sessionId === nextRef?.sessionId && ref?.projectId === nextRef?.projectId && controller === nextController) { sidebar.refresh(); return }
-      capture(); changed(); stop(); previews.clear(); mentions.clear(); htmlTabs.clear()
+      capture(); changed(); stop(); previews.clear(); mentions.clear(); displays.clear()
       ref = nextRef; controller = nextController; state = restoreFileSidebarSessionState(restored); notice = ''; dirtyRange = false
       treeQuery = ''; filter.value = ''
       const selection = activeTab()?.item.selection; selectedTreePath = selection?.kind === 'project-file' ? selection.path : undefined
@@ -574,20 +630,21 @@ export function createFileSidebar(container: HTMLElement, environment: {
       const previous = state.tabs.find(tab => tab.id === id)
       const range = request.item.selection?.kind === 'project-file' ? request.item.selection.range : undefined
       const tab: FileSidebarTab = { id, kind: request.kind, parentNodeId: request.parentNodeId, item: request.item, ...(range ? { range } : {}), scrollTop: previous?.scrollTop ?? 0, scrollLeft: previous?.scrollLeft ?? 0 }
-      if (isHtml(tab) && !request.mention && !request.sourceOnly) {
-        htmlTabs.set(id, { query: request.query ?? '', showPage: true })
+      const format = previewFormat(tab)
+      if (format) {
+        const mode = !binary(format) && (request.mention || request.sourceOnly) ? 'reference' : 'preview'
+        displays.set(id, { mode, query: format === 'html' && mode === 'preview' ? request.query ?? '' : '' })
         previews.delete(id)
-      } else htmlTabs.delete(id)
+      } else displays.delete(id)
       state = { ...state, tabs: previous ? state.tabs.map(value => value.id === id ? tab : value) : [...state.tabs, tab], activeTabId: id }
       selectedTreePath = request.item.selection?.kind === 'project-file' ? request.item.selection.path : undefined
       if (request.mention) mentions.set(id, request.mention); else mentions.delete(id)
-      if (previews.get(id)?.loading) previews.delete(id)
       dirtyRange = false; notice = ''; changed(); renderTabs(); renderTree(); renderPreview(); loadPreview()
     },
     snapshot() { capture(); return state },
     setVisible(value) {
       if (disposed || visible === value) return
-      if (!value) { capture(); changed(); stop(); previews.clear() }
+      if (!value) { capture(); changed(); stop(); previews.clear(); pre.textContent = '' }
       visible = value
       if (value) { ensureTree(); renderTree(); renderPreview(); loadPreview() }
     },

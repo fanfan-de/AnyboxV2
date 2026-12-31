@@ -403,6 +403,13 @@ test('Markdown file buttons leave commands, external links, unsafe paths and cod
   assert.equal(content.querySelector('a').href, 'https://example.test/site.html')
 })
 
+test('conversation links open supported documents without embedding their content or loading an image', t => {
+  const view = markdownFixture(t, '`plan.markdown` [手册](docs/guide.PDF) `chart.svg` ![本地图片](./sample.webp) [数据](a.json) ![越界](../bad.png) `file.bmp?url=x`')
+  assert.deepEqual(view.querySelectorAll('button[data-project-file]').map(button => button.dataset.projectFile),
+    ['plan.markdown', 'docs/guide.PDF', 'chart.svg', 'sample.webp', 'a.json'])
+  assert.equal(view.querySelectorAll('img, iframe, svg, object, embed').length, 0)
+})
+
 test('chat file clicks open only the matching current project file and preserve HTML parameters separately', async t => {
   const requests = [], searched = []
   const f = fixture(t, { openFile: value => requests.push(value), searchFiles: async query => {

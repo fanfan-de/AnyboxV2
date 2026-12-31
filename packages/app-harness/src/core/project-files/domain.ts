@@ -34,6 +34,13 @@ export type ProjectFileErrorCode = 'file-invalid' | 'file-missing' | 'file-unava
 export function fileError(code: ProjectFileErrorCode): Error & { readonly code: ProjectFileErrorCode } {
   return Object.assign(new Error(code), { name: 'ProjectFileError', code })
 }
+export function decodeFileText(bytes: Uint8Array): string {
+  let text: string
+  try { text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes) }
+  catch { throw fileError('file-unsupported') }
+  if (/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(text)) throw fileError('file-unsupported')
+  return text
+}
 export function excludedPath(path: string): boolean {
   const parts = path.split('/')
   return parts.some((part, index) => ['.git', '.hg', '.svn', 'node_modules', '.pnpm-store', '.venv', 'venv'].includes(part) ||

@@ -288,6 +288,10 @@ test('remote project bindings survive reassembly while the local environment rem
     { bytes: page, contentType: 'text/html; charset=utf-8' })
   assert.deepEqual(await joinedCall(files.readPreviewAsset(project.id, 'example/index.html', 'texture.png')),
     { bytes: texture, contentType: 'image/png' })
+  assert.deepEqual(await joinedCall(api.readPreviewAsset(session.id, 'example/texture.png', 'texture.png')),
+    { bytes: texture, contentType: 'image/png' })
+  await assert.rejects(root.get(computerWorkerServiceKey).query({ attachmentId: attached.attachmentId,
+    query: { kind: 'preview-asset', root: projectDirectory, entryPath: 'example/texture.png', assetPath: 'index.html' } }), { code: 'file-unsupported' })
   await assert.rejects(root.get(computerWorkerServiceKey).query({ attachmentId: attached.attachmentId,
     query: { kind: 'preview-asset', root: projectDirectory, entryPath: 'example/index.html', assetPath: '.hidden.js' } }), { code: 'file-invalid' })
   const [prepared] = await joinedCall(api.prepareProjectFiles(session.id, 'remote-key', [{ kind: 'project-file', path: 'out.txt' }]))

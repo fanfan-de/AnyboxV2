@@ -1,5 +1,6 @@
 /** Emit application-owned browser vendors and their license files. */
 import { build } from 'esbuild'
+import { buildPdfVendor } from './build-pdf-vendor.mjs'
 import { mkdir, readFile, readdir, writeFile } from 'node:fs/promises'
 import { fileURLToPath } from 'node:url'
 import { dirname, join, resolve } from 'node:path'
@@ -57,6 +58,7 @@ await mkdir(dirname(output), { recursive: true })
 for (const file of bundled.outputFiles) await writeFile(file.path, file.contents)
 await writeFile(join(dirname(output), 'markdown-parser.LICENSE.txt'), `Third-party licenses for markdown-parser.js\n\n${licenses.map(license => license.text).join('\n\n========================================\n\n')}\n`)
 
+await buildPdfVendor(dirname(output))
 await buildProviderLogos(dirname(output), 'agent')
 await buildComputerToolIdentities(dirname(output))
 

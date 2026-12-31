@@ -1,8 +1,8 @@
 import { randomUUID } from 'node:crypto'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { failure, json, requestObject } from '@anybox/application-api/node'
-import { fileLimits } from '../core/project-files/domain.js'
-import { previewAssetType } from '../core/project-files/preview-asset.js'
+import { decodeFileText, fileLimits } from '../core/project-files/domain.js'
+import { documentType, previewAssetType } from '../core/project-files/preview-asset.js'
 import type { ConnectionsPort } from './connections.js'
 import { expectedConnection, requestBinding, type RequestBinding } from './connection-proxy.js'
 
@@ -16,9 +16,15 @@ interface Preview extends Target {
   readonly expires: number
   readonly timer: NodeJS.Timeout
   readonly stop: AbortController
-  readonly reads: Set<Promise<Uint8Array>>
+  readonly reads: Set<Promise<Buffer>>
   /** The initial navigation consumes the exact bytes shown in the source tab. */
-  initial?: Uint8Array
+  initial?: Buffer
+}
+
+function previewTarget(request: IncomingMessage, connectionId: string, session: string) {
+  const binding = requestBinding(request)
+  if (!binding.instance || binding.productId !== 'agent' || !session || /[\\/\0]/.test(session) || session === '.' || session === '..') throw failure(400, 'invalid-input')
+  return { connectionId, session, binding }
 }
 
 function contentType(entry: string, asset: string): string {
@@ -26,7 +32,7 @@ function contentType(entry: string, asset: string): string {
   catch { throw failure(400, 'file-invalid') }
 }
 
-async function readAsset(connections: ConnectionsPort, preview: Target, path: string, signal: AbortSignal, initial?: Uint8Array): Promise<Uint8Array> {
+async function readAsset(connections: ConnectionsPort, preview: Target, path: string, signal: AbortSignal, initial?: Buffer): Promise<Buffer> {
   const { connection, token } = await connections.acquire(preview.connectionId, signal)
   expectedConnection(preview.binding, connection)
   signal.throwIfAborted()
@@ -58,7 +64,7 @@ async function readAsset(connections: ConnectionsPort, preview: Target, path: st
 }
 
 // The sandbox receives an opaque directory, never a connection, device token, or native path.
-export function createHtmlPreviews(connections: ConnectionsPort, now = Date.now) {
+export function createFilePreviews(connections: ConnectionsPort, now = Date.now) {
   const grants = new Map<string, Preview>()
   const lifetime = 10 * 60_000
   const retire = (id: string, grant: Preview) => {
@@ -67,19 +73,27 @@ export function createHtmlPreviews(connections: ConnectionsPort, now = Date.now)
     grant.stop.abort()
   }
   return {
+    // Single-file reads carry no grant and never expose a navigable document on the application origin.
+    async document(request: IncomingMessage, response: ServerResponse, connectionId: string, session: string, search: URLSearchParams, signal: AbortSignal) {
+      const target = previewTarget(request, connectionId, session)
+      const entry = search.get('path')
+      if (search.size !== 1 || !entry || !documentType(entry)) throw failure(400, 'file-invalid')
+      const filename = entry.split('/').at(-1)!, type = contentType(entry, filename)
+      const bytes = await readAsset(connections, { ...target, entry }, filename, signal)
+      signal.throwIfAborted()
+      json(response, 200, { contentType: type, byteLength: bytes.byteLength, base64: bytes.toString('base64') })
+    },
     async open(request: IncomingMessage, response: ServerResponse, connectionId: string, session: string, signal: AbortSignal) {
-      const binding = requestBinding(request)
-      if (!binding.instance || binding.productId !== 'agent' || !session || /[\\/\0]/.test(session) || session === '.' || session === '..') throw failure(400, 'invalid-input')
+      const target = previewTarget(request, connectionId, session)
       const { path } = await requestObject(request, ['path'])
-      if (typeof path !== 'string') throw failure(400, 'file-invalid')
+      if (typeof path !== 'string' || !/\.html?$/i.test(path)) throw failure(400, 'file-invalid')
       const filename = path.split('/').at(-1)!
       contentType(path, filename)
-      const preview = { connectionId, session, entry: path, binding }
+      const preview = { ...target, entry: path }
       const bytes = await readAsset(connections, preview, filename, signal)
       signal.throwIfAborted()
       let source: string
-      try { source = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes) } catch { throw failure(400, 'file-unsupported') }
-      if (/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(source)) throw failure(400, 'file-unsupported')
+      try { source = decodeFileText(bytes) } catch { throw failure(400, 'file-unsupported') }
       // Bound even abandoned navigations. Normally only the descriptor remains after the first GET.
       let retained = bytes.byteLength
       for (const grant of grants.values()) retained += grant.initial?.byteLength ?? 0

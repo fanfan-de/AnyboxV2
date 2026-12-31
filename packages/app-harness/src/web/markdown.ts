@@ -2,6 +2,7 @@ import type { RootContent, Root, Definition } from 'mdast'
 import type { ProtocolCitation } from '../core/view/types.js'
 import { safeSourceUrl } from '../core/view/decode.js'
 import { validateFilePath } from '../core/project-files/domain.js'
+import { documentType } from '../core/project-files/preview-asset.js'
 import { parseMarkdown } from './vendor/markdown-parser.js'
 
 type MarkdownNode = Root | RootContent
@@ -18,26 +19,30 @@ function projectFileTarget(value: string, markdownLink: boolean) {
     if (!markdownLink && /\s/.test(decoded) && !decoded.startsWith('./')) return
     const path = validateFilePath(decoded.replace(/^\.\//, ''))
     if (path.split('/').some(segment => !/^[\p{L}\p{N}_-][\p{L}\p{M}\p{N}_. -]*$/u.test(segment))) return
-    if (!/\.(?:html?|[cm]?[jt]sx?|css|scss|less|jsonc?|mdx?|txt|xml|ya?ml|toml|py|rb|go|rs|swift|java|kt|[ch](?:pp)?|cs|php|sh|sql|vue|svelte|glsl|frag|vert)$/i.test(path)) return
+    if (!documentType(path) && !/\.(?:html?|[cm]?[jt]sx?|css|scss|less|jsonc?|mdx?|txt|xml|ya?ml|toml|py|rb|go|rs|swift|java|kt|[ch](?:pp)?|cs|php|sh|sql|vue|svelte|glsl|frag|vert)$/i.test(path)) return
     return { path, query, byName: !decoded.includes('/') }
   } catch { return }
 }
 
-function projectFileButton(value: string, markdownLink = false): HTMLButtonElement | undefined {
+interface MarkdownFile { readonly document: Document; readonly path: string }
+function projectFileButton(value: string, markdownLink: boolean, file?: MarkdownFile): HTMLButtonElement | undefined {
   const target = projectFileTarget(value, markdownLink)
   if (!target) return
   const { path, query, byName } = target
-  const button = document.createElement('button')
+  const button = (file?.document ?? document).createElement('button')
   button.type = 'button'; button.className = 'markdown-project-file'
-  button.dataset.projectFile = path
-  if (byName) button.dataset.fileByName = 'true'
+  // Inside a document, resolve links next to the document without searching the project.
+  const directory = file ? file.path.slice(0, file.path.lastIndexOf('/') + 1) : ''
+  try { button.dataset.projectFile = validateFilePath(directory + path) } catch { return }
+  if (!file && byName) button.dataset.fileByName = 'true'
   if (query) button.dataset.fileQuery = query
-  button.title = `在侧栏打开当前项目文件 ${path}${query}`
+  button.title = `在侧栏打开当前项目文件 ${button.dataset.projectFile}${query}`
   return button
 }
 
 /** Parse whole replacement frames; only fixed DOM tags ever reach the document. */
-export function renderMarkdown(source: string, citations: readonly ProtocolCitation[] = []): HTMLElement {
+export function renderMarkdown(source: string, citations: readonly ProtocolCitation[] = [], file?: MarkdownFile): HTMLElement {
+  const document = file?.document ?? globalThis.document
   const container = document.createElement('div')
   container.className = 'message-content markdown-content'
   const plain = (): HTMLElement => {
@@ -125,7 +130,7 @@ export function renderMarkdown(source: string, citations: readonly ProtocolCitat
       case 'thematicBreak': return finish(document.createElement('hr'))
       case 'inlineCode': {
         const code = document.createElement('code'); code.textContent = node.value
-        const link = !insideLink && projectFileButton(node.value)
+        const link = !insideLink && projectFileButton(node.value, false, file)
         if (!link) return finish(code)
         link.append(code); return finish(link)
       }
@@ -167,17 +172,18 @@ export function renderMarkdown(source: string, citations: readonly ProtocolCitat
       case 'link':
       case 'linkReference': {
         const definition = node.type === 'link' ? node : definitions.get(node.identifier)
-        const link = !insideLink && definition && (externalLink(definition.url, definition.title) ?? projectFileButton(definition.url, true))
+        const link = !insideLink && definition && (externalLink(definition.url, definition.title) ?? projectFileButton(definition.url, true, file))
         if (!link) return finish(...children())
         link.append(...children()); return finish(link)
       }
       case 'image':
       case 'imageReference': {
         const definition = node.type === 'imageReference' ? definitions.get(node.identifier) : node
-        const link = !insideLink && definition && externalLink(definition.url, definition.title)
+        const link = !insideLink && definition && (externalLink(definition.url, definition.title) ??
+          (documentType(definition.url)?.startsWith('image/') && projectFileButton(definition.url, true, file)))
         const label = `[图片：${node.alt || '查看图片'}]`
         if (!link) return literal(label)
-        link.textContent = label; link.className = 'markdown-image-link'; return finish(link)
+        link.textContent = label; link.classList.add('markdown-image-link'); return finish(link)
       }
       case 'table': {
         const scroll = document.createElement('div'), table = document.createElement('table')

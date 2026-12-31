@@ -12,6 +12,8 @@
 
 桌面客户端额外配置私有 `transportSecret` 时，监听器先以常量时间摘要比较校验 `X-Anybox-Desktop-Transport`，再执行原 Host/Origin 及目录规则。校验覆盖静态资源和全部 API，不能以回环地址替代桥接授权；凭证由桌面受信进程在转发时添加，页面脚本不持有它。执行端访问令牌与此传输凭证的职责和归属独立，普通 Web 监听行为不变。
 
+客户端根页面的 CSP 允许 `img-src 'self' data:` 与 `worker-src 'self' blob:`。客户端可将已读取的图片交给浏览器解码，并为应用自带的脚本创建专用 Worker。文档脚本、连接和样式的来源限制不变。API、其他静态资源及沙箱页面不继承这两项扩展。
+
 客户端应用可通过 `http.sandboxAssets: true` 为隔离页面声明只读资源。只有规范的 `GET /api/client/v1/apps/:appId/sandbox-assets/:uuid/…` 允许不透明来源或省略 Origin 的跨站子资源请求，应用必须逐次验证临时授权。托管角色代理与桌面协议桥沿用同一地址规则。桌面子框架只能请求该通道，不能借用主页面身份访问普通 API。Host、传输凭证和应用准入继续生效。见[客户端网关](client-gateway.md#网页预览)。
 
 ApplicationHttpContext 提供 appId、actorId、signal 和 retainUntil。handle Promise 代表请求/流实际退出；finally 等待 retainUntil 保留操作退出后释放租约和 HTTP 任务。监听器关闭会等待这些已受理任务，宿主必须与根资源取消同时排空。GET 是可取消观察，写入默认为阻塞活动。资源或 SSE 应响应 signal 并等待实际退出。接口说明见 `packages/application-api/src/node.ts`，目录校验位于 host 的 `applications/registration.ts`。
@@ -46,9 +48,26 @@ close 同步停止 HTTP 准入、发送关闭信号并取消未完成请求体�
 
 [Skill 管理和选择器](../../../packages/app-harness/src/web/skills-client.ts)分别使用设置选中的服务和会话所在的连接。未保存编辑或正在提交会阻止服务切换。消息开头输入 `/` 打开选择器，方向键选择，Enter 或 Tab 插入，Esc 关闭。它使用普通草稿文本，命令匹配见 [Run 准入](../execution/run.md#用户级-skill)。分支切换和面板卸载时清除旧候选并取消读取。内置 [Skill 工具](../execution/run-runtime.md#用户级-skill)在轨迹中显示目标名称或失败原因，同名环境工具沿用原展示逻辑。[前端测试](../../../tests/harness-skills-web.test.mjs)覆盖编辑、冲突、操作退出和选择器。
 
-## HTML 文件预览
+## 项目文件预览
 
 对话与轨迹的 Markdown 支持点击行内代码里的项目文件名及相对文件链接。点击 `demo.html` 时按当前会话搜索，只有完整搜索中唯一同名的文件会打开。重名或搜索不完整时提示使用文件树。`./demo.html` 与 `src/demo.html` 直接按项目相对路径打开，`?psy=1` 和片段只传给页面。代码块与消息中的原始 HTML 不执行。
+
+[文件侧栏](../../../packages/app-harness/src/web/file-sidebar.ts)按会话和项目选择当前文件。文件树、对话和轨迹链接共用同一个标签页入口。整文件可在窗口内全屏、刷新。行范围、草稿与历史快照沿用原有只读文本路径。输入框选择文本引用时先显示源码。图片和 PDF 没有文本引用或行范围入口。
+
+### 独立文档
+
+[文档读取与展示](../../../packages/app-harness/src/web/document-preview.ts)通过[网关](client-gateway.md#独立文件预览)读取当前文件，核对类型、字节数和编码。格式清单与读取限制见 [Project Files](../sessions/project-files.md#文件预览资源)。同一标签中的预览和源码共用这次读取，切换时保留原始文本、BOM 和换行。超过文本引用上限时，可在源码中选择行范围后重新预览。模型只收到显式引用的文本。
+
+- Markdown 复用[对话的 CommonMark/GFM 渲染器](../../../packages/app-harness/src/web/markdown.ts)。原始 HTML 按字面显示，图片显示为链接。文档内项目链接以所在目录为基准，点击后才读取。外部链接只接受安全的 HTTP(S) 地址。
+- [图片](../../../packages/app-harness/src/web/image-preview.ts)默认适应窗口，可放大、缩小，点击百分比恢复原始大小。SVG 也可切换源码。图片只交给 `img` 解码，SVG 不进入页面 DOM，不以应用同源地址打开，不执行脚本或加载外部资源。
+- [PDF 阅读器](../../../packages/app-harness/src/web/pdf-preview.ts)支持前后翻页、输入页码、适应宽度与手动缩放。只绘制当前页，复用一张画布，单边最多 8,192 像素，总计最多 16,777,216 像素。受密码保护或损坏的文件会显示错误。阅读器不挂载表单、附件、链接或文档脚本。
+- [JSON](../../../packages/app-harness/src/web/json-preview.ts)可在格式化和源码之间切换。对象和数组可逐层折叠，长列表每批显示 200 项。格式化保留原键顺序、重复键、数字及字符串的原始写法。无效 JSON 或超出展示预算时显示源码和原因。Markdown 和 JSON 的结构化展示最多处理 1,048,576 个 UTF-16 代码单元，JSON 还限制为 20,000 个值、64 层容器。
+
+PDF.js 是构建依赖。[打包脚本](../../../packages/app-harness/scripts/build-pdf-vendor.mjs)随应用分发浏览器模块、Worker、字体、字符映射、软件解码器和许可，按需从注册资源加载。解析器只接收文件字节，不能用文档指定的路径发起资源请求。Web 直接启动同源模块 Worker。桌面协议下，页面通过已有请求登记读取固定 Worker 模块，确认响应类型后创建临时 Blob URL。预览源码和项目数据不会成为 Worker 脚本。
+
+普通会话更新保留活动阅读器、缩放和折叠状态。切换文件、刷新、隐藏、关闭或退出时取消旧读取，移除图片来源、断开尺寸观察，取消绘制并销毁 PDF 任务和 Worker，回收临时地址与画布。侧栏退出等待在途请求、解码与销毁结束，清理错误向上报告。布局不保存文档内容、地址和渲染资源。验证见[侧栏测试](../../../tests/file-sidebar.test.mjs)、[PDF 测试](../../../packages/app-harness/tests/pdf-preview.test.mjs)和 [JSON 测试](../../../packages/app-harness/tests/json-preview.test.mjs)。
+
+### HTML 文件预览
 
 点击项目目录或对话中的当前 HTML 文件，会在右侧文件标签中打开隔离的网页。可切换完整源码、刷新和在窗口内全屏，按 Esc 或点退出全屏返回。普通会话更新保留运行中的页面。切换标签、切到源码、隐藏或关闭侧栏时销毁页面，释放[临时资源授权](client-gateway.md#网页预览)。布局只保存原有文件描述，恢复布局、选择引用、查看行范围与历史快照不会自动运行脚本。源码引用仍按已有的[文件范围和大小限制](../sessions/project-files.md)处理。
 

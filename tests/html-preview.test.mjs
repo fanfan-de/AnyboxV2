@@ -19,7 +19,7 @@ async function setup(t, read) {
   const execution = await startHarnessServerHttp({
     readPreviewAsset(session, entry, path, signal) {
       calls.push({ session, entry, path })
-      if (read) return read(signal)
+      if (read) return read(signal, entry, path)
       const bytes = payloads.get(path)
       if (!bytes) throw Object.assign(new Error('missing'), { code: 'file-missing', name: 'ProjectFileError' })
       return { result: Promise.resolve({ contentType: previewAssetType(entry, path), bytes }), cancel() {}, done: Promise.resolve() }
@@ -34,18 +34,80 @@ async function setup(t, read) {
   const client = await startApplicationHttpServer({ base: '/api/client/v1', catalog, service: () => gateway, transportSecret: 'role' })
   const proxy = await startManagedRoleProxy({ target: () => client.url, transportSecret: 'role' })
   t.after(async () => { await proxy.close(); await gateway.close(); await client.close(); await execution.close() })
+  const headers = { Origin: proxy.url, 'X-Anybox-Expected-Instance-Id': instanceId, 'X-Anybox-Product-Id': 'agent', 'X-Anybox-Connection-Revision': '1' }
   const api = async (path, data, signal) => {
-    const result = await fetch(proxy.url + '/api/connections/device/v1' + path, { method: 'POST', signal, headers: {
-      Origin: proxy.url, 'Content-Type': 'application/json', 'X-Anybox-Expected-Instance-Id': instanceId,
-      'X-Anybox-Product-Id': 'agent', 'X-Anybox-Connection-Revision': '1',
-    }, body: JSON.stringify(data) })
+    const result = await fetch(proxy.url + '/api/connections/device/v1' + path, { method: data === undefined ? 'GET' : 'POST', signal,
+      headers: { ...headers, 'Content-Type': 'application/json' }, body: JSON.stringify(data) })
     const body = await result.json()
     if (!result.ok) throw new Error(body.error.code)
     return body
   }
   const open = (path = entry, query = '?psy=1#start') => openHtmlPreview(api, { projectId: 'project', sessionId: 'session' }, path, query, new AbortController().signal)
-  return { open, connection, gateway, calls, origin: proxy.url }
+  return { open, api, headers, connection, gateway, calls, origin: proxy.url }
 }
+
+const documentPath = path => '/sessions/session/project-files/document?path=' + encodeURIComponent(path)
+
+test('document preview reads exactly the bound file as non-navigable JSON, without issuing a sandbox grant', async t => {
+  const { open, api, headers, origin, connection, calls } = await setup(t)
+  const path = 'demo/图.png', bytes = payloads.get('图.png')
+  const url = origin + '/api/connections/device/v1' + documentPath(path)
+  const response = await fetch(url, { headers })
+  assert.equal(response.status, 200)
+  assert.match(response.headers.get('content-type'), /^application\/json/)
+  assert.equal(response.headers.get('cache-control'), 'no-store')
+  assert.equal(response.headers.get('access-control-allow-origin'), null)
+  assert.deepEqual(await response.json(), { contentType: 'image/png', byteLength: bytes.length, base64: bytes.toString('base64') })
+  assert.deepEqual(calls, [{ session: 'session', entry: path, path: '图.png' }])
+  for (const invalid of [entry, 'lib/main.js', 'demo/.env.json', 'demo/secret.json', '../file.pdf', 'a/b.svg#x', '']) {
+    await assert.rejects(api(documentPath(invalid)), /file-invalid/)
+  }
+  await assert.rejects(api(documentPath(path) + '&path=extra.pdf'), /file-invalid/)
+  await assert.rejects(api(documentPath(path) + '&__anyboxProductId=agent'), /file-invalid/)
+  await assert.rejects(api(documentPath(path).replace('/session/', '/a%2Fb/')), /invalid-input/)
+  await assert.rejects(api('/sessions/session/project-files/asset?entry=foo.json&path=foo.json'), /not-found/)
+  for (const file of [path, 'a.json', 'a.svg', 'a.md', 'a.pdf']) {
+    await assert.rejects(api('/sessions/session/project-files/html', { path: file }), /file-invalid/)
+  }
+  assert.equal((await fetch(url, { headers: { ...headers, Origin: 'null' } })).status, 403)
+  assert.equal((await fetch(url)).status, 400, 'a connection binding is mandatory')
+  assert.equal(calls.length, 1, 'invalid requests do not read project files')
+  const page = await open()
+  for (const file of ['a.json', 'a.md', 'a.pdf']) {
+    assert.equal((await fetch(new URL(file, origin + page.url), { headers: { Origin: 'null' } })).status, 400)
+  }
+  await page.close()
+  await assert.rejects(api(documentPath('missing.pdf')), /file-missing/)
+  connection.revision++
+  await assert.rejects(api(documentPath(path)), /connection-changed/)
+  assert.equal(calls.length, 3)
+})
+
+test('document preview preserves source bytes and refuses unexpected MIME or oversized content', async t => {
+  const bytes = Buffer.from('\ufeff# 标题\r\n' + 'x'.repeat(100_000))
+  const { api } = await setup(t, (_, entry, path) => {
+    const result = { bytes: path === 'big.pdf' ? Buffer.alloc(10 * 1024 * 1024 + 1) : bytes,
+      contentType: path === 'bad.svg' ? 'text/html' : previewAssetType(entry, path) }
+    return { result: Promise.resolve(result), cancel() {}, done: Promise.resolve() }
+  })
+  assert.deepEqual(await api(documentPath('doc/说明.md')), { contentType: 'text/markdown', byteLength: bytes.length, base64: bytes.toString('base64') })
+  await assert.rejects(api(documentPath('doc/bad.svg')), /file-unavailable/)
+  await assert.rejects(api(documentPath('doc/big.pdf')), /file-too-large/)
+})
+
+test('abandoning a document GET cancels the read through the managed role proxy', { timeout: 5000 }, async t => {
+  const started = deferred(), cancelled = deferred(), exit = deferred()
+  const { api } = await setup(t, () => {
+    started.resolve()
+    return { result: exit.promise, done: exit.promise.then(() => {}), cancel: () => cancelled.resolve() }
+  })
+  const abort = new AbortController()
+  const reading = api(documentPath('book.pdf'), undefined, abort.signal).catch(error => error)
+  await started.promise
+  abort.abort()
+  try { await cancelled.promise } finally { exit.resolve({ bytes: new Uint8Array(), contentType: 'application/pdf' }) }
+  assert.equal((await reading).name, 'AbortError')
+})
 
 test('project HTML opens as a scoped document with full source, a real query and relative resources', async t => {
   const { open, origin, calls, connection } = await setup(t)

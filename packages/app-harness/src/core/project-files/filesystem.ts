@@ -1,7 +1,7 @@
 import { constants } from 'node:fs'
 import { lstat, open, opendir, realpath } from 'node:fs/promises'
 import { join, relative, isAbsolute } from 'node:path'
-import { fileError, fileLimits, excludedPath, validateFilePath, selectFileText, compareFilePaths } from './domain.js'
+import { decodeFileText, fileError, fileLimits, excludedPath, validateFilePath, selectFileText, compareFilePaths } from './domain.js'
 import type { FileRange, FilePreview, FileSearch } from './domain.js'
 
 /** No symlink component is accepted, including when a caller bypasses search. */
@@ -46,10 +46,7 @@ export async function readProjectBytes(root: string, path: string, signal: Abort
 }
 export async function readProjectFile(root: string, path: string, range: FileRange | undefined, signal: AbortSignal): Promise<FilePreview> {
   const bytes = await readProjectBytes(root, path, signal)
-  let text: string
-  try { text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes) }
-  catch { throw fileError('file-unsupported') }
-  if (/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(text)) throw fileError('file-unsupported')
+  const text = decodeFileText(bytes)
   const selected = selectFileText(text, range), byteLength = Buffer.byteLength(selected.text)
   const canReference = byteLength <= fileLimits.maxBytes
   // Preview may be bounded, but its explicit failure state prevents submitting that prefix.

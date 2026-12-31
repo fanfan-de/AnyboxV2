@@ -175,9 +175,37 @@ test('HTML preview assets stay inside the entry directory and bypass only text t
     'alias/app.js', '.settings/app.js', 'lib/.hidden.js', 'lib/secrets.js', 'other:app.js', 'lib/app.js?arg=1']) {
     await assert.rejects(read(path), { code: 'file-invalid' }, path)
   }
-  for (const path of ['main.htm', 'lib/main.HTML', 'other.html', 'config.json', 'README.md', 'private.pem', 'db.sqlite']) {
+  for (const path of ['main.htm', 'lib/main.HTML', 'other.html', 'config.json', 'README.md', 'book.pdf', 'private.pem', 'db.sqlite']) {
     await assert.rejects(read(path), { code: 'file-unsupported' }, path)
   }
+  assert.equal(await f.db.read(db => db.get('SELECT COUNT(*) AS n FROM harness_file_snapshots').n), 0)
+})
+
+test('standalone previews allow one exact file, with the same read limits and no snapshot writes', async t => {
+  const directory = await fs.realpath(await fs.mkdtemp(join(tmpdir(), 'anybox-document-')))
+  const f = await fixture(directory)
+  t.after(async () => { await f.close(); await fs.rm(directory, { recursive: true, force: true }) })
+  await fs.mkdir(join(directory, 'docs'))
+  const read = (entry, path = entry.split('/').at(-1)) => joinCall(f.files.readPreviewAsset(f.project.id, entry, path))
+  for (const [extension, contentType] of Object.entries({
+    png: 'image/png', jpg: 'image/jpeg', JPEG: 'image/jpeg', gif: 'image/gif', webp: 'image/webp', bmp: 'image/bmp',
+    avif: 'image/avif', ico: 'image/x-icon', svg: 'image/svg+xml', PDF: 'application/pdf',
+    md: 'text/markdown', markdown: 'text/markdown', json: 'application/json',
+  })) {
+    const entry = 'docs/样例.' + extension, bytes = Buffer.alloc(fileLimits.maxBytes + 1, 0xab)
+    await fs.writeFile(join(directory, entry), bytes)
+    assert.deepEqual(await read(entry), { contentType, bytes })
+    await assert.rejects(read(entry, '样例.js'), { code: 'file-unsupported' })
+    await assert.rejects(read(entry, 'other/样例.' + extension), { code: 'file-unsupported' })
+  }
+  for (const path of ['docs/样例.txt', 'docs/样例.js', 'docs/样例.jsonc']) await assert.rejects(read(path), { code: 'file-unsupported' })
+  for (const path of ['docs/.hidden.png', 'credentials.json', 'docs/.env.json', '../file.svg', 'docs/node_modules/样例.pdf']) {
+    await assert.rejects(read(path), { code: 'file-invalid' })
+  }
+  await fs.symlink(join(directory, 'docs'), join(directory, 'alias'), process.platform === 'win32' ? 'junction' : 'dir')
+  await assert.rejects(read('alias/样例.png'), { code: 'file-invalid' })
+  await fs.writeFile(join(directory, 'docs/large.pdf'), Buffer.alloc(fileLimits.maxSourceBytes + 1))
+  await assert.rejects(read('docs/large.pdf'), { code: 'file-too-large' })
   assert.equal(await f.db.read(db => db.get('SELECT COUNT(*) AS n FROM harness_file_snapshots').n), 0)
 })
 

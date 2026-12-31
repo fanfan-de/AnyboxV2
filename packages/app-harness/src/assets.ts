@@ -27,6 +27,10 @@ export const harnessAssets: readonly ApplicationAsset[] = [
   { path: '/applications/harness/web/workspace-layout.js', file: fileURLToPath(new URL('./web/workspace-layout.js', import.meta.url)), type: 'text/javascript; charset=utf-8' },
   { path: '/applications/harness/web/sidebar-layout.js', file: fileURLToPath(new URL('./web/sidebar-layout.js', import.meta.url)), type: 'text/javascript; charset=utf-8' },
   { path: '/applications/harness/web/sidebar-client.js', file: fileURLToPath(new URL('./web/sidebar-client.js', import.meta.url)), type: 'text/javascript; charset=utf-8' },
+  ...['document-preview', 'image-preview', 'json-preview', 'pdf-preview', 'vendor/pdf', 'vendor/pdf.worker', 'vendor/pdf.resources'].map(name => ({
+    path: `/applications/harness/web/${name}.js`, file: fileURLToPath(new URL(`./web/${name}.js`, import.meta.url)), type: 'text/javascript; charset=utf-8',
+  })),
+  { path: '/applications/harness/core/project-files/preview-asset.js', file: fileURLToPath(new URL('./core/project-files/preview-asset.js', import.meta.url)), type: 'text/javascript; charset=utf-8' },
   { path: '/applications/harness/web/html-preview.js', file: fileURLToPath(new URL('./web/html-preview.js', import.meta.url)), type: 'text/javascript; charset=utf-8' },
   { path: '/applications/harness/web/file-sidebar.js', file: fileURLToPath(new URL('./web/file-sidebar.js', import.meta.url)), type: 'text/javascript; charset=utf-8' },
   { path: '/applications/harness/web/file-tree-client.js', file: fileURLToPath(new URL('./web/file-tree-client.js', import.meta.url)), type: 'text/javascript; charset=utf-8' },

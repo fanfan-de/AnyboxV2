@@ -26,7 +26,7 @@ function documentFixture() {
       attributes: {}, listeners: new Map(), style: { values: {}, setProperty(name, value) { this.values[name] = value } }, scrollTop: 0, scrollLeft: 0, value: '', hidden: false, disabled: false,
       width: 600, getBoundingClientRect() { return { width: this.width } },
       setPointerCapture(id) { this.pointerId = id }, releasePointerCapture() { delete this.pointerId },
-      classList: { toggle(name, force) { const values = new Set(node.className.split(/\s+/).filter(Boolean)); if (force ?? !values.has(name)) values.add(name); else values.delete(name); node.className = [...values].join(' ') }, contains(name) { return node.className.split(/\s+/).includes(name) } },
+      classList: { add(name) { this.toggle(name, true) }, toggle(name, force) { const values = new Set(node.className.split(/\s+/).filter(Boolean)); if (force ?? !values.has(name)) values.add(name); else values.delete(name); node.className = [...values].join(' ') }, contains(name) { return node.className.split(/\s+/).includes(name) } },
       setAttribute(name, value) { this.attributes[name] = value }, getAttribute(name) { return this.attributes[name] }, removeAttribute(name) { delete this.attributes[name] },
       append(...children) { for (const child of children) { child.remove(); child.parentElement = this; this.children.push(child) } },
       prepend(child) { child.remove(); child.parentElement = this; this.children.unshift(child) },
@@ -44,6 +44,7 @@ function documentFixture() {
     Object.defineProperty(node, 'textContent', { get: () => ownText + node.children.map(child => child.textContent).join(''), set(value) { ownText = String(value); for (const child of node.children) child.parentElement = undefined; node.children = [] } })
     return node
   }
+  document.createTextNode = text => { const node = createElement('#text'); node.textContent = text; return node }
   document.createElement = createElement
   return { document, container: createElement('div') }
 }
@@ -477,7 +478,7 @@ function htmlFixture(read) {
     return {}
   } })
   const find = selector => f.container.querySelector(selector)
-  const [page, source] = find('.file-html-modes').children
+  const [page, source] = find('.file-preview-modes').children
   const [, reload, expand, apply] = find('.file-preview-actions').children
   return { ...f, pages, page, source, reload, expand, apply, find, frame: () => find('iframe') }
 }
@@ -500,7 +501,7 @@ test('HTML previews keep the query off disk reads, run only in a sandbox and dis
     f.sidebar.refresh(); f.sidebar.refresh(); f.find('.file-tab').click()
     assert.equal(f.frame(), frame, 'ordinary session repaint must preserve WebGL state')
     f.expand.click()
-    assert.equal(f.find('.file-preview-body').classList.contains('file-html-expanded'), true)
+    assert.equal(f.find('.file-preview-body').classList.contains('file-preview-expanded'), true)
     assert.equal(f.expand.textContent, '退出全屏')
     f.expand.dispatch('keydown', { key: 'Escape', stopPropagation() {} })
     assert.equal(f.expand.textContent, '全屏')
@@ -556,7 +557,7 @@ test('restored HTML descriptors, references, line ranges and historical snapshot
     f.open('current', { id: 'text', selection: { ...htmlItem().selection, range: { start: 1, end: 1 } } })
     f.open('history', { id: 'old', selection: { kind: 'snapshot', snapshotId: file.snapshotId }, file: { ...file, path: 'test.html' } })
     await tick()
-    assert.equal(f.find('.file-html-modes').hidden, true)
+    assert.equal(f.find('.file-preview-modes').hidden, true)
     assert.equal(f.find('.file-preview-text').textContent, 'immutable bytes')
     f.find('.file-preview-actions').children[0].click(); await tick()
     assert.equal(f.find('.file-preview-text').textContent, '<script>plain text</script>')
@@ -580,4 +581,175 @@ test('failed HTML opens allow text fallback and stale HTML responses cannot moun
   await tick(); assert.equal(done, false)
   delayed.resolve(htmlResult()); await exit
   assert.equal(f.frame(), undefined)
+})
+
+function documentResult(contentType, value) {
+  const bytes = Buffer.from(value)
+  return { contentType, byteLength: bytes.byteLength, base64: bytes.toString('base64') }
+}
+function documentFixtureForFile(read, decode) {
+  const reads = []
+  const f = fixture({ treeApi(url, body, signal) {
+    if (url.endsWith('/open')) return { cursorId: 'tree', page: 0, path: body.path, entries: [], nextPage: null }
+    if (url.endsWith('/close')) return {}
+    assert.ok(url.startsWith('/sessions/a/project-files/document?path='))
+    assert.equal(body, undefined)
+    const path = new URL(url, 'http://local').searchParams.get('path')
+    reads.push({ path, signal })
+    return read(path)
+  } })
+  const create = f.document.createElement
+  f.document.createElement = tag => {
+    const node = create(tag)
+    if (tag === 'img') Object.assign(node, { naturalWidth: 800, naturalHeight: 400, decode: decode ?? (async () => {}) })
+    return Object.assign(node, { clientWidth: 400, clientHeight: 300 })
+  }
+  const find = selector => f.container.querySelector(selector)
+  const [page, source] = find('.file-preview-modes').children
+  const [, reload, expand, apply] = find('.file-preview-actions').children
+  return { ...f, reads, page, source, reload, expand, apply, find, openPath: (path, extra) => f.open('current', { id: path, selection: { kind: 'project-file', path } }, extra) }
+}
+
+test('Markdown uses the full inert document and resolves explicit links relative to its directory without prefetching', async t => {
+  const md = '\uFEFF# 标题\r\n\r\n**强调** [数据](./子目录/a.json) ![图](plot.svg) [越界](../denied.md)\n\n<script>unsafe()</script>\n\n' + '末'.repeat(24_000)
+  const f = documentFixtureForFile(path => path.endsWith('.json') ? documentResult('application/json', '{"value":1}') : documentResult('text/markdown', md))
+  t.after(() => f.sidebar.dispose())
+  f.openPath('项目 文档/说明.MARKDOWN'); await tick()
+  const view = f.find('.file-document-preview')
+  assert.equal(view.querySelector('h1').textContent, '标题')
+  assert.equal(view.querySelector('strong').textContent, '强调')
+  assert.match(view.textContent, /<script>unsafe\(\)<\/script>/)
+  for (const tag of ['img', 'script', 'iframe']) assert.equal(view.querySelector(tag), undefined)
+  assert.deepEqual(view.querySelectorAll('[data-project-file]').map(node => node.dataset.projectFile), ['项目 文档/子目录/a.json', '项目 文档/plot.svg'])
+  assert.equal(f.reads.length, 1)
+  assert.equal(f.apply.disabled, true)
+  f.source.click()
+  assert.equal(f.find('.file-preview-text').textContent, md)
+  assert.match(f.find('.file-preview-detail').textContent, /缩小行范围/)
+  f.page.click()
+  assert.equal(f.reads.length, 1, 'switching modes preserves the exact version')
+  f.find('.file-document-preview').querySelector('[data-project-file]').click(); await tick()
+  assert.equal(f.reads[1].path, '项目 文档/子目录/a.json')
+  assert.equal(f.find('.file-json-number').textContent, '1')
+  assert.doesNotMatch(JSON.stringify(f.sidebar.snapshot()), /末|unsafe|base64/)
+})
+
+test('JSON toggles preserve original tokens and panel repaints preserve disclosure state, with source fallback on parse failure', async t => {
+  const source = '{ "large": 9007199254740993, "parts": [false,null] }\n'
+  let value = source
+  const f = documentFixtureForFile(() => documentResult('application/json', value))
+  t.after(() => f.sidebar.dispose())
+  f.openPath('a.json'); await tick()
+  assert.equal(f.page.textContent, '格式化')
+  const details = f.find('details')
+  details.open = false; f.sidebar.refresh()
+  assert.equal(f.find('details'), details); assert.equal(details.open, false)
+  f.source.click()
+  assert.equal(f.find('.file-preview-text').textContent, source)
+  f.page.click(); assert.equal(f.find('.file-json-number').textContent, '9007199254740993')
+  f.apply.click()
+  assert.deepEqual(f.applied[0].item.selection, { kind: 'project-file', path: 'a.json' })
+  value = '{"invalid":}'; f.reload.click(); await tick()
+  assert.equal(f.find('details'), undefined)
+  assert.match(f.find('.file-preview-detail').textContent, /JSON 格式无效/)
+  assert.equal(f.source.getAttribute('aria-pressed'), 'true')
+  assert.equal(f.find('.file-preview-text').textContent, value)
+  f.page.click()
+  assert.equal(f.find('.file-preview-text').textContent, value)
+  assert.equal(f.reads.length, 2)
+})
+
+test('SVG is decoded only in image mode, keeps its literal source and releases the decoder on mode or tab changes', async t => {
+  const svg = '<svg xmlns="http://www.w3.org/2000/svg" onload="x()"><script>x()</script><image href="https://invalid.example/"/></svg>'
+  const f = documentFixtureForFile(path => path.endsWith('svg') ? documentResult('image/svg+xml', svg) : documentResult('image/png', [1, 2]))
+  t.after(() => f.sidebar.dispose())
+  f.openPath('a.svg'); await tick()
+  const viewport = f.find('.file-image-viewport'), img = viewport.querySelector('img')
+  assert.equal(img.src, 'data:image/svg+xml;base64,' + Buffer.from(svg).toString('base64'))
+  for (const tag of ['iframe', 'svg', 'object', 'embed', 'script']) assert.equal(f.find(tag), undefined)
+  assert.equal(img.style.width, '400px'); assert.equal(img.style.height, '200px')
+  const [minus, actual, plus, fit] = f.find('.file-media-tools').children
+  plus.click(); assert.equal(img.style.width, '500px')
+  f.sidebar.refresh(); assert.equal(f.find('.file-image-viewport'), viewport)
+  minus.click(); assert.equal(img.style.width, '400px')
+  actual.click(); assert.equal(img.style.width, '800px')
+  viewport.clientHeight = 120; fit.click(); assert.equal(img.style.width, '240px')
+  const removed = t.mock.method(img, 'removeAttribute')
+  f.source.click()
+  assert.deepEqual(removed.mock.calls[0].arguments, ['src'])
+  assert.equal(f.find('.file-image-viewport'), undefined)
+  assert.equal(f.find('.file-preview-text').textContent, svg)
+  f.page.click(); assert.equal(f.reads.length, 1)
+  f.openPath('demo.png'); await tick()
+  assert.equal(f.find('.file-preview-modes').hidden, true)
+  assert.equal(f.find('.file-preview-range').hidden, true)
+  assert.equal(f.apply.hidden, true); assert.equal(f.apply.disabled, true)
+  f.expand.click(); f.sidebar.setVisible(false)
+  assert.equal(f.find('.file-document-preview'), undefined)
+  assert.equal(f.expand.textContent, '全屏')
+  assert.doesNotMatch(JSON.stringify(f.changed), /base64|onload/)
+})
+
+test('incomplete, invalid or mislabelled responses cannot become rendered content', async t => {
+  let response
+  const f = documentFixtureForFile(() => response, async () => { throw new Error('bad image') })
+  t.after(() => f.sidebar.dispose())
+  for (response of [documentResult('text/html', '<script>'), { contentType: 'image/png', base64: '???=', byteLength: 2 },
+    { ...documentResult('image/png', [1, 2]), byteLength: 3 }, { ...documentResult('image/png', [1]), byteLength: 10_485_761 }]) {
+    f.openPath('a.png'); await tick()
+    assert.equal(f.find('.file-document-preview'), undefined)
+    assert.equal(f.find('.file-preview-detail').textContent, 'file-unavailable')
+  }
+  response = documentResult('image/png', [0]); f.openPath('a.png'); await tick()
+  assert.match(f.find('.file-media-status').textContent, /无法解码/)
+  response = documentResult('text/markdown', [255]); f.openPath('a.md'); await tick()
+  assert.equal(f.find('.file-preview-detail').textContent, 'file-unsupported')
+  f.source.click(); await tick()
+  assert.equal(f.requests[0].selection.path, 'a.md')
+})
+
+test('draft, history, source-only searches and explicit line ranges keep the text reference read path', async t => {
+  const f = documentFixtureForFile(() => { throw new Error('Unexpected whole document') })
+  t.after(() => f.sidebar.dispose())
+  const item = { id: 'a', selection: { kind: 'project-file', path: 'a.md' } }
+  f.openPath('a.md', { sourceOnly: true }); await tick()
+  assert.equal(f.source.getAttribute('aria-pressed'), 'true')
+  f.open('current', { ...item, selection: { ...item.selection, range: { start: 1, end: 1 } } }); await tick()
+  assert.equal(f.find('.file-preview-modes').hidden, true)
+  f.open('draft', item); await tick()
+  f.open('history', { id: 'fixed', file: { ...file, path: 'a.json' }, selection: { kind: 'snapshot', snapshotId: file.snapshotId } }); await tick()
+  assert.equal(f.find('.file-preview-text').textContent, 'immutable bytes')
+  assert.equal(f.find('.file-preview-modes').hidden, true)
+  assert.equal(f.reads.length, 0)
+})
+
+test('sidebar aborts discarded reads, ignores their late results and joins pending image decode on disposal', async () => {
+  const late = deferred(), decode = deferred()
+  const f = documentFixtureForFile(path => path.endsWith('.md') ? late.promise : documentResult('image/png', [1]), () => decode.promise)
+  f.openPath('old.md'); f.openPath('new.png'); await tick()
+  assert.equal(f.reads[0].signal.aborted, true)
+  assert.ok(f.find('.file-image-viewport'))
+  let done = false
+  const exit = f.sidebar.dispose().then(() => { done = true })
+  late.resolve(documentResult('text/markdown', '# stale')); await tick()
+  assert.equal(done, false)
+  decode.reject(new Error('discarded'))
+  await exit
+  assert.equal(f.container.textContent, '')
+})
+
+test('switching display modes during a complete read does not replace it with a bounded prefix or duplicate it', async t => {
+  const held = deferred()
+  const f = documentFixtureForFile(() => held.promise)
+  t.after(() => f.sidebar.dispose())
+  f.openPath('pending.json'); f.source.click(); f.page.click(); f.source.click()
+  assert.equal(f.reads.length, 1); assert.equal(f.requests.length, 0)
+  const source = JSON.stringify({ large: 'abc'.repeat(32_000) })
+  held.resolve(documentResult('application/json', source)); await tick()
+  assert.equal(f.find('.file-document-preview'), undefined)
+  assert.equal(f.find('.file-preview-text').textContent, source)
+  assert.equal(f.apply.disabled, true)
+  f.page.click()
+  assert.ok(f.find('.file-json-preview'))
+  assert.equal(f.reads.length, 1)
 })
