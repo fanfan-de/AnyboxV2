@@ -105,6 +105,11 @@ test('composer history and draft previews never capture an unrelated active ment
     view.keydown({ key: 'Enter', isComposing: false, preventDefault() {} })
     assert.equal(requests.at(-1).kind, 'current')
     assert.deepEqual(requests.at(-1).mention, { start: 0, end: 4, text: '@src' })
+    assert.equal(requests.at(-1).sourceOnly, true)
+    compose.querySelector('.attach-files').click(); await tick()
+    view.keydown({ key: 'Enter', isComposing: false, preventDefault() {} })
+    assert.equal(requests.at(-1).mention, undefined)
+    assert.equal(requests.at(-1).sourceOnly, true, 'the file picker also opens in source mode without a typed mention')
   } finally {
     view.dispose()
     if (previousDocument === undefined) delete globalThis.document
@@ -460,4 +465,119 @@ test('a hidden sidebar retains descriptions and joins a late directory cursor be
   assert.equal(exited, false)
   assert.deepEqual(f.treeRequests.at(-1).body, { cursorId: 'late-tree' })
   closed.resolve({}); await disposal
+})
+
+const htmlItem = (path = 'demo/上海.html') => ({ id: 'html', selection: { kind: 'project-file', path } })
+const htmlResult = (source = '<canvas></canvas>') => ({ previewId: crypto.randomUUID(), source })
+function htmlFixture(read) {
+  const pages = []
+  const f = fixture({ treeApi(url, body, signal) {
+    if (url.endsWith('/html')) { pages.push({ url, body, signal }); return read ? read(pages.length) : htmlResult() }
+    if (url.endsWith('/open')) return { cursorId: 'root', path: '', page: 0, nextPage: null, entries: [{ name: 'test.HTM', path: 'test.HTM', kind: 'file' }] }
+    return {}
+  } })
+  const find = selector => f.container.querySelector(selector)
+  const [page, source] = find('.file-html-modes').children
+  const [, reload, expand, apply] = find('.file-preview-actions').children
+  return { ...f, pages, page, source, reload, expand, apply, find, frame: () => find('iframe') }
+}
+
+test('HTML previews keep the query off disk reads, run only in a sandbox and display full source without enabling oversized references', async () => {
+  const content = '<!doctype html>' + '中'.repeat(70_000) + '<script>test()</script>'
+  const f = htmlFixture(() => htmlResult(content))
+  try {
+    f.open('current', htmlItem(), { query: '?psy=1#demo' }); await tick()
+    assert.equal(f.pages[0].url, '/sessions/a/project-files/html')
+    assert.deepEqual(f.pages[0].body, { path: 'demo/上海.html' })
+    assert.equal(f.requests.length, 0)
+    const frame = f.frame()
+    assert.equal(frame.getAttribute('sandbox'), 'allow-scripts')
+    assert.equal(frame.referrerPolicy, 'no-referrer')
+    assert.ok(frame.src.endsWith('/' + encodeURIComponent('上海.html') + '?psy=1#demo'))
+    assert.equal(f.find('.file-preview-range').hidden, true)
+    assert.equal(f.find('.file-preview-text').hidden, true)
+    assert.equal(f.page.getAttribute('aria-pressed'), 'true')
+    f.sidebar.refresh(); f.sidebar.refresh(); f.find('.file-tab').click()
+    assert.equal(f.frame(), frame, 'ordinary session repaint must preserve WebGL state')
+    f.expand.click()
+    assert.equal(f.find('.file-preview-body').classList.contains('file-html-expanded'), true)
+    assert.equal(f.expand.textContent, '退出全屏')
+    f.expand.dispatch('keydown', { key: 'Escape', stopPropagation() {} })
+    assert.equal(f.expand.textContent, '全屏')
+    assert.equal(f.frame(), frame)
+    f.source.click()
+    assert.equal(f.frame(), undefined)
+    assert.equal(f.pages[0].signal.aborted, true)
+    assert.equal(f.find('.file-preview-text').textContent, content)
+    assert.equal(f.find('.file-preview-text').hidden, false)
+    assert.equal(f.apply.disabled, true)
+    assert.equal(f.source.getAttribute('aria-pressed'), 'true')
+    const range = f.find('.file-preview-range'), [start, end] = range.querySelectorAll('input')
+    start.value = '1'; start.dispatch('input'); end.value = '1'; end.dispatch('input'); range.querySelector('button').click()
+    await tick(); f.apply.click()
+    assert.deepEqual(f.applied[0].item.selection, { kind: 'project-file', path: 'demo/上海.html', range: { start: 1, end: 1 } })
+    assert.doesNotMatch(JSON.stringify([f.changed, f.sidebar.snapshot()]), /\?psy=|sandbox-assets|<script>/)
+  } finally { await f.sidebar.dispose() }
+})
+
+test('the file tree opens HTML, reload replaces the frame and tabs, visibility and disposal release it', async () => {
+  const f = htmlFixture()
+  try {
+    await tick(); f.find('.file-tree-entry').click(); await tick()
+    const first = f.frame()
+    assert.ok(first.src.endsWith('/test.HTM'))
+    f.reload.click(); assert.equal(f.frame(), undefined); await tick()
+    assert.notEqual(f.frame().src, first.src)
+    f.source.click(); assert.equal(f.frame(), undefined)
+    f.page.click(); await tick(); assert.ok(f.frame())
+    f.open('current', htmlItem('index.ts')); await tick(); assert.equal(f.frame(), undefined)
+    f.find('.file-tab').click(); await tick(); assert.ok(f.frame())
+    f.expand.click(); f.sidebar.setVisible(false); assert.equal(f.frame(), undefined)
+    assert.equal(f.expand.textContent, '全屏')
+    f.sidebar.setVisible(true); await tick(); assert.ok(f.frame())
+    f.find('.file-tab-close').click(); await tick(); assert.equal(f.frame(), undefined)
+    f.open('current', htmlItem()); await tick(); assert.ok(f.frame())
+  } finally { await f.sidebar.dispose() }
+  assert.ok(f.pages.every(page => page.signal.aborted))
+})
+
+test('restored HTML descriptors, references, line ranges and historical snapshots never execute scripts automatically', async () => {
+  const f = htmlFixture()
+  try {
+    f.open('current', htmlItem(), { query: '?psy=1' }); await tick()
+    const saved = f.sidebar.snapshot()
+    f.sidebar.setSession(undefined, undefined)
+    f.sidebar.setSession(ref('a'), f.controller, saved); await tick()
+    assert.equal(f.frame(), undefined)
+    assert.equal(f.source.getAttribute('aria-pressed'), 'true')
+    f.open('draft', htmlItem())
+    f.open('current', htmlItem(), { mention: { start: 0, end: 2, text: '@x' } })
+    f.open('current', htmlItem(), { sourceOnly: true })
+    f.open('current', { id: 'text', selection: { ...htmlItem().selection, range: { start: 1, end: 1 } } })
+    f.open('history', { id: 'old', selection: { kind: 'snapshot', snapshotId: file.snapshotId }, file: { ...file, path: 'test.html' } })
+    await tick()
+    assert.equal(f.find('.file-html-modes').hidden, true)
+    assert.equal(f.find('.file-preview-text').textContent, 'immutable bytes')
+    f.find('.file-preview-actions').children[0].click(); await tick()
+    assert.equal(f.find('.file-preview-text').textContent, '<script>plain text</script>')
+    assert.equal(f.pages.length, 1)
+    assert.equal(f.frame(), undefined)
+  } finally { await f.sidebar.dispose() }
+})
+
+test('failed HTML opens allow text fallback and stale HTML responses cannot mount a frame', async () => {
+  const delayed = deferred()
+  const f = htmlFixture(count => { if (count === 1) throw new Error('没有可用的预览'); return delayed.promise })
+  f.open('current', htmlItem()); await tick()
+  assert.match(f.find('.file-preview-detail').textContent, /没有可用的预览/)
+  f.source.click(); await tick()
+  assert.equal(f.find('.file-preview-text').textContent, '<script>plain text</script>')
+  f.page.click()
+  f.open('current', htmlItem('file.ts')); await tick()
+  assert.equal(f.pages[1].signal.aborted, true)
+  let done = false
+  const exit = f.sidebar.dispose().then(() => { done = true })
+  await tick(); assert.equal(done, false)
+  delayed.resolve(htmlResult()); await exit
+  assert.equal(f.frame(), undefined)
 })

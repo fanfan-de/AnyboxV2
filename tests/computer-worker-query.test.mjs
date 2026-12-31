@@ -113,9 +113,9 @@ test('cancelling one query joins its real stat exit and keeps other queries avai
   }
 })
 
-test('remote preview adapter forwards cancellation and joins an in-process worker file handle', { timeout: 5_000 }, async t => {
+for (const kind of ['text', 'asset']) test(`remote ${kind} preview forwards cancellation and joins an in-process worker file handle`, { timeout: 5_000 }, async t => {
   const f = await fixture(t), entered = deferred(), releaseOpen = deferred(), closingHandle = deferred(), releaseClose = deferred(), original = fs.open
-  const target = join(f.project, 'held.txt')
+  const target = join(f.project, 'held.html')
   await fs.writeFile(target, 'content')
   f.root.provide('harness.projects', { requireAvailable: async () => ({ id: 'project', path: f.project, computerAttachmentId: 'remote' }) })
   await f.root.installComponent(createProjectFilesComponent())
@@ -128,7 +128,9 @@ test('remote preview adapter forwards cancellation and joins an in-process worke
       async close() { closingHandle.resolve(); await releaseClose.promise; await handle.close(); closed = true } }
   }
   syncBuiltinESMExports()
-  const call = f.root.get('harness.project-files').preview('project', { kind: 'project-file', path: 'held.txt' })
+  const files = f.root.get('harness.project-files')
+  const call = kind === 'text' ? files.preview('project', { kind: 'project-file', path: 'held.html' })
+    : files.readPreviewAsset('project', 'held.html', 'held.html')
   const done = call.done.finally(() => { exited = true }); void call.result.catch(() => {})
   try {
     await entered.promise; call.cancel('cancel preview'); await tick()
@@ -184,7 +186,8 @@ for (const restriction of ['ceiling', 'approved scope']) test(`worker queries ch
   await fs.mkdir(outside); await fs.writeFile(join(outside, 'outside-secret-name.txt'), 'secret'); await fs.symlink(outside, alias, process.platform === 'win32' ? 'junction' : 'dir')
   const limited = { kind: 'computer', projects: [f.project], tools: [] }, all = { kind: 'computer', projects: 'all', tools: 'all' }
   f.scopes(restriction === 'ceiling' ? limited : all, restriction === 'ceiling' ? all : limited)
-  for (const query of [{ kind: 'stat', path: alias }, { kind: 'search', root: alias, query: '' }, { kind: 'list', root: alias, path: '' }]) {
+  for (const query of [{ kind: 'stat', path: alias }, { kind: 'search', root: alias, query: '' }, { kind: 'list', root: alias, path: '' },
+    { kind: 'preview-asset', root: alias, entryPath: 'app.html', assetPath: 'app.html' }]) {
     await assert.rejects(f.query(query), { code: 'worker-scope-rejected' })
   }
   assert.deepEqual(await f.query({ kind: 'stat', path: f.project }), { kind: 'stat', directory: true, canonical: f.project })

@@ -10,7 +10,9 @@ import { projectFilesServiceKey } from './port.js'
 import type { ProjectFilesPort, ProjectFilesOptions } from './port.js'
 import { fileError, fileLimits, validId, isFileRef, validateFileSelections, validateSnapshotIds, validateFileBatch, encodeFileContents } from './domain.js'
 import type { FileContent, FileRef } from './domain.js'
-import { readProjectFile, searchProjectFiles } from './filesystem.js'
+import { readProjectBytes, readProjectFile, searchProjectFiles } from './filesystem.js'
+import { previewAssetType, resolvePreviewAsset } from './preview-asset.js'
+import type { PreviewAsset } from './preview-asset.js'
 import { createFileTreeBrowser } from './tree-browser.js'
 import { createFileTreeAccessProvider } from './tree-access.js'
 import type { FileTreeAccessProvider } from './tree-access.js'
@@ -40,6 +42,7 @@ function normalize(error: unknown): Error {
 interface FileSource {
   search(query: string, signal: AbortSignal): Promise<FileSearch>
   read(path: string, range: FileRange | undefined, signal: AbortSignal): Promise<FilePreview>
+  asset(entryPath: string, assetPath: string, signal: AbortSignal): Promise<PreviewAsset>
   readonly access: FileTreeAccessProvider
 }
 export function createProjectFilesComponent(options: ProjectFilesOptions = {}): Component.Object<void, {
@@ -55,6 +58,17 @@ export function createProjectFilesComponent(options: ProjectFilesOptions = {}): 
       return {
         search: async (query, signal) => { const result = await ask({ kind: 'search', root: project.path, query }, signal); if (result.kind !== 'search') throw fileError('file-unavailable'); return result.search },
         read: async (path, range, signal) => { const result = await ask({ kind: 'read', root: project.path, path, ...(range ? { range } : {}) }, signal); if (result.kind !== 'read') throw fileError('file-unavailable'); return result.preview },
+        async asset(entryPath, assetPath, signal) {
+          const contentType = previewAssetType(entryPath, assetPath)
+          const result = await ask({ kind: 'preview-asset', root: project.path, entryPath, assetPath }, signal)
+          signal.throwIfAborted()
+          if (result?.kind !== 'preview-asset' || typeof result.base64 !== 'string' ||
+            result.base64.length > 4 * Math.ceil(fileLimits.maxSourceBytes / 3)) throw fileError('file-unavailable')
+          // Buffer.from accepts truncated or malformed input. Require the exact canonical wire representation.
+          const bytes = Buffer.from(result.base64, 'base64')
+          if (bytes.length !== result.byteLength || bytes.length > fileLimits.maxSourceBytes || bytes.toString('base64') !== result.base64) throw fileError('file-unavailable')
+          return { bytes, contentType }
+        },
         // A remote listing is one bounded snapshot per cursor; pages come from it without holding a handle on the unit.
         access: { async open(root, path, signal) {
           const listing = await ask({ kind: 'list', root, path }, signal)
@@ -66,7 +80,15 @@ export function createProjectFilesComponent(options: ProjectFilesOptions = {}): 
       }
     }
     const source = (project: Project): FileSource => project.computerAttachmentId === localAttachmentId('computer')
-      ? { search: (query, signal) => searchProjectFiles(project.path, query, signal), read: (path, range, signal) => readProjectFile(project.path, path, range, signal), access: localAccess }
+      ? {
+        search: (query, signal) => searchProjectFiles(project.path, query, signal),
+        read: (path, range, signal) => readProjectFile(project.path, path, range, signal),
+        async asset(entryPath, assetPath, signal) {
+          const { path, contentType } = resolvePreviewAsset(entryPath, assetPath)
+          return { bytes: await readProjectBytes(project.path, path, signal), contentType }
+        },
+        access: localAccess,
+      }
       : remote(project)
     await db.migrate('project-files', migrations)
     let accepting = true, active = 0
@@ -168,6 +190,10 @@ export function createProjectFilesComponent(options: ProjectFilesOptions = {}): 
         if (selection.kind !== 'project-file') throw fileError('file-invalid')
         const project = await projects.requireAvailable(projectId)
         return slot(signal, () => source(project).read(selection.path, selection.range, signal))
+      }) },
+      readPreviewAsset(projectId, entryPath, assetPath, signal) { return owned(signal, async signal => {
+        const project = await projects.requireAvailable(projectId)
+        return slot(signal, () => source(project).asset(entryPath, assetPath, signal))
       }) },
       prepare(scope, projectId, key, raw, signal) {
         const queueKey = JSON.stringify([scope, key]), previous = preparations.get(queueKey)

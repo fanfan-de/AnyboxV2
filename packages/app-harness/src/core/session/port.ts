@@ -41,6 +41,7 @@ export interface SessionPort {
   onProjectFileTreeRetired(listener: (cursorId: string) => void): () => void
   searchProjectFiles(sessionId: string, query: string, signal?: AbortSignal): OwnedCall<FileSearch>
   previewProjectFile(sessionId: string, selection: Extract<FileSelection, { kind: 'project-file' }>, signal?: AbortSignal): OwnedCall<FilePreview>
+  readPreviewAsset(sessionId: string, entryPath: string, assetPath: string, signal?: AbortSignal): OwnedCall<import('../project-files/preview-asset.js').PreviewAsset>
   prepareProjectFiles(sessionId: string, key: string, selections: readonly FileSelection[], signal?: AbortSignal): OwnedCall<readonly FileRef[]>
   getFileSnapshot(sessionId: string, snapshotId: string, signal?: AbortSignal): OwnedCall<FileContent>
   renewProjectFiles(sessionId: string, ids: readonly string[]): Promise<FileRenewal>

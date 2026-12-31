@@ -109,7 +109,7 @@ test('retention rolls back atomically and expiry tombstones never recapture sour
 
 test('cancellation and component shutdown wait for actual file close; queued reads stay bounded', async t => {
   const directory = await fs.mkdtemp(join(tmpdir(), 'anybox-files-')); let close = async () => {}; t.after(async () => { await close(); await fs.rm(directory, { recursive: true, force: true }) })
-  const target = join(directory, 'text'); await fs.writeFile(target, 'text')
+  const target = join(directory, 'index.html'); await fs.writeFile(target, 'text')
   const f = await fixture(directory), opened = deferred(), release = deferred(), original = fs.open; close = () => f.close()
   let count = 0
   fs.open = async (...args) => {
@@ -121,7 +121,8 @@ test('cancellation and component shutdown wait for actual file close; queued rea
     }
     return handle
   }; syncBuiltinESMExports()
-  const calls = Array.from({ length: 3 }, () => f.files.preview(f.project.id, source('text')))
+  const asset = () => f.files.readPreviewAsset(f.project.id, 'index.html', 'index.html')
+  const calls = [asset(), f.files.preview(f.project.id, source('index.html')), asset()]
   try {
     await opened.promise
     calls[0].cancel('test'); calls[2].cancel('queued')
@@ -148,4 +149,51 @@ test('a file changed during a read is rejected before snapshot commit', async t 
   }; syncBuiltinESMExports()
   try { await assert.rejects(f.prepare('changed', [source('text')]), { code: 'file-changed' }) }
   finally { fs.open = original; syncBuiltinESMExports() }
+})
+
+test('HTML preview assets stay inside the entry directory and bypass only text truncation', async t => {
+  const directory = await fs.realpath(await fs.mkdtemp(join(tmpdir(), 'anybox-preview-')))
+  const f = await fixture(directory)
+  t.after(async () => { await f.close(); await fs.rm(directory, { recursive: true, force: true }) })
+  const html = '<!doctype html>\n' + 'x'.repeat(fileLimits.maxBytes) + '<script src="lib/app.js"></script>'
+  const texture = Buffer.from([0xff, 0, 1, 2])
+  await fs.mkdir(join(directory, 'demo/lib'), { recursive: true })
+  await fs.writeFile(join(directory, 'demo/main.HTML'), html)
+  await fs.writeFile(join(directory, 'demo/lib/app.js'), 'window.loaded = true')
+  await fs.writeFile(join(directory, 'demo/lib/map.png'), texture)
+  await fs.writeFile(join(directory, 'demo/lib/large.bin'), Buffer.alloc(fileLimits.maxSourceBytes + 1))
+  await fs.symlink(join(directory, 'demo/lib'), join(directory, 'demo/alias'), process.platform === 'win32' ? 'junction' : 'dir')
+  const read = (asset, entry = 'demo/main.HTML') => joinCall(f.files.readPreviewAsset(f.project.id, entry, asset))
+  assert.deepEqual(await read('main.HTML'), { contentType: 'text/html; charset=utf-8', bytes: Buffer.from(html) })
+  assert.deepEqual(await read('lib/app.js'), { contentType: 'text/javascript; charset=utf-8', bytes: Buffer.from('window.loaded = true') })
+  assert.deepEqual(await read('lib/map.png'), { contentType: 'image/png', bytes: texture })
+  assert.equal((await joinCall(f.files.preview(f.project.id, source('demo/main.HTML')))).canReference, false)
+  await assert.rejects(read('lib/large.bin'), { code: 'file-too-large' })
+  await assert.rejects(read('lib/map.png', 'demo/main.txt'), { code: 'file-unsupported' })
+  await assert.rejects(read('lib/map.png', '.hidden/main.htm'), { code: 'file-invalid' })
+  for (const path of ['../lib/app.js', '/lib/app.js', 'a\\b.js', 'a/./b.js', 'node_modules/pkg/app.js',
+    'alias/app.js', '.settings/app.js', 'lib/.hidden.js', 'lib/secrets.js', 'other:app.js', 'lib/app.js?arg=1']) {
+    await assert.rejects(read(path), { code: 'file-invalid' }, path)
+  }
+  for (const path of ['main.htm', 'lib/main.HTML', 'other.html', 'config.json', 'README.md', 'private.pem', 'db.sqlite']) {
+    await assert.rejects(read(path), { code: 'file-unsupported' }, path)
+  }
+  assert.equal(await f.db.read(db => db.get('SELECT COUNT(*) AS n FROM harness_file_snapshots').n), 0)
+})
+
+test('a remote preview rejects malformed bytes, oversized content and unexpected query replies', async t => {
+  const directory = await fs.mkdtemp(join(tmpdir(), 'anybox-preview-wire-'))
+  const root = new Context()
+  t.after(async () => { await root.fiber.dispose(); await fs.rm(directory, { recursive: true, force: true }) })
+  await root.installComponent(createLocalSqliteComponent(join(directory, 'state.sqlite')))
+  root.provide('harness.projects', { requireAvailable: async () => ({ id: 'project', path: directory, computerAttachmentId: 'remote' }) })
+  let reply
+  root.provide('computer.worker', { query: async () => reply })
+  await root.installComponent(createProjectFilesComponent())
+  const files = root.get('harness.project-files')
+  for (reply of [null, { kind: 'read' }, { kind: 'preview-asset', base64: '%%%', byteLength: 0 },
+    { kind: 'preview-asset', base64: 'YQ==', byteLength: 2 },
+    { kind: 'preview-asset', base64: Buffer.alloc(fileLimits.maxSourceBytes + 1).toString('base64'), byteLength: fileLimits.maxSourceBytes + 1 }]) {
+    await assert.rejects(joinCall(files.readPreviewAsset('project', 'index.html', 'texture.png')), { code: 'file-unavailable' })
+  }
 })

@@ -169,7 +169,7 @@
 .run-count { font-size: 10px; color: var(--secondary); border-radius: 3px; padding: 1px 4px; background: #00000008; }
 .run-count-compact { display: none; }
 .notice { flex-shrink: 0; max-height: 25%; overflow: auto; margin: 8px 16px; background: #fff7eb; border: 1px solid #e6d2b5; color: #815728; border-radius: 6px; padding: 10px 12px; font-size: 12px; line-height: 1.5; }
-.pane-notice button { margin-left: 8px; padding: 2px 0; border: 0; background: transparent; color: inherit; font: inherit; text-decoration: underline; text-underline-offset: 3px; }
+.pane-notice button, .file-link-notice button { margin-left: 8px; padding: 2px 0; border: 0; background: transparent; color: inherit; font: inherit; text-decoration: underline; text-underline-offset: 3px; }
 .transcript { --transcript-gap: 20px; flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain; scrollbar-gutter: stable both-edges; padding: 24px var(--gutter) 32px; display: flex; flex-direction: column; gap: var(--transcript-gap); width: 100%; }
 .transcript>* { flex-shrink: 0; width: 100%; max-width: var(--reading-width); margin-left: auto; margin-right: auto; }
 .transcript-navigation { position: relative; flex: 0 0 0; align-self: center; z-index: 1; }
@@ -906,7 +906,10 @@ details[open] > .environment-summary > .environment-chevron { transform: rotate(
 .markdown-content blockquote { margin: 1em 0; padding: .1em 0 .1em 1em; border-left: 3px solid var(--line-strong); color: var(--secondary); }
 .markdown-content blockquote > :last-child { margin-bottom: 0; }
 .markdown-content hr { margin: 1.2em 0; border: 0; border-top: 1px solid var(--line-strong); }
-.markdown-content a { color: #416698; text-decoration: underline; text-underline-offset: 2px; }
+.markdown-content .markdown-project-file { appearance: none; border: 0; padding: 0; background: none; font: inherit; cursor: pointer; text-align: inherit; overflow-wrap: anywhere; }
+.markdown-content .markdown-project-file:hover { color: var(--text); }
+.markdown-content .markdown-project-file:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; border-radius: 3px; }
+.markdown-content .markdown-project-file, .markdown-content a { color: #416698; text-decoration: underline; text-underline-offset: 2px; }
 .markdown-content code { font: .88em/1.6 "IBM Plex Mono", SFMono-Regular, Consolas, monospace; padding: .12em .35em; border-radius: 3px; background: #00000007; white-space: break-spaces; }
 .markdown-code-block { margin: 1em 0; min-width: 0; max-width: 100%; border: 1px solid var(--line-strong); border-radius: 6px; overflow: hidden; background: #00000003; }
 .markdown-code-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 30px; padding: 4px 12px; border-bottom: 1px solid var(--line); font-size: 11px; color: var(--secondary); }
@@ -1266,4 +1269,14 @@ details[open] > .environment-summary > .environment-chevron { transform: rotate(
 .pane-heading>.pane-window-drag { display: block; align-self: stretch; flex: 1 0 32px; cursor: default; }
 .pane-heading>.pane-window-drag { margin-inline: calc(0px - var(--heading-gap)); }
 .pane-heading>.pane-title { flex: 0 1 auto; }
+}
+
+@scope ([data-app-id="agent"]) {
+.file-html-modes { display: inline-flex; flex-shrink: 0; align-items: center; padding: 2px; border: 1px solid var(--line); border-radius: 6px; background: var(--sidebar); }
+.file-html-modes button { padding: 4px 9px; border: 0; border-radius: 4px; background: transparent; color: var(--secondary); font-size: 11px; }
+.file-html-modes button:hover { color: var(--text); }
+.file-html-modes button[aria-pressed="true"] { color: var(--text); background: var(--canvas); box-shadow: 0 1px 3px #0002; }
+.file-html-frame { display: block; flex: 1; width: 100%; min-height: 0; border: 0; border-top: 1px solid var(--line); background: white; color-scheme: light; }
+.file-preview-body.file-html-expanded { position: fixed; inset: 0; width: 100%; height: 100%; box-sizing: border-box; padding: 0; margin: 0; border: 0; background: var(--canvas); color: var(--text); }
+.file-html-expanded .file-preview-toolbar { padding-left: max(12px, var(--anybox-window-controls-width, 0px)); }
 }

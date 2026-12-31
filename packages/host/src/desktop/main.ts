@@ -16,7 +16,7 @@ app.setName('Anybox')
 const hostSmoke = process.argv.includes('--host-smoke')
 if (hostSmoke && !process.env.ANYBOX_DESKTOP_USER_DATA) throw new Error('Host smoke requires an explicit isolated ANYBOX_DESKTOP_USER_DATA directory')
 protocol.registerSchemesAsPrivileged([{ scheme: 'anybox-app', privileges: {
-  standard: true, secure: true, supportFetchAPI: true, stream: true, bypassCSP: false, allowServiceWorkers: false,
+  standard: true, secure: true, supportFetchAPI: true, corsEnabled: true, stream: true, bypassCSP: false, allowServiceWorkers: false,
 } }])
 if (process.env.ANYBOX_DESKTOP_USER_DATA) app.setPath('userData', resolve(process.env.ANYBOX_DESKTOP_USER_DATA))
 else app.setPath('userData', join(app.getPath('appData'), app.isPackaged ? 'Anybox Host' : 'Anybox Host Development'))

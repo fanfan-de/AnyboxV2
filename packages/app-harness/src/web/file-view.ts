@@ -31,7 +31,7 @@ export function createFileView(compose: HTMLFormElement, input: HTMLTextAreaElem
   const preview = (item: DraftFile, kind: FilePreviewRequest['kind']) => {
     const position = controller.snapshot().position.viewNodeId
     const fragment = kind === 'current' && mention ? { ...mention, text: input.value.slice(mention.start, mention.end) } : undefined
-    open?.({ ref, parentNodeId: position, kind, item, ...(fragment ? { mention: fragment } : {}) })
+    open?.({ ref, parentNodeId: position, kind, item, sourceOnly: true, ...(fragment ? { mention: fragment } : {}) })
     closePicker()
   }
   function choose(path: string) {

@@ -25,7 +25,7 @@ if (smoke && !smokeKeyring) {
 const argument = (name: string) => { const index = process.argv.indexOf(name); return index < 0 ? undefined : process.argv[index + 1] }
 app.setName('Anybox')
 protocol.registerSchemesAsPrivileged([{ scheme: 'anybox-app', privileges: {
-  standard: true, secure: true, supportFetchAPI: true, stream: true, bypassCSP: false, allowServiceWorkers: false,
+  standard: true, secure: true, supportFetchAPI: true, corsEnabled: true, stream: true, bypassCSP: false, allowServiceWorkers: false,
 } }])
 if (smoke) {
   const directory = process.env.ANYBOX_DESKTOP_SMOKE_DIRECTORY ?? argument('--desktop-smoke-directory') ?? await mkdtemp(join(tmpdir(), 'anybox-desktop-smoke-'))

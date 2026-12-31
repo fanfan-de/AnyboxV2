@@ -1,3 +1,4 @@
+import { clientOriginAllowed, isSandboxAsset } from './sandbox-assets.js'
 import { applicationWebImportMap } from './browser-imports.js'
 import { createServer } from 'node:http'
 import { createHash, timingSafeEqual } from 'node:crypto'
@@ -49,13 +50,14 @@ export async function startApplicationHttpServer(options: {
         if (typeof presented !== 'string' || !timingSafeEqual(transportDigest, createHash('sha256').update(presented).digest())) throw failure(403, 'forbidden-transport')
       }
       const method = request.method ?? 'GET'
-      if (!options.access) {
-        if (request.headers.host !== new URL(origin).host) throw failure(403, 'forbidden-host')
-        if (request.headers.origin !== undefined && request.headers.origin !== origin || request.headers['sec-fetch-site'] !== undefined && !['same-origin', 'none'].includes(String(request.headers['sec-fetch-site']))) throw failure(403, 'forbidden-origin')
-        if (method !== 'GET' && method !== 'HEAD' && request.headers.origin !== origin) throw failure(403, 'forbidden-origin')
-      }
       const url = new URL(request.url ?? '/', origin)
       if (url.origin !== origin) throw failure(403, 'forbidden-host')
+      if (!options.access) {
+        if (request.headers.host !== new URL(origin).host) throw failure(403, 'forbidden-host')
+        if (!clientOriginAllowed(method, url.pathname, request.headers, origin)) throw failure(403, 'forbidden-origin')
+        if (isSandboxAsset(method, url.pathname) && (base !== '/api/client/v1' ||
+          options.catalog.route(url.pathname, base)?.application.http?.sandboxAssets !== true)) throw failure(403, 'forbidden-origin')
+      }
       // A unit route carries no device token; the application authenticates the unit itself and never treats it as the owner.
       const unitRoute = options.catalog.route(url.pathname, base)?.selfAuthenticated === true
       let actorId = 'local-web-user'

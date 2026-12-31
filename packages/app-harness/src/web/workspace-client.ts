@@ -187,7 +187,13 @@ export function setupWorkspace(api: Api, messageFor: (error: unknown) => string,
   const sidebarState = createSidebarStateStore(`${layoutKey}.sidebars.v1`, { storage,
     onStorageError: () => showNotice('浏览器无法保存边栏与文件视图位置，当前工作区仍可使用。'),
   })
-  const fileSidebar = createFileSidebar(get('agent--file-sidebar-content'), {
+  const fileContent = get('agent--file-sidebar-content')
+  // A manual file or tab selection supersedes any filename lookup still in flight in chat.
+  fileContent.addEventListener('click', () => {
+    const pane = activePane()
+    if (pane) bundles.get(pane.sessionId)?.view?.deactivate()
+  }, { ...options, capture: true })
+  const fileSidebar = createFileSidebar(fileContent, {
     api, messageFor,
     projectLabel: ref => { const project = projects.find(item => item.id === ref.projectId); return project && [project.harnessName, project.name, projectEnvironmentLabel(project)].filter(Boolean).join(' · ') },
     changed(sessionId, value) {
@@ -266,7 +272,11 @@ export function setupWorkspace(api: Api, messageFor: (error: unknown) => string,
     }
     for (const button of host.querySelectorAll<HTMLButtonElement>('[data-create-session]')) button.disabled = !canCreateSession
     for (const button of host.querySelectorAll<HTMLButtonElement>('[data-add-project]')) button.disabled = addProject.disabled
-    for (const pane of panes(state.root)) bundles.get(pane.sessionId)?.view?.element.classList.toggle('active-pane', pane.id === state.activePaneId)
+    for (const pane of panes(state.root)) {
+      const view = bundles.get(pane.sessionId)?.view
+      if (pane.id !== state.activePaneId && view?.element.classList.contains('active-pane')) view.deactivate()
+      view?.element.classList.toggle('active-pane', pane.id === state.activePaneId)
+    }
     for (const button of projectList.querySelectorAll<HTMLButtonElement>('.session-open')) {
       button.classList.toggle('selected', button.dataset.sessionId === active?.sessionId)
       button.classList.toggle('opened', panes(state.root).some(item => item.sessionId === button.dataset.sessionId))
@@ -801,7 +811,7 @@ export function setupWorkspace(api: Api, messageFor: (error: unknown) => string,
       void imageLeases.refresh(); void fileLeases.refresh(); archivePanel.refresh()
       for (const project of projects) void sessionIndex.load(project.id)
     }
-    if (document.hidden) { dragCleanup?.(); resizeCleanup?.(); for (const bundle of bundles.values()) bundle.view?.closeContextUsage() }
+    if (document.hidden) { dragCleanup?.(); resizeCleanup?.(); for (const bundle of bundles.values()) bundle.view?.deactivate() }
     for (const bundle of bundles.values()) if (bundle.view) void bundle.controller.refresh()
   }, options)
   const unsubscribeModels = models?.subscribe(() => { for (const bundle of bundles.values()) bundle.view?.render() })
@@ -865,7 +875,7 @@ export function setupWorkspace(api: Api, messageFor: (error: unknown) => string,
       applicationActive = active
       sidebarLayout.setActive(active)
       fileSidebar.setVisible(active && !document.hidden && sidebarLayout.rightVisible())
-      if (!active) { workspaceDialogs.close(); sessionMenu.close(); void projectPicker.close(); dragCleanup?.(); resizeCleanup?.(); for (const bundle of bundles.values()) bundle.view?.closeContextUsage(); return }
+      if (!active) { workspaceDialogs.close(); sessionMenu.close(); void projectPicker.close(); dragCleanup?.(); resizeCleanup?.(); for (const bundle of bundles.values()) bundle.view?.deactivate(); return }
       if (disposed) return
       renderLayout()
       for (const bundle of bundles.values()) void bundle.controller.refresh()

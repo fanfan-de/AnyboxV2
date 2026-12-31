@@ -2,7 +2,7 @@
 
 [宿主与客户端模块](README.md)
 
-`packages/app-harness/src/client/gateway.ts` 的 `createClientGatewayComponent({localInstanceId?}, directoryPicker = false)` 创建 Anybox Harness 内部 `client-gateway`，提供 `client.gateway: HarnessGateway`（handle、幂等 close）。inject `client.connections`、`app.activity` 与 `client.computer`；仅本代已取得兼容的可选目录能力时，才由 `directoryPicker: true` 加入 `host.directory-picker`。组件仅在 Anybox Harness 客户端打开时安装，拥有在途连接、上传、SSE 和下载流；常驻监听器及静态页面属于 [Client Shell](client-shell.md)。`client.connections` 是随 Harness 应用启停的私有[连接组件](client-connections.md)，`host.directory-picker` 是由受信组合声明、按实际消费者装配的共享[目录窗口](directory-picker.md)，最后消费者完成清理后才卸载；转发的通用部分（请求绑定校验、租约获取、认证与实例头、重定向与实例不匹配拒绝、双向流管道与超时）是应用私有 `packages/app-harness/src/client/connection-proxy.ts` 的 `forwardConnectionRequest`，网关只保留 Anybox Harness 的白名单、连接管理路由、本机状态与目录窗口。
+`packages/app-harness/src/client/gateway.ts` 的 `createClientGatewayComponent({localInstanceId?}, directoryPicker = false)` 创建 Anybox Harness 内部 `client-gateway`，提供 `client.gateway: HarnessGateway`（handle、幂等 close）。inject `client.connections`、`app.activity` 与 `client.computer`；仅本代已取得兼容的可选目录能力时，才由 `directoryPicker: true` 加入 `host.directory-picker`。组件仅在 Anybox Harness 客户端打开时安装，拥有在途连接、上传、SSE 和下载流；常驻监听器及静态页面属于 [Client Shell](client-shell.md)。`client.connections` 是随 Harness 应用启停的私有[连接组件](client-connections.md)，`host.directory-picker` 是由受信组合声明、按实际消费者装配的共享[目录窗口](directory-picker.md)，最后消费者完成清理后才卸载；转发的通用部分（请求绑定校验、租约获取、认证与实例头、重定向与实例不匹配拒绝、双向流管道与超时）是应用私有 `packages/app-harness/src/client/connection-proxy.ts` 的 `forwardConnectionRequest`，网关还管理 Anybox Harness 的白名单、连接管理路由、本机状态、目录窗口与网页预览授权。
 
 客户端注册声明 required `storage.sqlite@^1.0.0` 与 optional `system.directory-picker@^1.0.0`，应用运行时从冻结的 `ApplicationRuntimeContext.capabilities` 判断本代是否取得目录能力。组件从本轮 `deps` 读取所选服务；缺少、平台不支持或版本冲突时不声明目录依赖，`picker` 保持 undefined，应用内路径流程继续可用。不能因根上存在其他消费者的目录服务而越过本代能力选择，也不能在请求中临时查找另一个版本作为后备。
 
@@ -31,6 +31,14 @@ Effect 停止接收请求，取消网络、上传和流读取并等待实际关�
 图片 `<img>` 无法携带自定义请求头时，仅 GET `/sessions/:id/images/:assetId/content` 可通过 `__anyboxProductId`、`__anyboxInstanceId`、`__anyboxConnectionRevision` 三个保留查询参数携带同样绑定。网关验证完整性和与头的一致性，剥离这些参数，再生成上游产品头；其他路由拒绝这些保留参数。SSE 通过带头的流式 fetch 发起。`tests/products-api.test.mjs` 验证产品来源转发、实例/revision 冲突、查询参数剥离与白名单。
 
 网关通过 Anybox Harness 注册提供 /api/client/v1/apps/agent 下的应用相对路由，旧连接与代理路径是目录别名。handle 等待转发管道真实退出，并响应监听器的关闭信号。上游仍使用相同白名单及兼容执行入口；应用 open/stop/retry 的响应等待上限为 120 秒，普通连接握手 15 秒、活动空闲 35 秒。断连或超时不自动重试已接受控制。
+
+## 网页预览
+
+[预览适配器](../../../packages/app-harness/src/client/html-preview.ts)由网关持有。客户端通过 `POST /api/connections/:connectionId/v1/sessions/:sessionId/project-files/html` 提交项目相对路径。网关核对应用、连接版本和实例，通过[已认证的服务端接口](harness-http.md)读取完整入口。成功后返回 UTF-8 源码和随机预览 ID。首次导航复用同一份入口字节，后续依赖按需读取。网关最多保留 64 个授权，尚未消费的入口合计最多 32 MiB，超出时淘汰最早的授权。
+
+页面从 `GET /api/client/v1/apps/agent/sandbox-assets/:previewId/:path` 加载，授权绑定连接、会话和入口。每次请求复查连接，拒绝重定向、响应实例或 MIME 不符及超限内容。只把[允许的资源路径](../sessions/project-files.md)发给目标，页面查询参数不参与路径解析。网关决定响应头，CSP 沙箱允许脚本，禁止同源身份、嵌套框架、表单和外部网络资源。无凭据的跨源读取仅对不透明来源开放。网关不保存页面历史或凭据副本。
+
+切换或关闭预览时，客户端向原入口追加 `/close` 提交预览 ID，网关回收授权并等待在途读取退出。遗失的授权在 10 分钟后自动回收，之后要加载新资源可点击刷新。网关停止时清空授权、取消请求并等待退出。验证见[网页预览测试](../../../tests/html-preview.test.mjs)。
 
 ## 用户级 Skill 代理
 

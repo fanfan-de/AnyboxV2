@@ -171,6 +171,8 @@ export function createSessionComponent(inputs: RuntimeInputs, agents: readonly A
         onProjectFileTreeRetired: listener => files.onTreeRetired(listener),
         searchProjectFiles: (id, query, signal) => resourceCall(id, signal, async (signal, session) => files.search(session.projectId, query, signal), 'file', false, 'project-read'),
         previewProjectFile: (id, selection, signal) => resourceCall(id, signal, async (signal, session) => files.preview(session.projectId, selection, signal), 'file', false, 'project-read'),
+        readPreviewAsset: (id, entry, asset, signal) => resourceCall(id, signal, async (signal, session) =>
+          files.readPreviewAsset(session.projectId, entry, asset, signal), 'file', false, 'project-read'),
         prepareProjectFiles: (id, key, selections, signal) => resourceCall(id, signal, async (signal, session) => files.prepare(id, session.projectId, key, selections, signal), 'file', true),
         getFileSnapshot: (id, snapshotId, signal) => resourceCall(id, signal, async signal => {
           const call = files.read(id, [snapshotId], signal)

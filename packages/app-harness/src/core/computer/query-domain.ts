@@ -15,11 +15,13 @@ export type ComputerQuery =
   | { readonly kind: 'stat'; readonly path: string }
   | { readonly kind: 'list'; readonly root: string; readonly path: string }
   | { readonly kind: 'search'; readonly root: string; readonly query: string }
+  | { readonly kind: 'preview-asset'; readonly root: string; readonly entryPath: string; readonly assetPath: string }
   | { readonly kind: 'read'; readonly root: string; readonly path: string; readonly range?: FileRange }
 export type ComputerQueryResult =
   | { readonly kind: 'stat'; readonly directory: boolean; readonly canonical: string | null }
   | { readonly kind: 'list'; readonly entries: readonly FileTreeEntry[]; readonly identity: string; readonly truncated: boolean }
   | { readonly kind: 'search'; readonly search: FileSearch }
+  | { readonly kind: 'preview-asset'; readonly byteLength: number; readonly base64: string }
   | { readonly kind: 'read'; readonly preview: FilePreview }
 
 function absolute(value: unknown): string {
@@ -37,6 +39,10 @@ export function validateComputerQuery(value: unknown): ComputerQuery {
       only('kind', 'root', 'query')
       if (typeof query.query !== 'string' || query.query.length > 4096 || query.query.includes('\0')) throw fileError('file-invalid')
       return Object.freeze({ kind: 'search', root: absolute(query.root), query: query.query })
+    }
+    case 'preview-asset': {
+      only('kind', 'root', 'entryPath', 'assetPath')
+      return Object.freeze({ kind: 'preview-asset', root: absolute(query.root), entryPath: validateFilePath(query.entryPath), assetPath: validateFilePath(query.assetPath) })
     }
     case 'read': {
       only('kind', 'root', 'path', 'range')

@@ -12,6 +12,8 @@
 
 桌面客户端额外配置私有 `transportSecret` 时，监听器先以常量时间摘要比较校验 `X-Anybox-Desktop-Transport`，再执行原 Host/Origin 及目录规则。校验覆盖静态资源和全部 API，不能以回环地址替代桥接授权；凭证由桌面受信进程在转发时添加，页面脚本不持有它。执行端访问令牌与此传输凭证的职责和归属独立，普通 Web 监听行为不变。
 
+客户端应用可通过 `http.sandboxAssets: true` 为隔离页面声明只读资源。只有规范的 `GET /api/client/v1/apps/:appId/sandbox-assets/:uuid/…` 允许不透明来源或省略 Origin 的跨站子资源请求，应用必须逐次验证临时授权。托管角色代理与桌面协议桥沿用同一地址规则。桌面子框架只能请求该通道，不能借用主页面身份访问普通 API。Host、传输凭证和应用准入继续生效。见[客户端网关](client-gateway.md#网页预览)。
+
 ApplicationHttpContext 提供 appId、actorId、signal 和 retainUntil。handle Promise 代表请求/流实际退出；finally 等待 retainUntil 保留操作退出后释放租约和 HTTP 任务。监听器关闭会等待这些已受理任务，宿主必须与根资源取消同时排空。GET 是可取消观察，写入默认为阻塞活动。资源或 SSE 应响应 signal 并等待实际退出。接口说明见 `packages/application-api/src/node.ts`，目录校验位于 host 的 `applications/registration.ts`。
 
 close 同步停止 HTTP 准入、发送关闭信号并取消未完成请求体，等待已接受处理完成和 socket 释放；已接受普通写入可完成响应。令牌撤销关闭其活动响应。应用业务取消、DTO 和通知属于应用适配器。Effect 调用同一 close 并报告故障；宿主聚合 HTTP 与 Nya 清理错误。
@@ -43,6 +45,12 @@ close 同步停止 HTTP 准入、发送关闭信号并取消未完成请求体�
 切换管理对象时只替换服务设置页。每次装配把请求固定到该连接、实例和修订，旧读取取消后不能更新新页面，已提交写入等待实际退出。切换前检查将被替换的表单，包括隐藏分类。未保存的修改或进行中的操作会阻止切换并定位到原表单。关闭后保留非秘密草稿。界面重建时按连接 ID 和实例 ID 恢复原设置页。原连接已移除时返回连接管理。
 
 [Skill 管理和选择器](../../../packages/app-harness/src/web/skills-client.ts)分别使用设置选中的服务和会话所在的连接。未保存编辑或正在提交会阻止服务切换。消息开头输入 `/` 打开选择器，方向键选择，Enter 或 Tab 插入，Esc 关闭。它使用普通草稿文本，命令匹配见 [Run 准入](../execution/run.md#用户级-skill)。分支切换和面板卸载时清除旧候选并取消读取。内置 [Skill 工具](../execution/run-runtime.md#用户级-skill)在轨迹中显示目标名称或失败原因，同名环境工具沿用原展示逻辑。[前端测试](../../../tests/harness-skills-web.test.mjs)覆盖编辑、冲突、操作退出和选择器。
+
+## HTML 文件预览
+
+对话与轨迹的 Markdown 支持点击行内代码里的项目文件名及相对文件链接。点击 `demo.html` 时按当前会话搜索，只有完整搜索中唯一同名的文件会打开。重名或搜索不完整时提示使用文件树。`./demo.html` 与 `src/demo.html` 直接按项目相对路径打开，`?psy=1` 和片段只传给页面。代码块与消息中的原始 HTML 不执行。
+
+点击项目目录或对话中的当前 HTML 文件，会在右侧文件标签中打开隔离的网页。可切换完整源码、刷新和在窗口内全屏，按 Esc 或点退出全屏返回。普通会话更新保留运行中的页面。切换标签、切到源码、隐藏或关闭侧栏时销毁页面，释放[临时资源授权](client-gateway.md#网页预览)。布局只保存原有文件描述，恢复布局、选择引用、查看行范围与历史快照不会自动运行脚本。源码引用仍按已有的[文件范围和大小限制](../sessions/project-files.md)处理。
 
 ## 项目与会话工作区
 

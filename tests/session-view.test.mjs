@@ -147,7 +147,7 @@ const traceRun = (id, status = 'completed', extra = {}) => ({ ...run(id, status)
 const modelStarted = (id, seconds) => ({ kind: 'operation-started', operationId: id, operationKind: 'model', at: traceAt(seconds) })
 const operationObserved = (id, seconds) => ({ kind: 'operation-observed', operationId: id, at: traceAt(seconds) })
 
-function fixture(t, { runs = [run('first')], position = {}, initialScroll = { dialogue: 0 }, path, models, readHistory, personal = false } = {}) {
+function fixture(t, { runs = [run('first')], position = {}, initialScroll = { dialogue: 0 }, path, models, readHistory, personal = false, searchFiles, openFile } = {}) {
   const previous = globalThis.document, document = documentFixture(), calls = []
   globalThis.document = document
   const state = { session: { id: 'session', projectId: 'project', agentId: 'assistant', protocolId: 'chat-completions', historyMode: 'native-local-v1' },
@@ -157,7 +157,7 @@ function fixture(t, { runs = [run('first')], position = {}, initialScroll = { di
   let panel
   const changed = () => panel?.render()
   const controller = {
-    readHistory,
+    readHistory, searchFiles, fileMessage: error => error.message,
     snapshot: () => ({ ...state, run: state.runs.find(item => item.id === state.position.focusedRunId) }),
     setViewMode(mode) { calls.push(['mode', mode]); state.position = { ...state.position, viewMode: mode }; changed() },
     navigate(id, ...draft) { calls.push(['navigate', id, ...draft]); state.position = { viewNodeId: id, viewMode: 'dialogue' }; changed(); return Promise.resolve() },
@@ -179,7 +179,7 @@ function fixture(t, { runs = [run('first')], position = {}, initialScroll = { di
   const mount = (scroll, id = 'session') => {
     const pane = { id, sessionId: 'session', projectId: 'project' }
     panel = personal ? createPersonalSessionPanel({ ...pane, continuous: true }, controller, () => {}, scroll, models)
-      : createSessionPanel(pane, 'Project', controller, () => {}, () => {}, scroll, models)
+      : createSessionPanel(pane, 'Project', controller, () => {}, () => {}, scroll, models, undefined, openFile)
     document.body.append(panel.element); panel.render()
     return panel
   }
@@ -381,6 +381,88 @@ test('Markdown displays HTML literally and never loads remote images or unsafe l
   assert.equal(links[0].textContent, 'safe'); assert.equal(links[0].title, 'Safe')
   assert.match(links[1].textContent, /diagram/); assert.match(content.textContent, /leak/)
   assert.ok(links.every(link => link.target === '_blank' && /noopener/.test(link.rel) && /noreferrer/.test(link.rel)))
+})
+
+test('Markdown file buttons leave commands, external links, unsafe paths and code blocks alone', t => {
+  const source = [
+    '`psychedelic.html` `./demo.html` `libs/foo.js` `shanghai.html?psy=1#scene`',
+    '[**查看** `report.html`](./docs/my%20report.html?mode=2) [读文档][note]',
+    '[`site.html`](https://example.test/site.html) [`unsafe.html`](javascript:evil)',
+    '`https://example.test/app.html` `node index.js` `../demo.html` `/tmp/demo.html` `foo().js` `x = y.js` `x.y` `me@site.js`',
+    '[bad](%2e%2e/demo.html) [device](file:///tmp/demo.html) [bad](//host/demo.html)',
+    '```\nexample.html\n```', '[note]: docs/README.md',
+  ].join('\n\n')
+  const content = markdownFixture(t, source)
+  const buttons = content.querySelectorAll('button[data-project-file]')
+  assert.deepEqual(buttons.map(button => button.dataset.projectFile),
+    ['psychedelic.html', 'demo.html', 'libs/foo.js', 'shanghai.html', 'docs/my report.html', 'docs/README.md'])
+  assert.deepEqual(buttons.filter(button => button.dataset.fileByName).map(button => button.dataset.projectFile), ['psychedelic.html', 'shanghai.html'])
+  assert.deepEqual(buttons.filter(button => button.dataset.fileQuery).map(button => button.dataset.fileQuery), ['?psy=1#scene', '?mode=2'])
+  assert.equal(buttons[4].querySelector('strong').textContent, '查看')
+  assert.equal(content.querySelectorAll('button button, a button, button a').length, 0)
+  assert.equal(content.querySelector('a').href, 'https://example.test/site.html')
+})
+
+test('chat file clicks open only the matching current project file and preserve HTML parameters separately', async t => {
+  const requests = [], searched = []
+  const f = fixture(t, { openFile: value => requests.push(value), searchFiles: async query => {
+    searched.push(query)
+    return { paths: ['examples/shanghai.html', 'shanghai.html.bak', 'docs/shanghai.html/notes.md'], incomplete: false }
+  } })
+  f.state.views.set('first', projection('first', '`shanghai.html?psy=1` [源码](libs/three.min.js) `./demo.html`', 'committed', 2))
+  f.panel.render()
+  assert.equal(searched.length, 0)
+  f.find('[data-project-file="shanghai.html"] code').click()
+  await Promise.resolve()
+  f.find('[data-project-file="libs/three.min.js"]').click()
+  f.find('[data-project-file="demo.html"]').click()
+  assert.deepEqual(searched, ['shanghai.html'])
+  assert.deepEqual(requests.map(request => [request.item.selection.path, request.query]),
+    [['examples/shanghai.html', '?psy=1'], ['libs/three.min.js', undefined], ['demo.html', undefined]])
+  for (const request of requests) {
+    assert.equal(request.ref.sessionId, 'session'); assert.equal(request.ref.projectId, 'project')
+    assert.equal(request.kind, 'current'); assert.equal(request.parentNodeId, 'node-first')
+    assert.equal(request.item.selection.kind, 'project-file')
+  }
+})
+
+test('ambiguous, missing and incomplete chat filename searches explain why no file was opened', async t => {
+  let result
+  const requests = []
+  const f = fixture(t, { openFile: value => requests.push(value), searchFiles: async () => result })
+  f.state.views.set('first', projection('first', '`demo.html`', 'committed', 2)); f.panel.render()
+  const notice = f.find('.file-link-notice')
+  for (const [paths, incomplete, expected] of [
+    [['a/demo.html', 'b/demo.html'], false, /多个同名/],
+    [['a/demo.html'], true, /未能搜索整个项目/],
+    [['demo.html.bak'], false, /找不到/],
+  ]) {
+    result = { paths, incomplete }
+    f.find('[data-project-file="demo.html"]').click()
+    await Promise.resolve()
+    assert.equal(notice.hidden, false); assert.match(notice.textContent, expected)
+    notice.querySelector('button').click(); assert.equal(notice.hidden, true)
+  }
+  assert.equal(requests.length, 0)
+})
+
+test('a late filename lookup cannot override the next file, refocus a different pane or reopen a disposed view', async t => {
+  const requests = [], pending = []
+  const f = fixture(t, { openFile: value => requests.push(value), searchFiles: (_, signal) =>
+    new Promise(resolve => pending.push({ signal, resolve })) })
+  f.state.views.set('first', projection('first', '`demo.html` `./next.html`', 'committed', 2)); f.panel.render()
+  const file = f.find('[data-project-file="demo.html"]')
+  file.click(); file.click(); f.find('[data-project-file="next.html"]').click()
+  file.click(); f.panel.deactivate()
+  file.click(); f.history().click(); f.dialogue().click()
+  file.click(); f.panel.dispose()
+  assert.equal(pending.length, 4)
+  for (const { signal, resolve } of pending) {
+    assert.equal(signal.aborted, true)
+    resolve({ paths: ['demo.html'], incomplete: false })
+  }
+  await Promise.resolve()
+  assert.deepEqual(requests.map(request => request.item.selection.path), ['next.html'])
 })
 
 test('Markdown falls back to the complete literal source for too many nodes or oversized content', t => {

@@ -16,7 +16,7 @@ async function checkedPath(root: string, path: string): Promise<string> {
   if (!rel || rel === '..' || rel.startsWith(`..${process.platform === 'win32' ? '\\' : '/'}`) || isAbsolute(rel)) throw fileError('file-invalid')
   return current
 }
-export async function readProjectFile(root: string, path: string, range: FileRange | undefined, signal: AbortSignal): Promise<FilePreview> {
+export async function readProjectBytes(root: string, path: string, signal: AbortSignal): Promise<Buffer> {
   signal.throwIfAborted()
   const target = await checkedPath(root, path)
   signal.throwIfAborted()
@@ -39,25 +39,29 @@ export async function readProjectFile(root: string, path: string, range: FileRan
     const current = await lstat(target, { bigint: true })
     if ([after, current].some(info => !info.isFile() || info.dev !== before.dev || info.ino !== before.ino ||
       info.size !== before.size || info.mtimeNs !== before.mtimeNs || info.ctimeNs !== before.ctimeNs) || BigInt(length) !== before.size) throw fileError('file-changed')
-    let text: string
-    try { text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(Buffer.concat(chunks, length)) }
-    catch { throw fileError('file-unsupported') }
-    if (/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(text)) throw fileError('file-unsupported')
-    const selected = selectFileText(text, range), byteLength = Buffer.byteLength(selected.text)
-    const canReference = byteLength <= fileLimits.maxBytes
-    // Preview may be bounded, but its explicit failure state prevents submitting that prefix.
-    let preview = selected.text
-    if (!canReference) {
-      const bytes = Buffer.from(preview)
-      let end = fileLimits.maxBytes
-      while (end > 0 && (bytes[end] & 0xc0) === 0x80) end--
-      preview = bytes.subarray(0, end).toString('utf8')
-    }
-    return { path, text: preview, byteLength, totalLines: selected.totalLines, actualRange: selected.actualRange,
-      sourceByteLength: length, canReference, ...(!canReference ? { reason: 'file-too-large' as const } : {}) }
+    return Buffer.concat(chunks, length)
   } finally {
     try { await handle.close() } catch { throw fileError('file-cleanup-failed') }
   }
+}
+export async function readProjectFile(root: string, path: string, range: FileRange | undefined, signal: AbortSignal): Promise<FilePreview> {
+  const bytes = await readProjectBytes(root, path, signal)
+  let text: string
+  try { text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes) }
+  catch { throw fileError('file-unsupported') }
+  if (/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(text)) throw fileError('file-unsupported')
+  const selected = selectFileText(text, range), byteLength = Buffer.byteLength(selected.text)
+  const canReference = byteLength <= fileLimits.maxBytes
+  // Preview may be bounded, but its explicit failure state prevents submitting that prefix.
+  let preview = selected.text
+  if (!canReference) {
+    const bytes = Buffer.from(preview)
+    let end = fileLimits.maxBytes
+    while (end > 0 && (bytes[end] & 0xc0) === 0x80) end--
+    preview = bytes.subarray(0, end).toString('utf8')
+  }
+  return { path, text: preview, byteLength, totalLines: selected.totalLines, actualRange: selected.actualRange,
+    sourceByteLength: bytes.length, canReference, ...(!canReference ? { reason: 'file-too-large' as const } : {}) }
 }
 export async function searchProjectFiles(root: string, query: string, signal: AbortSignal): Promise<FileSearch> {
   const pending = [''], paths: string[] = [], started = performance.now()

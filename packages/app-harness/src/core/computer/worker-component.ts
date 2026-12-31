@@ -8,7 +8,8 @@ import { randomUUID } from 'node:crypto'
 import { isAbsolute } from 'node:path'
 import { realpath, stat } from 'node:fs/promises'
 import { createDirectoryIdentityCheck } from '../platform/path-identity.js'
-import { readProjectFile, searchProjectFiles } from '../project-files/filesystem.js'
+import { resolvePreviewAsset } from '../project-files/preview-asset.js'
+import { readProjectBytes, readProjectFile, searchProjectFiles } from '../project-files/filesystem.js'
 import { listProjectDirectory } from '../project-files/tree-access.js'
 import { fileTreeLimits } from '../project-files/domain.js'
 import { ceilingPermitsRoot, queryRoot, validateComputerQuery } from './query-domain.js'
@@ -445,6 +446,13 @@ export function createComputerWorkerExecutorComponent(identity: { readonly worke
               }
               case 'list': result = { kind: 'list', ...await listProjectDirectory(canonical, query.path, fileTreeLimits.scanEntries, signal) }; break
               case 'search': result = { kind: 'search', search: await searchProjectFiles(canonical, query.query, signal) }; break
+              case 'preview-asset': {
+                const { path } = resolvePreviewAsset(query.entryPath, query.assetPath)
+                const bytes = await readProjectBytes(canonical, path, signal)
+                signal.throwIfAborted()
+                result = { kind: 'preview-asset', byteLength: bytes.length, base64: bytes.toString('base64') }
+                break
+              }
               case 'read': result = { kind: 'read', preview: await readProjectFile(canonical, query.path, query.range, signal) }; break
             }
             signal.throwIfAborted()

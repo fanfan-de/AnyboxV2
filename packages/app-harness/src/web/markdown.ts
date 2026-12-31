@@ -1,10 +1,40 @@
 import type { RootContent, Root, Definition } from 'mdast'
 import type { ProtocolCitation } from '../core/view/types.js'
 import { safeSourceUrl } from '../core/view/decode.js'
+import { validateFilePath } from '../core/project-files/domain.js'
 import { parseMarkdown } from './vendor/markdown-parser.js'
 
 type MarkdownNode = Root | RootContent
 interface CitationMark { readonly citation: ProtocolCitation; readonly index: number }
+
+/** Only explicit paths and file-shaped code spans are candidates. Never probe the project while rendering. */
+function projectFileTarget(value: string, markdownLink: boolean) {
+  if (value.length > 4096 || /[\x00-\x1f\x7f\\]/.test(value)) return
+  const boundary = value.search(/[?#]/)
+  const raw = boundary < 0 ? value : value.slice(0, boundary), query = value.slice(raw.length)
+  if (query && (!/\.html?$/i.test(raw) || /[\s<>"'`]/.test(query))) return
+  try {
+    const decoded = markdownLink ? decodeURIComponent(raw) : raw
+    if (!markdownLink && /\s/.test(decoded) && !decoded.startsWith('./')) return
+    const path = validateFilePath(decoded.replace(/^\.\//, ''))
+    if (path.split('/').some(segment => !/^[\p{L}\p{N}_-][\p{L}\p{M}\p{N}_. -]*$/u.test(segment))) return
+    if (!/\.(?:html?|[cm]?[jt]sx?|css|scss|less|jsonc?|mdx?|txt|xml|ya?ml|toml|py|rb|go|rs|swift|java|kt|[ch](?:pp)?|cs|php|sh|sql|vue|svelte|glsl|frag|vert)$/i.test(path)) return
+    return { path, query, byName: !decoded.includes('/') }
+  } catch { return }
+}
+
+function projectFileButton(value: string, markdownLink = false): HTMLButtonElement | undefined {
+  const target = projectFileTarget(value, markdownLink)
+  if (!target) return
+  const { path, query, byName } = target
+  const button = document.createElement('button')
+  button.type = 'button'; button.className = 'markdown-project-file'
+  button.dataset.projectFile = path
+  if (byName) button.dataset.fileByName = 'true'
+  if (query) button.dataset.fileQuery = query
+  button.title = `在侧栏打开当前项目文件 ${path}${query}`
+  return button
+}
 
 /** Parse whole replacement frames; only fixed DOM tags ever reach the document. */
 export function renderMarkdown(source: string, citations: readonly ProtocolCitation[] = []): HTMLElement {
@@ -60,13 +90,14 @@ export function renderMarkdown(source: string, citations: readonly ProtocolCitat
     return link
   }
   let renderedNodes = 0
-  const render = (node: MarkdownNode, depth = 0): Node[] => {
+  const render = (node: MarkdownNode, depth = 0, insideLink = false): Node[] => {
     if (++renderedNodes > 20_000) throw new RangeError('Markdown node limit')
     const attached = [...marks.get(node) ?? []].sort((a, b) => a.citation.end - b.citation.end || a.index - b.index)
     const finish = (...nodes: Node[]): Node[] => [...nodes, ...attached.map(citationNode)]
     const literal = (value: string): Node[] => finish(document.createTextNode(value))
     if (depth > 64) return literal(source.slice(node.position?.start.offset, node.position?.end.offset))
-    const children = (): Node[] => 'children' in node ? node.children.flatMap(child => render(child, depth + 1)) : []
+    const children = (): Node[] => 'children' in node ? node.children.flatMap(child =>
+      render(child, depth + 1, insideLink || node.type === 'link' || node.type === 'linkReference')) : []
     const wrap = (tag: string): Node[] => {
       const element = document.createElement(tag); element.append(...children()); return finish(element)
     }
@@ -93,7 +124,10 @@ export function renderMarkdown(source: string, citations: readonly ProtocolCitat
       case 'break': return finish(document.createElement('br'))
       case 'thematicBreak': return finish(document.createElement('hr'))
       case 'inlineCode': {
-        const code = document.createElement('code'); code.textContent = node.value; return finish(code)
+        const code = document.createElement('code'); code.textContent = node.value
+        const link = !insideLink && projectFileButton(node.value)
+        if (!link) return finish(code)
+        link.append(code); return finish(link)
       }
       case 'code': {
         const block = document.createElement('div'), bar = document.createElement('div')
@@ -130,20 +164,17 @@ export function renderMarkdown(source: string, citations: readonly ProtocolCitat
         }
         item.append(...children()); return finish(item)
       }
-      case 'link': {
-        const link = externalLink(node.url, node.title)
-        if (!link) return finish(...children())
-        link.append(...children()); return finish(link)
-      }
+      case 'link':
       case 'linkReference': {
-        const definition = definitions.get(node.identifier), link = definition && externalLink(definition.url, definition.title)
+        const definition = node.type === 'link' ? node : definitions.get(node.identifier)
+        const link = !insideLink && definition && (externalLink(definition.url, definition.title) ?? projectFileButton(definition.url, true))
         if (!link) return finish(...children())
         link.append(...children()); return finish(link)
       }
       case 'image':
       case 'imageReference': {
         const definition = node.type === 'imageReference' ? definitions.get(node.identifier) : node
-        const link = definition && externalLink(definition.url, definition.title)
+        const link = !insideLink && definition && externalLink(definition.url, definition.title)
         const label = `[图片：${node.alt || '查看图片'}]`
         if (!link) return literal(label)
         link.textContent = label; link.className = 'markdown-image-link'; return finish(link)

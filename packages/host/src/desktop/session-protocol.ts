@@ -1,4 +1,5 @@
 import type { Session } from 'electron'
+import { isSandboxAsset } from '../sandbox-assets.js'
 import { isDesktopUrl } from './protocol.js'
 import type { DesktopProtocolRequest } from './protocol.js'
 
@@ -12,6 +13,8 @@ export function installDesktopSessionProtocol(desktopSession: Session, ownerId: 
   desktopSession.webRequest.onBeforeSendHeaders(filter, (details, callback) => {
     const owner = ownerId()
     if (owner === undefined || !isDesktopUrl(details.url) || details.webContentsId !== owner) { callback({ cancel: true }); return }
+    // A child frame must never acquire the main page's trusted transport identity.
+    if (details.frame?.parent && !isSandboxAsset(details.method, new URL(details.url).pathname)) { callback({ cancel: true }); return }
     const headers = { ...details.requestHeaders }
     for (const key of Object.keys(headers)) if (key.toLowerCase() === correlationHeader.toLowerCase()) delete headers[key]
     headers[correlationHeader] = String(details.id)

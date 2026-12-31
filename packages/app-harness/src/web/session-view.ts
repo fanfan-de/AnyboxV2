@@ -32,7 +32,7 @@ export interface SessionPanel {
   captureScroll(): SessionScrollPosition
   restoreScroll(position: SessionScrollPosition): void
   resizeInput(): void
-  closeContextUsage(): void
+  deactivate(): void
   dispose(): SessionScrollPosition
 }
 
@@ -126,6 +126,7 @@ export function createSessionPanel(pane: Pane, projectName: string, controller: 
     <aside class="conversation-tree-panel" aria-label="分支总览" hidden inert></aside>
     <div class="archive-banner" hidden><span>此会话已归档，仅供查看。</span><button type="button" data-restore-session>恢复会话</button></div>
     <div class="pane-notice notice" role="alert" hidden></div>
+    <div class="file-link-notice notice" role="status" hidden><span></span> <button type="button">关闭</button></div>
     <div class="transcript" role="log" aria-label="对话内容" aria-live="polite" tabindex="0" hidden></div>
     <div class="transcript-navigation"><button type="button" class="follow-latest" aria-label="回到底部" title="回到底部" hidden>
       <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14m-6-6 6 6 6-6"/></svg>
@@ -355,9 +356,49 @@ export function createSessionPanel(pane: Pane, projectName: string, controller: 
   }
   const imagePicker = get<HTMLInputElement>('.image-picker'), imageList = get<HTMLElement>('.composer-images')
   const attachImages = get<HTMLButtonElement>('.attach-images')
-  const fileView = createFileView(compose, messageInput, controller, pane, openFile)
+  const fileNotice = get<HTMLElement>('.file-link-notice')
+  let fileSearch: AbortController | undefined
+  const cancelFileLink = () => {
+    fileSearch?.abort(); fileSearch = undefined
+    fileNotice.hidden = true
+  }
+  fileNotice.querySelector('button')!.addEventListener('click', cancelFileLink, options)
+  const showFileError = (message: string) => {
+    fileNotice.querySelector('span')!.textContent = message
+    fileNotice.hidden = false
+  }
+  const openProjectFile = async (button: HTMLButtonElement) => {
+    if (button.getAttribute('aria-busy') === 'true') return
+    cancelFileLink()
+    const { projectFile, fileByName, fileQuery } = button.dataset
+    if (!openFile || !projectFile) return
+    const parentNodeId = controller.snapshot().position.viewNodeId
+    let path = projectFile
+    if (fileByName) {
+      const search = new AbortController()
+      fileSearch = search; button.setAttribute('aria-busy', 'true')
+      search.signal.addEventListener('abort', () => button.removeAttribute('aria-busy'), { once: true })
+      try {
+        const result = await controller.searchFiles(projectFile, search.signal)
+        if (search.signal.aborted) return
+        const matches = result.paths.filter(candidate => candidate.split('/').at(-1) === projectFile)
+        if (matches.length > 1) return showFileError(`项目中有多个同名文件“${projectFile}”，请从项目文件侧栏选择。`)
+        if (result.incomplete) return showFileError(`未能搜索整个项目，无法确认“${projectFile}”的路径。请从项目文件侧栏选择。`)
+        if (!matches[0]) return showFileError(`当前项目中找不到“${projectFile}”。`)
+        path = matches[0]
+      } catch (error) {
+        if (!search.signal.aborted) showFileError(controller.fileMessage(error))
+        return
+      } finally {
+        if (fileSearch === search) { fileSearch = undefined; button.removeAttribute('aria-busy') }
+      }
+    }
+    openFile({ ref: pane, parentNodeId, kind: 'current', item: { id: crypto.randomUUID(), selection: { kind: 'project-file', path } },
+      ...(fileQuery ? { query: fileQuery } : {}) })
+  }
+  const fileView = createFileView(compose, messageInput, controller, pane, openFile && (request => { cancelFileLink(); openFile(request) }))
   const skillPicker = skillsApi && createSkillPicker(skillsApi, messageInput)
-  let skillParent = controller.snapshot().position.viewNodeId
+  let viewedNodeId = controller.snapshot().position.viewNodeId
   let imageListKey = ''
   attachImages.addEventListener('click', () => imagePicker.click(), options)
   imagePicker.addEventListener('change', () => { controller.addImages(Array.from(imagePicker.files ?? [])); imagePicker.value = '' }, options)
@@ -452,6 +493,8 @@ export function createSessionPanel(pane: Pane, projectName: string, controller: 
   const contentAction = (event: MouseEvent): void => {
     const button = (event.target as HTMLElement).closest<HTMLButtonElement>('button')
     if (!button) return
+    if (button.dataset.projectFile) { void openProjectFile(button); return }
+    if (event.currentTarget === runHistory) return
     if (button.classList.contains('native-activity-issue')) {
       // The activity just focused and scrolled to the matching tool. Retain that position if
       // a new frame or history read arrives before the browser delivers the scroll event.
@@ -492,7 +535,7 @@ export function createSessionPanel(pane: Pane, projectName: string, controller: 
     if (node && !controller.snapshot().session?.archivedAt && controller.snapshot().session?.historyMode !== 'dialogue-v1' && data.editNode) void controller.navigate(node.parentId, node.input, node.images, node.files).then(() => messageInput.focus())
     if (node && data.regenerateNode) void controller.regenerate(node)
   }
-  for (const container of [transcript, notice]) container.addEventListener('click', contentAction, options)
+  for (const container of [transcript, runHistory, notice]) container.addEventListener('click', contentAction, options)
   const trajectory = createTrajectoryView(runHistory, {
     viewport: ids => controller.setTraceViewport(ids), search: query => controller.setTraceSearch(query),
     retry: id => controller.retryTrace(id), answer: id => { selectMode('dialogue'); void controller.navigate(id) },
@@ -531,7 +574,7 @@ function messageElement(role: 'user' | 'assistant', content: string, isPending =
   const panel: SessionPanel = {
     element,
     resizeInput,
-    closeContextUsage() { usageView.close(); modelPicker.close() },
+    deactivate() { cancelFileLink(); usageView.close(); modelPicker.close() },
     captureScroll() {
       captureDialogue()
       if (runsScrollReady && measurable(traceScroll)) savedScroll.runs = traceScroll.scrollTop
@@ -567,7 +610,9 @@ function messageElement(role: 'user' | 'assistant', content: string, isPending =
       workspaceLabel.title = bindings.map(item => `${item.name} · ${item.path}`).join('\n')
       const compaction = contextCompactionAction(state)
       usageView.render(contextUsage(state, models?.snapshot().models), compaction)
-      visibleMode = state.position.viewMode === 'runs' ? 'runs' : 'dialogue'
+      const nextMode = state.position.viewMode === 'runs' ? 'runs' : 'dialogue'
+      if (visibleMode !== nextMode || viewedNodeId !== state.position.viewNodeId) cancelFileLink()
+      visibleMode = nextMode
       const records = visibleMode === 'runs'
       if (!records && !runHistory.hidden) trajectory.suspend()
       runHistory.hidden = !records
@@ -634,8 +679,8 @@ function messageElement(role: 'user' | 'assistant', content: string, isPending =
       }
       messageInput.disabled = !state.session || Boolean(state.session.archivedAt) || state.session.historyMode === 'dialogue-v1' || state.busy || state.loading
       renderQuestion(state)
-      if (messageInput.disabled || records || skillParent !== state.position.viewNodeId || messageInput.value !== state.draft) skillPicker?.close()
-      skillParent = state.position.viewNodeId
+      if (messageInput.disabled || records || viewedNodeId !== state.position.viewNodeId || messageInput.value !== state.draft) skillPicker?.close()
+      viewedNodeId = state.position.viewNodeId
       attachImages.disabled = messageInput.disabled || Boolean(state.pending)
       const nextImagesKey = JSON.stringify([state.images, attachImages.disabled])
       if (nextImagesKey !== imageListKey) {
@@ -894,7 +939,7 @@ function messageElement(role: 'user' | 'assistant', content: string, isPending =
     setProjectName(name) { get('small').textContent = name; element.setAttribute('aria-label', `${name} · 会话 ${(splitScopedId(pane.sessionId)?.id ?? pane.sessionId).slice(0, 8)}`) },
     dispose() {
       const scroll = panel.captureScroll()
-      fileView.dispose(); skillPicker?.dispose(); trajectory.dispose(); treeView.dispose(); resize?.disconnect(); listeners.abort()
+      cancelFileLink(); fileView.dispose(); skillPicker?.dispose(); trajectory.dispose(); treeView.dispose(); resize?.disconnect(); listeners.abort()
       for (const turn of turns.values()) turn.dispose()
       turns.clear(); visibleTurns.clear(); markers.clear(); runsById.clear()
       return scroll

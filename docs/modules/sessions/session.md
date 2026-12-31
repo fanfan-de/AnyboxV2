@@ -174,7 +174,7 @@ Effect 先停止新调用，取消并等待图片及文件搜索/预览/准备/�
 
 ## 项目文件引用
 
-Session 对外提供 openProjectFileTree、readProjectFileTreePage、closeProjectFileTree、onProjectFileTreeRetired，以及 searchProjectFiles、previewProjectFile、prepareProjectFiles、getFileSnapshot、renewProjectFiles，先验证会话，再调用 [Project Files](project-files.md)。受信 session-runs 提供 readFileSnapshots，Run 准入等待读取和实际退出。树游标和文件搜索/读取句柄归 Project Files；Session 固定项目，跟踪并在关闭时取消、等待包装调用与自己接纳的游标。关闭树入口幂等且不重新读取会话；HTTP actor 不能由请求体或头部改写。
+Session 对外提供 openProjectFileTree、readProjectFileTreePage、closeProjectFileTree、onProjectFileTreeRetired，以及 searchProjectFiles、previewProjectFile、readPreviewAsset、prepareProjectFiles、getFileSnapshot、renewProjectFiles，先验证会话，再调用 [Project Files](project-files.md)。受信 session-runs 提供 readFileSnapshots，Run 准入等待读取和实际退出。树游标和文件搜索/读取句柄归 Project Files；Session 固定项目，跟踪并在关闭时取消、等待包装调用与自己接纳的游标。关闭树入口幂等且不重新读取会话；HTTP actor 不能由请求体或头部改写。
 
 项目目录、搜索和当前文件预览只读取所属项目，允许旧 `dialogue-v1` 及归档会话使用。此例外不开放旧会话的快照、图片或原生恢复入口；文件准备、图片导入和 Run 继续遵守原生会话及归档只读限制。旧格式资源限制返回带 code 的 `legacy-session-readonly`，HTTP 映射为 409，不退为通用 500。
 

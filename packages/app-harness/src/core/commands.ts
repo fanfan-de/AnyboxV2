@@ -35,6 +35,7 @@ export function forwardCommands(projects: () => ProjectPort, sessions: () => Ses
     onProjectFileTreeRetired: (...args) => sessions().onProjectFileTreeRetired(...args),
     searchProjectFiles: (...args) => sessions().searchProjectFiles(...args),
     previewProjectFile: (...args) => sessions().previewProjectFile(...args),
+    readPreviewAsset: (...args) => sessions().readPreviewAsset(...args),
     prepareProjectFiles: (...args) => sessions().prepareProjectFiles(...args),
     getFileSnapshot: (...args) => sessions().getFileSnapshot(...args),
     renewProjectFiles: (...args) => sessions().renewProjectFiles(...args),

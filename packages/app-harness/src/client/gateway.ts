@@ -1,5 +1,6 @@
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { Component } from '@nya/core'
+import { createHtmlPreviews } from './html-preview.js'
 import { connectionsServiceKey } from './connections.js'
 import type { ConnectionsPort, ConnectionInput } from './connections.js'
 import { expectedConnection, forwardConnectionRequest, requestBinding } from './connection-proxy.js'
@@ -42,6 +43,7 @@ const imageContentPath = /^\/sessions\/[^/]+\/images\/[^/]+\/content$/
 
 /** The Anybox Harness client owns connection requests and proxy operations; Anybox owns the listener and the connection library. */
 export function createHarnessGateway(connections: ConnectionsPort, options: { localInstanceId?: string; picker?: DirectoryPickerPort; activity?: ProductActivityPort; computer?: ClientComputerPort } = {}): HarnessGateway {
+  const previews = createHtmlPreviews(connections)
   let closing = false
   const tasks = new Map<AbortController, Promise<void>>()
   return {
@@ -130,6 +132,22 @@ export function createHarnessGateway(connections: ConnectionsPort, options: { lo
       await connections.remove(connectionId, body.expectedRevision as number); json(response, 200, { ok: true }); return
     }
     const proxy = /^\/api\/connections\/([^/]+)\/v1(\/.*)$/.exec(url.pathname)
+    const preview = proxy && method === 'POST' && /^\/sessions\/([^/]+)\/project-files\/html(\/close)?$/.exec(proxy[2])
+    const asset = method === 'GET' && /^\/sandbox-assets\/([0-9a-f-]{36})\/(.+)$/.exec(input.pathname)
+    if (preview || asset) {
+      try {
+        if (asset) await previews.serve(response, asset[1], asset[2], controller.signal)
+        else if (preview && proxy) {
+          const connectionId = decodeURIComponent(proxy[1]), session = decodeURIComponent(preview[1])
+          if (preview[2]) await previews.close(request, response, connectionId, session)
+          else await previews.open(request, response, connectionId, session, controller.signal)
+        }
+      } catch (error) {
+        if (error instanceof URIError || error && typeof error === 'object' && 'status' in error) throw error
+        throw failure(502, 'connection-unavailable')
+      }
+      return
+    }
     if (proxy && allowedProxyPath(method, proxy[2])) {
       try {
         // New endpoints use the canonical application route.
@@ -149,6 +167,7 @@ export function createHarnessGateway(connections: ConnectionsPort, options: { lo
     },
     async close() {
       closing = true
+      previews.clear()
       for (const controller of tasks.keys()) controller.abort()
       await Promise.allSettled([...tasks.values()])
     },

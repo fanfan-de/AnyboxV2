@@ -73,7 +73,7 @@ export interface ComputerWorkerPort {
   claimRun(input: WorkerAuthorization): Promise<void>
   submit(input: WorkerSubmission): Promise<WorkerOperation>
   get(input: WorkerAuthorization & { readonly operationId: string }): Promise<WorkerOperation | undefined>
-  /** Read-only query surface outside any Run: directory listing, search and text reads on the unit, fixed by attachment only. */
+  /** Read-only query surface outside any Run: directory listing, search, text and preview asset reads on the unit, fixed by attachment only. */
   query(input: { readonly attachmentId: string; readonly query: ComputerQuery }, signal?: AbortSignal): Promise<ComputerQueryResult>
   /** Explicit application shutdown, separate from closing the local proxy observer. */
   shutdown(): Promise<void>

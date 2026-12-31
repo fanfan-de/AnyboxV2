@@ -170,3 +170,12 @@ test('transport shutdown maps only a real Node abort to cancellation before the 
   error = new Error('ordinary error')
   await assert.rejects(fake.handle(request(detail, headers)), /ordinary error/)
 })
+
+test('child frames are restricted to sandbox asset GETs before attaching a desktop request ID', t => {
+  const { fake } = installed(t, async () => new Response())
+  const frame = { parent: {} }
+  const url = desktopOrigin + '/api/client/v1/apps/fixture/sandbox-assets/00000000-1111-2222-3333-444444444444/page.html'
+  assert.deepEqual(fake.before(details(8, { frame })), { cancel: true })
+  assert.deepEqual(fake.before(details(9, { frame, url, method: 'POST' })), { cancel: true })
+  assert.equal(fake.before(details(10, { frame, url })).requestHeaders[correlationHeader], '10')
+})

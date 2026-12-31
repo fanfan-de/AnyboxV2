@@ -11,7 +11,7 @@ import { isSkillError } from '../core/skill/port.js'
 import { failure, json, requestObject } from '@anybox/application-api/node'
 import { promptRevision } from './validation.js'
 import type { SessionPort } from '../core/session/port.js'
-import { validateFileSelections, validateSnapshotIds, validateFileTreePath, validId } from '../core/project-files/domain.js'
+import { validateFilePath, validateFileSelections, validateSnapshotIds, validateFileTreePath, validId } from '../core/project-files/domain.js'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { OwnedCall } from '../core/contracts.js'
 import { computerCleanupTargets } from '../core/tool-environments/history.js'
@@ -1027,11 +1027,21 @@ export function createHarnessServerHttpHandler(initialCommands: HarnessServerApi
             : commands.readProjectFileTreePage(sessionId, owner, cursorId, number, signal), signal, 'file'), treeRequests, owner)
         json(response, 200, result); return
       }
-      const projectFilesMatch = /^\/api\/v1\/sessions\/([^/]+)\/project-files\/(search|preview|prepare|renew|snapshots\/([^/]+))$/.exec(path)
+      const projectFilesMatch = /^\/api\/v1\/sessions\/([^/]+)\/project-files\/(search|preview|asset|prepare|renew|snapshots\/([^/]+))$/.exec(path)
       if (projectFilesMatch) {
         const sessionId = decodeURIComponent(projectFilesMatch[1]), action = projectFilesMatch[2]
         if (method === 'GET' && action === 'search') {
           json(response, 200, await imageRequest(request, response, signal => joinImageCall(commands.searchProjectFiles(sessionId, url.searchParams.get('q') ?? '', signal), signal, 'file'))); return
+        }
+        if (method === 'GET' && action === 'asset') {
+          const entry = validateFilePath(url.searchParams.get('entry')), path = validateFilePath(url.searchParams.get('path'))
+          const asset = await imageRequest(request, response, signal => joinImageCall(
+            commands.readPreviewAsset(sessionId, entry, path, signal), signal, 'file'), imageRequests, context.actorId)
+          // Only the client gateway may turn these authenticated bytes into an executable preview.
+          response.setHeader('Content-Security-Policy', "sandbox; default-src 'none'")
+          response.setHeader('Content-Type', asset.contentType)
+          response.setHeader('Content-Length', asset.bytes.byteLength)
+          response.end(asset.bytes); return
         }
         if (method === 'POST' && action === 'preview') {
           const body = await requestObject(request, ['path', 'range'])

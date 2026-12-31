@@ -278,6 +278,18 @@ test('remote project bindings survive reassembly while the local environment rem
   assert.deepEqual(await joinedCall(api.searchProjectFiles(session.id, 'out')), { paths: ['out.txt'], incomplete: false })
   const preview = await joinedCall(api.previewProjectFile(session.id, { kind: 'project-file', path: 'out.txt' }))
   assert.equal(preview.text, 'remote'); assert.equal(preview.canReference, true)
+  const page = Buffer.from('<script src="lib/app.js"></script>' + ' '.repeat(70_000))
+  const texture = Buffer.from([0, 255, 248, 136, 24])
+  await mkdir(join(projectDirectory, 'example'))
+  await writeFile(join(projectDirectory, 'example/index.html'), page)
+  await writeFile(join(projectDirectory, 'example/texture.png'), texture)
+  const files = root.get('harness.project-files')
+  assert.deepEqual(await joinedCall(files.readPreviewAsset(project.id, 'example/index.html', 'index.html')),
+    { bytes: page, contentType: 'text/html; charset=utf-8' })
+  assert.deepEqual(await joinedCall(files.readPreviewAsset(project.id, 'example/index.html', 'texture.png')),
+    { bytes: texture, contentType: 'image/png' })
+  await assert.rejects(root.get(computerWorkerServiceKey).query({ attachmentId: attached.attachmentId,
+    query: { kind: 'preview-asset', root: projectDirectory, entryPath: 'example/index.html', assetPath: '.hidden.js' } }), { code: 'file-invalid' })
   const [prepared] = await joinedCall(api.prepareProjectFiles(session.id, 'remote-key', [{ kind: 'project-file', path: 'out.txt' }]))
   assert.equal(prepared.path, 'out.txt'); assert.equal(prepared.byteLength, 6)
   const snapshot = await joinedCall(api.getFileSnapshot(session.id, prepared.snapshotId))

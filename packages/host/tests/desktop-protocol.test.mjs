@@ -178,3 +178,24 @@ test('a locked request body rejects fromWeb setup without retaining a protocol o
   await assert.rejects(bridge.handle(request), TypeError)
   await bridge.close(); assert.equal(forwarded, 0)
 })
+
+test('opaque frames may GET only scoped assets, without widening trusted API or response headers', async t => {
+  const { bridge } = await listener(t, (_, response) => {
+    response.writeHead(200, { 'Access-Control-Allow-Origin': 'null', 'Set-Cookie': 'hidden=1' })
+    response.end('asset')
+  })
+  const path = '/api/client/v1/apps/example/sandbox-assets/00000000-1111-2222-3333-444444444444/lib/main.js'
+  const opaque = { initiatorOrigin: 'null' }
+  const asset = await bridge.handle(desktopRequest(path, undefined, opaque))
+  assert.equal(await asset.text(), 'asset')
+  assert.equal(asset.headers.get('access-control-allow-origin'), 'null')
+  assert.equal(asset.headers.get('referrer-policy'), 'no-referrer')
+  assert.equal(asset.headers.get('set-cookie'), null)
+  for (const input of [desktopRequest(path, { method: 'POST' }, opaque), desktopRequest(path, undefined, { initiatorOrigin: 'https://foreign.invalid' }),
+    desktopRequest('/api/client/v1/products', { headers: { Origin: 'null' } }), desktopRequest(path.replace('sandbox-assets', 'connections'), undefined, opaque)]) {
+    assert.equal((await bridge.handle(input)).status, 403)
+  }
+  const api = await bridge.handle(desktopRequest('/api/client/v1/products'))
+  assert.equal(api.headers.get('access-control-allow-origin'), null)
+  await api.text()
+})

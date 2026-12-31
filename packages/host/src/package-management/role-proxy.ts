@@ -1,3 +1,4 @@
+import { clientOriginAllowed } from '../sandbox-assets.js'
 import { createServer, request as httpRequest } from 'node:http'
 import type { ClientRequest, IncomingMessage, ServerResponse, IncomingHttpHeaders, OutgoingHttpHeaders } from 'node:http'
 import { createHash, timingSafeEqual } from 'node:crypto'
@@ -53,8 +54,8 @@ export async function startManagedRoleProxy(options: { readonly port?: number; r
         if (typeof presented !== 'string' || !timingSafeEqual(incomingDigest, createHash('sha256').update(presented).digest())) { reply(response, 403, 'forbidden-transport'); request.resume(); return }
       }
       if (request.headers.host !== new URL(origin).host) { reply(response, 403, 'forbidden-host'); request.resume(); return }
-      if (request.headers.origin !== undefined && request.headers.origin !== origin || request.headers['sec-fetch-site'] !== undefined && !['same-origin', 'none'].includes(String(request.headers['sec-fetch-site'])) || method !== 'GET' && method !== 'HEAD' && request.headers.origin !== origin) { reply(response, 403, 'forbidden-origin'); request.resume(); return }
       incoming = new URL(request.url ?? '/', origin)
+      if (!clientOriginAllowed(method, incoming.pathname, request.headers, origin)) { reply(response, 403, 'forbidden-origin'); request.resume(); return }
       if (incoming.origin !== origin) { reply(response, 403, 'forbidden-host'); request.resume(); return }
     } catch { reply(response, 400, 'invalid-input'); request.resume(); return }
     let destination: URL | undefined
@@ -62,7 +63,7 @@ export async function startManagedRoleProxy(options: { readonly port?: number; r
     if (!destination) { reply(response, 503, 'role-unavailable'); request.resume(); return }
     const selectedTarget = destination, forwarded = headers(request.headers)
     forwarded.host = destination.host; forwarded[transportHeader] = secret
-    if (request.headers.origin !== undefined) forwarded.origin = destination.origin
+    if (request.headers.origin === origin) forwarded.origin = destination.origin
     // Each request fixes its role generation. A restart never retries a mutation.
     const upstream = httpRequest({ protocol: 'http:', hostname: destination.hostname === '[::1]' ? '::1' : destination.hostname, port: destination.port, method, path: incoming.pathname + incoming.search, headers: forwarded, agent: false })
     upstreams.add(upstream)

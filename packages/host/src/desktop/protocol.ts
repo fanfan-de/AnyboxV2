@@ -1,3 +1,4 @@
+import { isSandboxAsset } from '../sandbox-assets.js'
 import { request as httpRequest, type ClientRequest, type IncomingMessage } from 'node:http'
 import { Readable } from 'node:stream'
 import { finished, pipeline } from 'node:stream/promises'
@@ -26,10 +27,12 @@ export function createDesktopProtocolBridge(origin: string, secret: string) {
   const operations = new Set<{ abort(): void; done: Promise<void> }>()
   const handle = async (request: DesktopProtocolRequest): Promise<Response> => {
     if (!accepting) return new Response('Desktop services are closing', { status: 503 })
-    if (!isDesktopUrl(request.url) || request.initiatorOrigin && request.initiatorOrigin !== desktopOrigin) {
-      return new Response('Forbidden', { status: 403 })
-    }
+    if (!isDesktopUrl(request.url)) return new Response('Forbidden', { status: 403 })
     const input = new URL(request.url), target = new URL(upstream)
+    const asset = isSandboxAsset(request.method, input.pathname)
+    const initiator = request.initiatorOrigin
+    if (initiator && initiator !== desktopOrigin && !(asset && initiator === 'null') ||
+        !asset && request.headers.get('origin') === 'null') return new Response('Forbidden', { status: 403 })
     target.pathname = input.pathname; target.search = input.search
     const headers: Record<string, string> = { Host: upstream.host, Origin: upstream.origin,
       'X-Anybox-Desktop-Transport': secret }
@@ -72,6 +75,10 @@ export function createDesktopProtocolBridge(origin: string, secret: string) {
             for (const name of responseHeaders) {
               const value = response.headers[name]
               if (typeof value === 'string') resultHeaders.set(name, value)
+            }
+            if (asset) {
+              resultHeaders.set('Referrer-Policy', 'no-referrer')
+              if (response.headers['access-control-allow-origin'] === 'null') resultHeaders.set('Access-Control-Allow-Origin', 'null')
             }
             const status = response.statusCode ?? 502
             if (request.method === 'HEAD' || [204, 205, 304].includes(status)) {

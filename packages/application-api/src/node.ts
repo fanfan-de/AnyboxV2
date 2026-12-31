@@ -84,6 +84,8 @@ export interface ApplicationRegistration<Root = unknown> {
     readonly legacyRoutes?: readonly { readonly prefix: string; readonly stripPrefix: string }[]
     /** Application-relative prefixes the host dispatches without device-token authentication; the application authenticates them itself. */
     readonly selfAuthenticated?: readonly string[]
+    /** Serve capability-scoped GETs from opaque frames under the client application's /sandbox-assets/ route. */
+    readonly sandboxAssets?: boolean
   }
   readonly assets?: readonly ApplicationAsset[]
 }
