@@ -71,9 +71,10 @@
 .file-sidebar-heading strong { font-size: 12px; font-weight: 500; }
 .file-sidebar-content { flex: 1; min-width: 0; min-height: 0; display: flex; overflow: hidden; }
 .session-workspace { min-width: 0; min-height: 0; display: flex; flex-direction: column; background: var(--sidebar); overflow: hidden; }
-.workspace:has(>.sidebar[hidden])>.session-workspace, .workspace[data-left-mode="drawer"]>.session-workspace { padding-top: var(--anybox-window-controls-height, 0px); }
+.window-controls-space, .pane-window-drag { display: none; }
+.workspace:has(>.sidebar[hidden]) .window-controls-space, .workspace[data-left-mode="drawer"] .window-controls-space { display: block; flex: 0 0 var(--anybox-window-controls-height, 0px); }
 .workspace-controls { display: flex; align-items: center; gap: 4px; flex-shrink: 0; }
-.session-workspace>.workspace-controls { align-self: flex-end; height: 40px; padding: 0 14px; }
+.session-workspace>.workspace-controls { justify-content: flex-end; height: 40px; padding: 0 14px; }
 .local-badge { display: flex; align-items: center; gap: 7px; font-size: 10px; color: var(--secondary); white-space: nowrap; }
 .pane-host { flex: 1; min-width: 0; min-height: 0; overflow: hidden; position: relative; }
 .pane-host>.session-pane, .pane-host>.workspace-split, .workspace-empty { width: 100%; height: 100%; }
@@ -89,15 +90,15 @@
 .pane-separator:hover { background: var(--line-strong); }
 .pane-separator:focus-visible { background: var(--focus); outline: 0; }
 .session-pane { position: relative; container-name: session-pane; container-type: size; min-height: 0; min-width: 0; display: flex; flex-direction: column; background: var(--sidebar); overflow: hidden; }
-.pane-heading { height: 40px; flex-shrink: 0; display: flex; align-items: center; gap: 9px; padding: 0 14px; cursor: grab; user-select: none; border-bottom: 1px solid var(--line); background: var(--sidebar); }
+.pane-heading { --heading-gap: 9px; height: 40px; flex-shrink: 0; display: flex; align-items: center; gap: var(--heading-gap); padding: 0 14px; cursor: grab; user-select: none; border-bottom: 1px solid var(--line); background: var(--sidebar); }
 .pane-title { position: relative; display: flex; align-items: baseline; gap: 8px; flex: 1; min-width: 0; padding-left: 10px; }
 .pane-title::before { content: ''; position: absolute; left: 0; top: 50%; transform: translateY(-50%); width: 4px; height: 4px; border-radius: 50%; background: var(--secondary); opacity: 0; pointer-events: none; }
 .pane-title strong { min-width: 0; font-size: 12px; font-weight: 500; color: var(--secondary); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .active-pane>.pane-heading .pane-title::before { opacity: 1; }
 .active-pane>.pane-heading .pane-title strong { color: var(--text); }
-.pane-title small { font-size: 10px; color: var(--muted); white-space: nowrap; }
+.pane-title small { max-width: 45cqw; font-size: 10px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .run-status { color: var(--secondary); font-size: 10px; white-space: nowrap; }
-.pane-close { display: grid; place-items: center; border: 0; background: transparent; border-radius: 4px; color: var(--secondary); width: 24px; height: 24px; padding: 3px; font-size: 18px; }
+.pane-close { display: grid; flex-shrink: 0; place-items: center; border: 0; background: transparent; border-radius: 4px; color: var(--secondary); width: 24px; height: 24px; padding: 3px; font-size: 18px; }
 .pane-close:hover { background: var(--hover); }
 .pane-close svg { width: 14px; height: 14px; }
 .branch-navigation { display: flex; gap: 6px; padding: 8px 16px; align-items: center; min-width: 0; flex-shrink: 0; min-height: 40px; }
@@ -414,7 +415,7 @@
   .composer textarea { min-height: 48px; }
 }
 @media (max-width: 760px) {
-  .pane-heading { padding: 0 12px; gap: 6px; }
+  .pane-heading { padding: 0 12px; --heading-gap: 6px; }
   .pane-title small { display: none; }
   .branch-navigation { padding: 6px 8px; gap: 2px; }
   .branch-navigation select { max-width: 150px; }
@@ -1257,4 +1258,12 @@ details[open] > .environment-summary > .environment-chevron { transform: rotate(
 .workspace-add-form button, .workspace-choice~button { justify-self: end; margin-top: 8px; }
 .workspace-dialog-status:empty { display: none; }
 .workspace-dialog-status, .workspace-dialog-body p, .composer-workspaces { font-size: 12px; overflow-wrap: anywhere; }
+}
+
+/* Leave the full heading for session dragging below a vertical split or a row of tabs. */
+@scope ([data-window-controls-overlay] [data-app-id="agent"]) to (.workspace-split.vertical > :last-child, .pane-tabs:not([hidden]) ~ .pane-host) {
+.session-workspace>.workspace-controls>.pane-window-drag,
+.pane-heading>.pane-window-drag { display: block; align-self: stretch; flex: 1 0 32px; cursor: default; }
+.pane-heading>.pane-window-drag { margin-inline: calc(0px - var(--heading-gap)); }
+.pane-heading>.pane-title { flex: 0 1 auto; }
 }

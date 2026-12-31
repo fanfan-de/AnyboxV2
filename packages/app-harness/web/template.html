@@ -22,14 +22,19 @@
       <div id="agent--left-sidebar-separator" class="sidebar-separator" role="separator" aria-label="调整项目侧栏宽度" aria-orientation="vertical" tabindex="0"></div>
       <button id="agent--sidebar-backdrop" class="sidebar-backdrop" type="button" aria-label="关闭项目与会话" tabindex="-1" hidden></button>
       <section id="agent--session-workspace" class="session-workspace" aria-label="会话工作区">
-        <div id="agent--workspace-controls" class="workspace-controls" role="group" aria-label="侧栏显示"><button id="agent--toggle-sidebar" class="icon-button" type="button" aria-controls="agent--workspace-sidebar" aria-expanded="true" title="收起侧栏"><svg class="icon" aria-hidden="true"><use href="#agent--icon-sidebar"/></svg><span id="agent--sidebar-toggle-label" class="sr-only">收起侧栏</span></button><button id="agent--toggle-files" class="icon-button" type="button" aria-controls="agent--file-sidebar" aria-expanded="true" title="收起文件侧栏" aria-label="收起文件侧栏"><svg class="icon" aria-hidden="true"><use href="#agent--icon-panels"/></svg></button></div>
+        <div class="window-controls-space" data-window-drag-region aria-hidden="true"></div>
+        <div id="agent--workspace-controls" class="workspace-controls" role="group" aria-label="侧栏显示">
+          <div class="pane-window-drag" data-window-drag-region aria-hidden="true"></div>
+          <button id="agent--toggle-sidebar" class="icon-button" type="button" aria-controls="agent--workspace-sidebar" aria-expanded="true" title="收起侧栏"><svg class="icon" aria-hidden="true"><use href="#agent--icon-sidebar"/></svg><span id="agent--sidebar-toggle-label" class="sr-only">收起侧栏</span></button>
+          <button id="agent--toggle-files" class="icon-button" type="button" aria-controls="agent--file-sidebar" aria-expanded="true" title="收起文件侧栏" aria-label="收起文件侧栏"><svg class="icon" aria-hidden="true"><use href="#agent--icon-panels"/></svg></button>
+        </div>
         <div id="agent--workspace-notice" class="notice workspace-notice" role="alert" hidden></div>
-        <div id="agent--pane-tabs" class="pane-tabs" role="group" aria-label="切换会话面板" hidden></div>
+        <div id="agent--pane-tabs" class="pane-tabs" data-window-drag-region role="group" aria-label="切换会话面板" hidden></div>
         <div id="agent--pane-host" class="pane-host"></div>
       </section>
       <div id="agent--right-sidebar-separator" class="sidebar-separator" role="separator" aria-label="调整文件侧栏宽度" aria-orientation="vertical" tabindex="0"></div>
       <aside id="agent--file-sidebar" class="file-sidebar" aria-label="项目文件" tabindex="-1">
-        <header class="file-sidebar-heading"><strong>项目文件</strong><button id="agent--close-files" class="icon-button" type="button" title="关闭文件侧栏" aria-label="关闭文件侧栏"><svg class="icon" aria-hidden="true"><use href="#agent--icon-close"/></svg></button></header>
+        <header class="file-sidebar-heading" data-window-drag-region><strong>项目文件</strong><button id="agent--close-files" class="icon-button" type="button" title="关闭文件侧栏" aria-label="关闭文件侧栏"><svg class="icon" aria-hidden="true"><use href="#agent--icon-close"/></svg></button></header>
         <div id="agent--file-sidebar-content" class="file-sidebar-content"></div>
       </aside>
     </main>

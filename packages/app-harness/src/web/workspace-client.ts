@@ -686,7 +686,7 @@ export function setupWorkspace(api: Api, messageFor: (error: unknown) => string,
   document.addEventListener('pointerdown', event => {
     if (!applicationActive || !(event.target instanceof Node) || !root.contains(event.target)) return
     const source = event.target instanceof Element ? event.target.closest<HTMLElement>('[data-drag-session]') : null
-    if (!source || event.button !== 0 || (event.target as HTMLElement).closest('.pane-close, .workspace-controls') || compact) return
+    if (!source || event.button !== 0 || (event.target as HTMLElement).closest('.pane-close, .workspace-controls, [data-window-drag-region]') || compact) return
     const ref = { projectId: source.dataset.projectId!, sessionId: source.dataset.dragSession! }
     const startX = event.clientX, startY = event.clientY, abort = new AbortController()
     let dragging = false, emptyTarget = false

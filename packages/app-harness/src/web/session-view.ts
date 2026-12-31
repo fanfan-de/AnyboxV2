@@ -105,6 +105,7 @@ export function createSessionPanel(pane: Pane, projectName: string, controller: 
   element.innerHTML = `
     <div class="pane-heading">
       <div class="pane-title"><strong></strong><small></small></div>
+      <div class="pane-window-drag" data-window-drag-region aria-hidden="true" title=""></div>
       <span class="run-status" role="status"></span>
       <button class="pane-close" type="button" aria-label="关闭会话面板" title="关闭会话面板"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="m7 7 10 10M7 17 17 7"/></svg></button>
     </div>

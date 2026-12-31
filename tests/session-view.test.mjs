@@ -189,6 +189,17 @@ function fixture(t, { runs = [run('first')], position = {}, initialScroll = { di
   return { panel, state, calls, document, find, mount, dialogue: () => find('[data-view-mode="dialogue"]'), history: () => find('[data-view-mode="runs"]') }
 }
 
+test('the Harness window drag region leaves the session title and close button interactive', t => {
+  const { find } = fixture(t)
+  const space = find('.pane-heading [data-window-drag-region]')
+  assert.equal(space.textContent, '')
+  assert.equal(space.querySelector('button'), null)
+  const title = find('.pane-title strong')
+  assert.equal(title.closest('[data-drag-session]').dataset.dragSession, 'session')
+  assert.ok(!title.closest('[data-window-drag-region]'))
+  assert.ok(!find('.pane-close').closest('[data-window-drag-region]'))
+})
+
 test('the earlier dialogue control preserves mounted turns and distinguishes a suffix from the full depth', t => {
   const f = fixture(t), turn = f.find('.protocol-turn')
   f.state.morePath = true
