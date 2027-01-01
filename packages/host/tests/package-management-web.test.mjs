@@ -28,9 +28,10 @@ function fixture(t, handler, options = {}) {
   const previous = Object.getOwnPropertyDescriptor(globalThis, 'document')
   globalThis.document = { hidden: false, createElement: tag => new Element(tag) }
   const container = new Element(), calls = []
-  const view = setupPackageManagement(container, { pollMs: 0, requestId: () => 'request-1', fetch: async (url, init = {}) => { calls.push({ url, init }); return handler(url, init) }, ...options })
+  let rows
+  const view = setupPackageManagement(container, { pollMs: 0, onInstallations: value => { rows = value }, requestId: () => 'request-1', fetch: async (url, init = {}) => { calls.push({ url, init }); return handler(url, init) }, ...options })
   t.after(async () => { await view.dispose(); if (previous) Object.defineProperty(globalThis, 'document', previous); else delete globalThis.document })
-  return { view, calls, container, find: predicate => container.find(predicate) }
+  return { view, calls, container, get rows() { return rows }, find: predicate => container.find(predicate) }
 }
 
 test('local package selection rejects paths, empty files and oversized archives before any upload', () => {
@@ -418,7 +419,9 @@ test('uninstall explicitly prepares remove, joins interfaces and observes reclam
     if (url.endsWith('/activations/activation-1')) return Response.json(current)
     return Response.json(facts)
   }, { activation: { async prepare() { events.push('guard'); return { async disposeForRestart() { events.push('dispose') }, release() {} } } }, reload(ids) { reloads.push(ids) } })
-  await f.view.refresh(); assert.ok(f.find(node => node.tagName === 'button' && node.textContent === '卸载 sample'))
+  await f.view.refresh()
+  assert.equal(f.rows[0].canRemove, true)
+  assert.deepEqual(f.rows[0].versions, [{ version: '1.0.0', status: 'pkgWaiting' }, { version: '0.9.0', status: 'pkgBackup' }])
   await f.view.removeApplication('sample'); await f.view.refresh(); assert.deepEqual(events, ['guard', 'prepare', 'dispose', 'commit']); assert.deepEqual(reloads, [])
   assert.match(f.container.textContent, /正在回收应用文件，尚未卸载/)
   current = activationState('completed', { kind: 'remove', revision: 3, targets: [{ identity }, { identity: { ...identity, version: '0.9.0' } }] }); await f.view.refresh(); assert.deepEqual(reloads, [['sample']])
@@ -436,7 +439,8 @@ test('uninstall retains failed reclamation facts and resumes the original batch 
   }, { activation: { async prepare() { events.push('guard'); return { async disposeForRestart() { events.push('dispose') }, release() {} } } }, reload(ids) { reloads.push(ids) } })
   await f.view.refresh(); assert.match(f.container.textContent, /尚未卸载/); assert.doesNotMatch(f.container.textContent, /sample 0\.9\.0/)
   assert.ok(f.find(node => node.tagName === 'button' && node.textContent === '核对并恢复卸载'))
-  assert.equal(f.find(node => node.tagName === 'button' && node.textContent === '卸载 sample').disabled, true)
+  assert.equal(f.rows[0].canRemove, false)
+  assert.deepEqual(f.rows[0].versions, [{ version: '1.0.0', status: 'pkgReclaiming' }])
   await f.view.recoverActivation('activation-1'); assert.deepEqual(events, ['guard', 'resume', 'dispose', 'commit']); assert.deepEqual(reloads, [])
   assert.equal(f.calls.filter(call => call.url.endsWith('/activations') && call.init.method === 'POST').length, 0)
 })
@@ -470,22 +474,21 @@ test('selected versions are effective only after matching actual roles are ready
   const f = fixture(t, async () => Response.json(current))
   await f.view.refresh()
   const history = f.find(node => node.tagName === 'details')
-  assert.match(f.find(node => node.className === 'package-installed').textContent, /sample 1\.0\.0 · 已生效/)
+  assert.deepEqual(f.rows[0].versions, [{ version: '1.0.0', status: 'pkgActive' }])
   assert.match(history.find(node => node.dataset.operationId === 'operation-1').textContent, /已生效/)
   assert.doesNotMatch(history.find(node => node.dataset.operationId === 'operation-1').textContent, /待生效/)
   assert.equal(f.find(node => node.className === 'package-pending-banner').hidden, true)
 
   current = { ...current, actual: [{ ...current.actual[0], entries: [{ identity: { ...identity, version: '0.9.0' }, entry: 'client' }] }] }
   await f.view.refresh()
-  assert.match(f.find(node => node.className === 'package-installed').textContent, /已选定，等待就绪/)
-  assert.doesNotMatch(f.find(node => node.className === 'package-installed').textContent, /已生效/)
+  assert.equal(f.rows[0].versions[0].status, 'pkgWaiting')
 
   current = { ...current, actual: [{ ...current.actual[0], entries: [{ identity, entry: 'client' }] }], activations: [{ ...current.activations[0], roles: [{ role: 'client', ready: true }, { role: 'execution', ready: true }] }] }
   await f.view.refresh()
-  assert.match(f.find(node => node.className === 'package-installed').textContent, /已选定，等待就绪/, 'a missing expected role cannot be inferred ready')
+  assert.equal(f.rows[0].versions[0].status, 'pkgWaiting', 'a missing expected role cannot be inferred ready')
   current = { ...current, actual: [...current.actual, { role: 'execution', generation: 'generation-current', state: 'ready', entries: [{ identity, entry: 'execution' }] }] }
   await f.view.refresh()
-  assert.match(f.find(node => node.className === 'package-installed').textContent, /已生效/)
+  assert.equal(f.rows[0].versions[0].status, 'pkgActive')
 })
 
 test('source buttons open their own folder or archive chooser without uploading content', async t => {
@@ -512,7 +515,8 @@ test('installation begins with one collapsed entry while package changes and rec
   assert.equal(entry.attributes['aria-controls'], panel.id); assert.equal(panel.hidden, true)
   assert.equal(f.find(node => node.className === 'package-pending-banner').hidden, false)
   assert.equal(f.find(node => node.className === 'package-activity').hidden, false)
-  assert.ok(f.find(node => node.className === 'package-facts').find(node => node.className === 'package-installed-app'))
+  assert.equal(f.rows[0].appId, 'sample')
+  assert.deepEqual(f.rows[0].versions, [{ version: '1.0.0', status: 'pkgPending' }])
   assert.equal(f.find(node => node.className === 'package-notice').hidden, true, 'publisher setup is contextual to the installation form')
   assert.match(panel.find(node => node.className === 'package-source-notice').textContent, /尚未配置信任/)
   entry.dispatchEvent(new Event('click'))
@@ -576,7 +580,7 @@ test('historical successful installs show removal instead of a pending version a
   const history = f.find(node => node.tagName === 'details'), receipt = history.find(node => node.dataset.operationId === 'operation-1')
   assert.match(receipt.textContent, /sample 1\.0\.0 · 现已卸载/)
   assert.doesNotMatch(receipt.textContent, /待生效/)
-  assert.equal(f.find(node => node.className === 'package-installed'), undefined)
+  assert.deepEqual(f.rows, [])
   assert.equal(f.find(node => node.className === 'package-pending-banner').hidden, true)
 })
 
@@ -787,4 +791,54 @@ test('closing while an online install is being accepted joins its response witho
   assert.equal(f.calls.filter(call => call.init.method !== 'GET').length, 1)
   assert.equal(f.calls.find(call => call.init.method === 'POST').init.signal, undefined)
   assert.equal(f.container.children.length, 0)
+})
+
+test('switching language updates installer, catalog and activity in place without resetting the trusted folder', async t => {
+  let locale = 'zh-CN'
+  const current = catalogState([job('failed', { error: { code: 'catalog-download-failed' } }), job('cancelled', { id: 'past' })])
+  const f = fixture(t, async url => Response.json(url.endsWith('/catalog') ? catalog : current), { locale: () => locale })
+  await f.view.refresh(); toggleInstall(f); await flush()
+  const install = catalogButton(f), folder = f.find(node => node.attributes['aria-label'] === '选择本地应用文件夹' && node.tagName === 'button')
+  const history = f.find(node => node.className === 'package-history')
+  history.open = true
+  f.view.selectDirectory(localDirectory()); f.view.trustDirectory(true)
+  const calls = f.calls.length
+  locale = 'en'; f.view.refreshLocale()
+  assert.equal(f.find(node => node.className === 'package-management').attributes.lang, 'en')
+  assert.equal(catalogButton(f), install)
+  assert.equal(install.attributes['aria-label'], 'Install Sample Editor 1.0.0')
+  assert.equal(folder.attributes['aria-label'], 'Choose a local app folder')
+  assert.equal(folder.textContent, 'Choose folder')
+  assert.equal(history.open, true)
+  assert.match(history.textContent, /Activity & details.*Cancelled/)
+  assert.match(f.container.textContent, /Download interrupted/)
+  assert.match(f.container.textContent, /3 files/)
+  assert.ok(f.container.textContent.includes(new Date(catalog.cachedAt).toLocaleString('en')))
+  assert.doesNotMatch(f.container.textContent, /\p{Script=Han}|pkg[A-Z]/u)
+  locale = 'zh-CN'; f.view.refreshLocale()
+  assert.equal(folder.textContent, '选择文件夹')
+  assert.equal(install.attributes['aria-label'], '安装 Sample Editor 1.0.0')
+  assert.match(f.container.textContent, /3 个文件/)
+  assert.equal(f.view.snapshot().trustedDirectory, true)
+  assert.equal(f.calls.length, calls)
+})
+
+test('locale changes translate ongoing and failed requests without repeating the installation', async t => {
+  let locale = 'en'
+  const response = deferred()
+  const f = fixture(t, async (_url, init) => init.method === 'POST' ? response.promise : Response.json(state()), {
+    locale: () => locale, hash: async () => 'b'.repeat(64),
+  })
+  await f.view.refresh(); f.view.select(payload())
+  const installing = f.view.install(); await flush()
+  assert.equal(f.view.snapshot().message, 'Requesting installation…')
+  locale = 'zh-CN'; f.view.refreshLocale()
+  assert.equal(f.view.snapshot().message, '正在提交安装请求…')
+  response.resolve(Response.json(job('failed', { error: { code: 'publisher-not-authorized' } })))
+  await installing; await f.view.refresh()
+  assert.match(f.view.snapshot().message, /签名或发布者/)
+  locale = 'en'; f.view.refreshLocale()
+  assert.match(f.view.snapshot().message, /signature or publisher is untrusted/)
+  assert.doesNotMatch(f.container.textContent, /\p{Script=Han}|pkg[A-Z]/u)
+  assert.equal(f.calls.filter(call => call.init.method !== 'GET').length, 1)
 })

@@ -26,7 +26,13 @@
       <div class="application-menu-footer"><button id="show-applications" type="button" aria-label="管理应用" aria-haspopup="dialog" aria-controls="application-manager">管理应用</button></div>
     </aside>
     <dialog id="application-manager" aria-labelledby="application-manager-title">
-      <header class="application-manager-header"><h2 id="application-manager-title">应用管理</h2><div class="application-manager-tools"><div id="application-install-actions"></div><button id="close-application-manager" type="button" aria-label="关闭应用管理" title="关闭应用管理" autofocus>×</button></div></header>
+      <header class="application-manager-header">
+        <h2 id="application-manager-title" tabindex="-1" autofocus>应用管理</h2>
+        <div class="application-manager-tools">
+          <div id="application-install-actions"></div>
+          <button id="close-application-manager" type="button" aria-label="关闭应用管理" title="关闭应用管理">×</button>
+        </div>
+      </header>
       <p id="workbench-notice" role="status" class="notice" hidden></p>
       <section id="application-list" aria-label="已安装应用"></section>
     </dialog>

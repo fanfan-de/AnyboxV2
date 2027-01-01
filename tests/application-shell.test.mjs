@@ -601,6 +601,93 @@ test('failed interface disposal retains the shell fence and cannot request a pro
   assert.equal(f.find('app-panel-second-app').dataset.disposed, 'true', 'another accepted disposal is joined even after one fails')
 })
 
+test('app management joins versions by app ID and keeps pending work visible across refreshes and language changes', async t => {
+  const selected = { ...packageIdentity, appId: 'agent' }, pending = { ...selected, version: '1.1.0' }
+  const backup = { ...selected, version: '0.9.0' }, removed = { ...selected, version: '0.8.0' }
+  const packages = { ...packageStatus(),
+    installations: [{ appId: 'agent', selected, pending, installed: [backup, selected, pending, removed].map(identity =>
+      ({ identity, state: identity === removed ? 'removed' : 'installed' })) }],
+    actual: [{ role: 'client', state: 'ready', generation: 'test', entries: [{ identity: selected }] }],
+    activations: [{ ...activationReceipt('completed'), targets: [{ identity: selected }] }],
+  }
+  const f = await fixture(t, async url => Response.json(url.includes('/app-packages') ? packages : [secondProduct(), product('running')]))
+  await showPackageManager(f)
+  const list = f.find('application-list'), manager = f.find('application-manager')
+  const card = () => list.querySelectorAll('.application-card').find(node => node.dataset.appId === 'agent')
+  assert.equal(list.children.length, 2)
+  assert.equal(list.children[0].querySelector('.application-versions'), null, 'static products do not invent a version')
+  assert.equal(list.children[0].querySelector('.application-uninstall'), null)
+  assert.equal(card().querySelector('h3').textContent, 'Anybox Harness')
+  const header = card().querySelector('.application-card-header')
+  assert.match(header.textContent, /运行中.*v1\.0\.0 · 已生效.*v1\.1\.0 · 已安装，待生效/)
+  assert.doesNotMatch(header.textContent, /agent|卸载|0\.9\.0/)
+  assert.doesNotMatch(manager.textContent, /已安装版本|0\.8\.0/)
+  const details = card().querySelector('.application-details')
+  assert.equal(details.open, false)
+  assert.match(details.textContent, /v0\.9\.0 · 已安装，备用版本/)
+  assert.ok(details.contains(f.cardButton('卸载应用')))
+  assert.equal(f.cardButton('卸载应用').getAttribute('aria-label'), '卸载 Anybox Harness，保留应用数据')
+  details.open = true; details.dispatch('toggle')
+  packages.actual = []
+  const beforeRefresh = f.calls.length
+  packageButton(f, '刷新状态').click()
+  await f.waitFor(() => card().textContent.includes('已选定，等待就绪'))
+  assert.deepEqual(f.calls.slice(beforeRefresh).map(call => call.url).sort(), ['/api/client/v1/app-packages', '/api/client/v1/products'])
+  assert.equal(card().querySelector('.application-details').open, true)
+  card().querySelector('summary').focus()
+  const calls = f.calls.length
+  f.preferences.set('anybox.preferences.locale.v1', 'en')
+  f.window.dispatch('storage', { key: 'anybox.preferences.locale.v1', newValue: 'en', storageArea: globalThis.localStorage })
+  assert.equal(card().querySelector('.application-details').open, true)
+  assert.equal(f.document.activeElement, card().querySelector('summary'))
+  assert.match(card().textContent, /Running.*pending activation.*Uninstall/)
+  assert.equal(manager.querySelector('.package-install-toggle').textContent, 'Install app')
+  assert.doesNotMatch(manager.textContent, /\p{Script=Han}/u)
+  assert.equal(f.calls.length, calls)
+  assert.ok(f.calls.every(call => call.options.method === 'GET'))
+})
+
+test('a package without a product entry uses its exact catalog name and never creates a launch target', async t => {
+  const receipt = { id: 'install', requestId: 'catalog', phase: 'installed', identity: packageIdentity,
+    fromCatalog: true, catalog: { appId: 'new-app', version: '1.0.0', displayName: 'New app' } }
+  const packages = { ...packageStatus(), operations: [
+    { ...receipt, id: 'other', requestId: 'other', identity: { ...packageIdentity, digest: 'b'.repeat(64) }, catalog: { ...receipt.catalog, displayName: 'Other build' } },
+    receipt,
+  ] }
+  const f = await fixture(t, async url => Response.json(url.includes('/app-packages') ? packages : [product('running')]))
+  await showPackageManager(f)
+  const list = f.find('application-list')
+  assert.equal(list.children.length, 2)
+  const pending = list.children[1]
+  assert.equal(pending.querySelector('h3').textContent, 'New app')
+  assert.match(pending.querySelector('.application-versions').textContent, /1\.0\.0 · 已安装，待生效/)
+  assert.equal(pending.querySelector('.application-open'), null)
+  assert.equal(pending.querySelector('.application-state'), null)
+  assert.equal(f.find('app-menu-new-app'), null)
+  f.find('close-application-manager').click()
+  assert.equal(list.children.length, 1, 'dialog-only controls are released with the package view')
+  assert.ok(f.calls.every(call => call.options.method === 'GET'))
+})
+
+test('same-name apps have distinct visible names and uninstall targets', async t => {
+  const second = secondProduct()
+  second.definition.name = 'Anybox Harness'
+  const installations = ['agent', 'second-app'].map(appId => {
+    const identity = { ...packageIdentity, appId }
+    return { appId, selected: identity, pending: null, installed: [{ identity, state: 'installed' }] }
+  })
+  const f = await fixture(t, async url => Response.json(url.includes('/app-packages') ? { ...packageStatus(), installations } : [product('running'), second]))
+  f.find('show-applications').click()
+  await f.waitFor(() => f.cardButton('卸载应用'))
+  for (const card of f.find('application-list').children) {
+    const name = `Anybox Harness (${card.dataset.appId})`
+    assert.equal(card.querySelector('h3').textContent, name)
+    assert.ok(card.contains(f.cardButton(`打开 ${name}`)))
+    assert.ok(card.contains(f.cardButton(`卸载 ${name}，保留应用数据`)))
+  }
+  assert.ok(f.calls.every(call => call.options.method === 'GET'))
+})
+
 test('completed uninstall removes only its workspace view and replaces the active route before safe reload', async t => {
   const identity = { ...packageIdentity, appId: 'agent' }; let requestId
   const f = await fixture(t, async (url, options) => {
@@ -613,8 +700,11 @@ test('completed uninstall removes only its workspace view and replaces the activ
     return Response.json([product('running'), secondProduct()])
   }, { workspace: workspaceTwoApplications })
   await f.waitFor(() => f.find('app-panel-second-app')?.textContent === 'Mounted application')
-  f.find('show-applications').click(); await f.waitFor(() => packageButton(f, '卸载 agent') && !packageButton(f, '卸载 agent').disabled)
-  packageButton(f, '卸载 agent').click(); await f.waitFor(() => f.location.reloads === 1)
+  f.find('show-applications').click(); await f.waitFor(() => f.cardButton('卸载应用') && !f.cardButton('卸载应用').disabled)
+  const details = f.find('application-list').querySelector('.application-details')
+  details.open = true; details.dispatch('toggle')
+  assert.ok(details.contains(f.cardButton('卸载应用')))
+  f.cardButton('卸载应用').click(); await f.waitFor(() => f.location.reloads === 1)
   assert.equal(f.find('app-panel-agent'), null); assert.ok(f.find('app-panel-second-app'))
   assert.equal(f.location.hash, '#/apps/second-app/draft')
   assert.deepEqual(JSON.parse(f.storage.get('anybox.apps.workspace.v1')), { tabs: [workspaceTwoApplications.tabs[1]], activeId: 'second-app' })

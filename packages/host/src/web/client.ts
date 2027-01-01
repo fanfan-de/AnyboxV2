@@ -1,7 +1,7 @@
 import { requestJSON } from '@anybox/application-api/web'
 import type { ApplicationCapabilityStatus, ProductView } from '@anybox/application-api'
 import type { ApplicationActivation, ApplicationWebContext, ApplicationWebModule, MountedApplication } from '@anybox/application-api/web'
-import { setupPackageManagement } from './package-management.js'
+import { setupPackageManagement, type InstalledApplication } from './package-management.js'
 import { setupPackagePageLifecycle } from './page-lifecycle.js'
 import type { ApplicationInterfaceLease } from './application-lifecycle.js'
 import { createApplicationInterfaceLifecycle } from './application-lifecycle.js'
@@ -44,7 +44,8 @@ const language = createHostLocale({ storage: localeStorage,
   },
   onLanguageChange(listener) { window.addEventListener('languagechange', listener); return () => window.removeEventListener('languagechange', listener) },
 })
-const t = createHostI18n(() => language.context.current().preferredLocale === 'en' ? 'en' : 'zh-CN')
+const locale = () => language.context.current().preferredLocale === 'en' ? 'en' : 'zh-CN'
+const t = createHostI18n(locale)
 const languageSelect = document.getElementById('application-language') as HTMLSelectElement | null
 let noticeKey: HostPlainMessageKey | '' = ''
 setupFloatingApplicationMenu(showApplicationMenu, applicationMenu, { signal: lifetime.signal, ...setupDesktopChrome(lifetime.signal) })
@@ -81,11 +82,21 @@ const capabilityDetailsOpen = new Map<string, boolean>()
 const applicationDetailsOpen = new Map<string, boolean>()
 let managerInteractionRevision = 0
 let packageManagement: ReturnType<typeof setupPackageManagement> | undefined
+let installedApps: readonly InstalledApplication[] = []
 const hideApplicationMenu = () => { if (applicationMenu.matches(':popover-open')) applicationMenu.hidePopover() }
 function syncManager() {
   showApplications.setAttribute('aria-expanded', String(manager.open))
-  if (manager.open && !closed && !packageManagement) packageManagement = setupPackageManagement(manager, { installationActions: document.getElementById('application-install-actions')!, activation: { prepare: prepareInterfaces }, reload: reloadForActivation })
-  else if (!manager.open && packageManagement) { const previous = packageManagement; packageManagement = undefined; void previous.dispose() }
+  if (manager.open && !closed && !packageManagement) {
+    packageManagement = setupPackageManagement(manager, {
+      locale, installationActions: document.getElementById('application-install-actions')!, applicationList: list,
+      onInstallations(rows) { installedApps = rows; renderList(true) },
+      refreshProducts() { void refresh() },
+      activation: { prepare: prepareInterfaces }, reload: reloadForActivation,
+    })
+  } else if (!manager.open && packageManagement) {
+    const previous = packageManagement; packageManagement = undefined; void previous.dispose()
+    installedApps = []; renderList()
+  }
 }
 const showManager = () => { if (!closed && !manager.open) { hideApplicationMenu(); manager.showModal(); syncManager() } }
 const hideManager = () => { if (manager.open) { manager.close(); syncManager() } }
@@ -127,14 +138,50 @@ function loadModule(app: ProductView): Promise<ApplicationWebModule> {
 function button(text: string, action: () => void) {
   const element = document.createElement('button'); element.type = 'button'; element.textContent = text; element.addEventListener('click', action); return element
 }
+function applicationRows(apps: readonly ProductView[], installations: readonly InstalledApplication[]) {
+  const products = new Map(apps.map(app => [app.definition.id, app]))
+  const packages = new Map(installations.map(item => [item.appId, item]))
+  const ids = new Set([...products.keys(), ...packages.keys()])
+  const counts = new Map<string, number>()
+  const rows = [...ids].map(id => {
+    const app = products.get(id), installation = packages.get(id)
+    const name = app?.definition.name ?? installation?.displayName ?? id
+    counts.set(name, (counts.get(name) ?? 0) + 1)
+    return { id, name, app, installation }
+  })
+  // Display names need not be unique. Keep every control's target unambiguous.
+  for (const row of rows) if (counts.get(row.name)! > 1) row.name += ` (${row.id})`
+  return rows
+}
+function renderInstallation(installation: InstalledApplication, name: string, heading: HTMLElement, content: HTMLElement) {
+  const versions = document.createElement('div'); versions.className = 'application-versions'
+  const backups = document.createElement('div'); backups.className = 'application-backups'
+  for (const { version, status } of installation.versions) {
+    const row = document.createElement('p'); row.className = 'application-version'
+    row.textContent = `v${version} · ${t(status)}`
+    if (status === 'pkgBackup') backups.append(row)
+    else {
+      if (status !== 'pkgActive') row.className += ' application-version-notice'
+      versions.append(row)
+    }
+  }
+  if (versions.children.length) heading.append(versions)
+  if (backups.children.length) (versions.children.length ? content : heading).append(backups)
+  const uninstall = document.createElement('div'); uninstall.className = 'application-uninstall'
+  const hint = document.createElement('p'); hint.textContent = t('uninstallInfo')
+  const remove = button(t('uninstall'), () => { void packageManagement?.removeApplication(installation.appId) })
+  remove.setAttribute('aria-label', t('uninstallNamed', { name }))
+  remove.disabled = !installation.canRemove
+  uninstall.append(hint, remove); content.append(uninstall)
+}
 function renderList(preserveFocus = false) {
-  const revision = JSON.stringify([language.context.current().revision, catalogAvailable, lifecycleFrozen, applications.map(app => {
+  const revision = JSON.stringify([language.context.current().revision, catalogAvailable, lifecycleFrozen, installedApps, applications.map(app => {
     const view = views.get(app.definition.id)
     return [app, !!view?.mounted, !!view?.control, !!view?.disposing, !!view?.loading, !!view?.error, !!view?.cleanupFailed]
   })])
   if (revision === listRevision) { renderNavigation(); return }
   listRevision = revision
-  // Locale changes keep the existing keyboard target within the shell's own controls.
+  // Product and package observations arrive independently. Keep the active control on refresh.
   const focusedCard = preserveFocus ? [...list.querySelectorAll<HTMLElement>('.application-card')].find(card => card.contains(document.activeElement)) : undefined
   const focusedKind = document.activeElement?.tagName.toLowerCase() === 'summary' ? 'summary' : 'button'
   const focusedIndex = focusedCard ? [...focusedCard.querySelectorAll<HTMLElement>(focusedKind)].indexOf(document.activeElement as HTMLElement) : -1
@@ -145,55 +192,24 @@ function renderList(preserveFocus = false) {
     if (appDetails && card.dataset.appId) applicationDetailsOpen.set(card.dataset.appId, appDetails.open)
   }
   list.replaceChildren()
-  if (!applications.length) { const empty = document.createElement('p'); empty.className = 'application-empty'; empty.textContent = t(catalogAvailable ? 'empty' : 'catalogUnavailable'); list.append(empty) }
-  for (const app of applications) {
-    const view = views.get(app.definition.id)
-    const card = document.createElement('article'); card.className = 'application-card'; card.dataset.appId = app.definition.id
+  const rows = applicationRows(applications, installedApps)
+  if (!rows.length) { const empty = document.createElement('p'); empty.className = 'application-empty'; empty.textContent = t(catalogAvailable ? 'empty' : 'catalogUnavailable'); list.append(empty) }
+  for (const { id, name, app, installation } of rows) {
+    const view = views.get(id)
+    const card = document.createElement('article'); card.className = 'application-card'; card.dataset.appId = id
     const header = document.createElement('header'); header.className = 'application-card-header'
+    const identity = document.createElement('div'); identity.className = 'application-identity'
     const heading = document.createElement('div'); heading.className = 'application-heading'
-    const title = document.createElement('h3'); title.textContent = app.definition.name; title.id = `application-title-${app.definition.id}`
+    const title = document.createElement('h3'); title.textContent = name; title.id = `application-title-${id}`
     card.setAttribute('aria-labelledby', title.id)
-    const state = document.createElement('span'); state.className = 'application-state'; state.textContent = view?.control ? t('controlling') : stateLabel(app)
-    state.dataset.state = !catalogAvailable ? 'unknown' : view?.control ? 'applying' : app.state
-    heading.append(title, state); header.append(heading); card.append(header)
-    const details = document.createElement('details'); details.className = 'application-details'; details.open = applicationDetailsOpen.get(app.definition.id) ?? (!!view?.error || app.state === 'failed' || app.state === 'blocked')
-    const summary = document.createElement('summary'); summary.textContent = '···'; summary.title = t('detailsNamed', { name: app.definition.name }); summary.setAttribute('aria-label', summary.title)
+    heading.append(title); identity.append(heading); header.append(identity); card.append(header)
+    const details = document.createElement('details'); details.className = 'application-details'; details.open = applicationDetailsOpen.get(id) ?? (!!view?.error || app?.state === 'failed' || app?.state === 'blocked')
+    const summary = document.createElement('summary'); summary.title = t('detailsNamed', { name }); summary.setAttribute('aria-label', summary.title)
     const content = document.createElement('div'); content.className = 'application-details-content'
-    details.append(summary, content); details.addEventListener('toggle', () => { applicationDetailsOpen.set(app.definition.id, details.open) })
-    if (app.definition.description) { const description = document.createElement('p'); description.className = 'application-description'; description.textContent = app.definition.description; content.append(description) }
-    const controls = document.createElement('div'); controls.className = 'application-card-actions'
-    const recovery = document.createElement('div'); recovery.className = 'application-recovery-actions'
-    const open = button(t(view?.mounted ? 'enter' : 'open'), () => { void enterApplication(app.definition.id) }); open.className = 'application-open'; open.setAttribute('aria-label', t('openNamed', { name: app.definition.name }))
-    open.disabled = lifecycleFrozen || !catalogAvailable || !app.definition.web || app.state === 'applying' || !!view?.control || !!view?.disposing || !!view?.cleanupFailed
-    header.append(open)
-    const unavailable = (app.capabilities ?? []).filter(capability => capability.status !== 'ready')
-    const required = unavailable.filter(capability => capability.required), optional = unavailable.filter(capability => !capability.required)
-    if (required.length) {
-      const issues = document.createElement('div'); issues.className = 'application-required-capabilities'; issues.setAttribute('role', 'note')
-      const label = document.createElement('p'); label.textContent = t('required'); issues.append(label, ...required.map(capabilityIssue)); card.append(issues)
-    }
-    if (optional.length) {
-      const details = document.createElement('details'); details.className = 'application-capabilities'; details.open = capabilityDetailsOpen.get(app.definition.id) ?? false
-      const summary = document.createElement('summary'); summary.textContent = optional.length === 1 && capabilityNames[optional[0]!.id] ? t('optionalNamed', { name: t(capabilityNames[optional[0]!.id]!) }) : t('optional', { count: optional.length })
-      details.append(summary, ...optional.map(capabilityIssue)); details.addEventListener('toggle', () => { capabilityDetailsOpen.set(app.definition.id, details.open) }); content.append(details)
-    }
-    if (view?.loading) { const loading = document.createElement('p'); loading.className = 'application-loading'; loading.setAttribute('role', 'status'); loading.textContent = t('loading'); card.append(loading) }
-    if (view?.error) { const reload = button(t('reload'), () => {
-      if (lifecycleFrozen) return
-      view.error = false; show(); hideManager(); void ensureMounted(view, 'select')
-    }); reload.disabled = lifecycleFrozen || !!view.cleanupFailed; recovery.append(reload) }
-    if (app.state === 'failed' || app.state === 'blocked') {
-      const retry = button(t('retry'), () => { void openApplication(app.definition.id, true) }); retry.disabled = lifecycleFrozen || !catalogAvailable || !!view?.control || !!view?.disposing || !!view?.cleanupFailed; recovery.append(retry)
-    }
-    if (app.desiredEnabled) {
-      const stop = button(t('stop'), () => { void stopApplication(app.definition.id) }); stop.className = 'application-stop'; stop.setAttribute('aria-label', t('stopNamed', { name: app.definition.name })); stop.disabled = lifecycleFrozen || !catalogAvailable || app.state === 'applying' || !!view?.control || !!view?.disposing || !!view?.cleanupFailed; controls.append(stop)
-    }
-    if (view) {
-      const close = button(t('close'), () => { void closeApplicationPage(app.definition.id) }); close.setAttribute('aria-label', t('closeNamed', { name: app.definition.name }))
-      close.disabled = lifecycleFrozen || !!view.control || !!view.disposing || !!view.cleanupFailed; controls.append(close)
-    }
-    content.append(controls); card.append(details)
-    if (recovery.children.length) card.append(recovery)
+    details.append(summary, content); details.addEventListener('toggle', () => { applicationDetailsOpen.set(id, details.open) })
+    if (app) renderProduct(app, view, { name, card, heading, header, content })
+    if (installation) renderInstallation(installation, name, identity, content)
+    if (content.children.length) card.append(details)
     list.append(card)
   }
   renderNavigation()
@@ -201,6 +217,48 @@ function renderList(preserveFocus = false) {
     const replacement = [...list.querySelectorAll<HTMLElement>('.application-card')].find(card => card.dataset.appId === focusedCard.dataset.appId)
     replacement?.querySelectorAll<HTMLElement>(focusedKind)[focusedIndex]?.focus({ preventScroll: true })
   }
+}
+function renderProduct(app: ProductView, view: ApplicationPanel | undefined, parts: {
+  name: string; card: HTMLElement; heading: HTMLElement; header: HTMLElement; content: HTMLElement
+}) {
+  const { name, card, heading, header, content } = parts
+  const state = document.createElement('span'); state.className = 'application-state'; state.textContent = view?.control ? t('controlling') : stateLabel(app)
+  state.dataset.state = !catalogAvailable ? 'unknown' : view?.control ? 'applying' : app.state
+  heading.append(state)
+  if (app.definition.description) { const description = document.createElement('p'); description.className = 'application-description'; description.textContent = app.definition.description; content.append(description) }
+  const controls = document.createElement('div'); controls.className = 'application-card-actions'
+  const recovery = document.createElement('div'); recovery.className = 'application-recovery-actions'
+  const open = button(t(view?.mounted ? 'enter' : 'open'), () => { void enterApplication(app.definition.id) }); open.className = 'application-open'; open.setAttribute('aria-label', t('openNamed', { name }))
+  open.disabled = lifecycleFrozen || !catalogAvailable || !app.definition.web || app.state === 'applying' || !!view?.control || !!view?.disposing || !!view?.cleanupFailed
+  header.append(open)
+  const unavailable = (app.capabilities ?? []).filter(capability => capability.status !== 'ready')
+  const required = unavailable.filter(capability => capability.required), optional = unavailable.filter(capability => !capability.required)
+  if (required.length) {
+    const issues = document.createElement('div'); issues.className = 'application-required-capabilities'; issues.setAttribute('role', 'note')
+    const label = document.createElement('p'); label.textContent = t('required'); issues.append(label, ...required.map(capabilityIssue)); card.append(issues)
+  }
+  if (optional.length) {
+    const details = document.createElement('details'); details.className = 'application-capabilities'; details.open = capabilityDetailsOpen.get(app.definition.id) ?? false
+    const summary = document.createElement('summary'); summary.textContent = optional.length === 1 && capabilityNames[optional[0]!.id] ? t('optionalNamed', { name: t(capabilityNames[optional[0]!.id]!) }) : t('optional', { count: optional.length })
+    details.append(summary, ...optional.map(capabilityIssue)); details.addEventListener('toggle', () => { capabilityDetailsOpen.set(app.definition.id, details.open) }); content.append(details)
+  }
+  if (view?.loading) { const loading = document.createElement('p'); loading.className = 'application-loading'; loading.setAttribute('role', 'status'); loading.textContent = t('loading'); card.append(loading) }
+  if (view?.error) { const reload = button(t('reload'), () => {
+    if (lifecycleFrozen) return
+    view.error = false; show(); hideManager(); void ensureMounted(view, 'select')
+  }); reload.disabled = lifecycleFrozen || !!view.cleanupFailed; recovery.append(reload) }
+  if (app.state === 'failed' || app.state === 'blocked') {
+    const retry = button(t('retry'), () => { void openApplication(app.definition.id, true) }); retry.disabled = lifecycleFrozen || !catalogAvailable || !!view?.control || !!view?.disposing || !!view?.cleanupFailed; recovery.append(retry)
+  }
+  if (app.desiredEnabled) {
+    const stop = button(t('stop'), () => { void stopApplication(app.definition.id) }); stop.className = 'application-stop'; stop.setAttribute('aria-label', t('stopNamed', { name })); stop.disabled = lifecycleFrozen || !catalogAvailable || app.state === 'applying' || !!view?.control || !!view?.disposing || !!view?.cleanupFailed; controls.append(stop)
+  }
+  if (view) {
+    const close = button(t('close'), () => { void closeApplicationPage(app.definition.id) }); close.setAttribute('aria-label', t('closeNamed', { name }))
+    close.disabled = lifecycleFrozen || !!view.control || !!view.disposing || !!view.cleanupFailed; controls.append(close)
+  }
+  if (controls.children.length) content.append(controls)
+  if (recovery.children.length) card.append(recovery)
 }
 function renderNavigation() {
   const menuItems = new Map([...menuList.querySelectorAll<HTMLButtonElement>('button')].map(element => [element.dataset.appId, element]))
@@ -515,7 +573,7 @@ function renderShellCopy() {
 languageSelect?.addEventListener('change', () => { language.setPreference(languageSelect.value as HostLocalePreference) }, { signal: lifetime.signal })
 language.context.subscribe(() => {
   if (closed) return
-  renderShellCopy(); renderNotice(); renderList(true); renderWorkspace()
+  renderShellCopy(); renderNotice(); packageManagement?.refreshLocale(); renderList(true); renderWorkspace()
 })
 renderShellCopy()
 applicationMenu.addEventListener('keydown', event => moveNavigationFocus(applicationMenu, event))
