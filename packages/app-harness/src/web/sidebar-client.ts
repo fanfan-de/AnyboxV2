@@ -1,4 +1,4 @@
-import { clampSidebarWidth, createSidebarStateStore, fitSidebars, sidebarBounds, sidebarSeparatorSize } from './sidebar-layout.js'
+import { clampSidebarWidth, createSidebarStateStore, fitSidebars, sidebarMaximum, sidebarMinimum, sidebarSeparatorSize } from './sidebar-layout.js'
 import type { SidebarFit, SidebarSide, SidebarStateStore } from './sidebar-layout.js'
 
 /** DOM ownership of the two outer sidebars; session views retain their own lifecycle. */
@@ -74,7 +74,10 @@ export function setupSidebarLayout(root: HTMLElement, options: {
       toggles[side].title = label; toggles[side].setAttribute('aria-label', label)
       if (side === 'left') leftLabel.textContent = label
       separators[side].hidden = !active || !fit[`${side}Docked`]
-      separators[side].setAttribute('aria-valuenow', String(Math.round(stateStore.read()[`${side}Width`])))
+      if (!separators[side].hidden) {
+        separators[side].setAttribute('aria-valuemax', String(Math.round(sidebarMaximum(side, fit))))
+        separators[side].setAttribute('aria-valuenow', String(Math.round(fit[`${side}Width`])))
+      }
     }
     backdrop.hidden = !drawer
     backdrop.setAttribute('aria-label', drawer === 'right' ? '收起右侧栏' : '关闭项目与会话')
@@ -113,7 +116,8 @@ export function setupSidebarLayout(root: HTMLElement, options: {
     }
   }
   function resize(side: SidebarSide, value: number): void {
-    stateStore.update(state => ({ ...state, [`${side}Width`]: clampSidebarWidth(side, value) }))
+    const next = clampSidebarWidth(side, value, fit)
+    if (next !== stateStore.read()[`${side}Width`]) stateStore.update(state => ({ ...state, [`${side}Width`]: next }))
   }
   function stopDrag(): void {
     if (drag) { try { separators[drag.side].releasePointerCapture(drag.pointerId) } catch { /* Capture may already have been released. */ } }
@@ -126,16 +130,16 @@ export function setupSidebarLayout(root: HTMLElement, options: {
   listen(required('agent--close-files'), 'click', () => fit.rightDrawer ? closeDrawers() : toggle('right'))
   listen(backdrop, 'click', () => closeDrawers())
   for (const side of ['left', 'right'] as const) {
-    const separator = separators[side], [minimum, maximum] = sidebarBounds[side]
-    separator.setAttribute('aria-valuemin', String(minimum)); separator.setAttribute('aria-valuemax', String(maximum))
+    const separator = separators[side], minimum = sidebarMinimum[side]
+    separator.setAttribute('aria-valuemin', String(minimum))
     listen(separator, 'keydown', event => {
       const key = event as KeyboardEvent
       if (!active || !fit[`${side}Docked`]) return
-      let value = stateStore.read()[`${side}Width`]
+      let value = fit[`${side}Width`]
       if (key.key === 'ArrowLeft') value += side === 'left' ? -10 : 10
       else if (key.key === 'ArrowRight') value += side === 'left' ? 10 : -10
       else if (key.key === 'Home') value = minimum
-      else if (key.key === 'End') value = maximum
+      else if (key.key === 'End') value = sidebarMaximum(side, fit)
       else return
       key.preventDefault(); resize(side, value)
     })
@@ -147,7 +151,7 @@ export function setupSidebarLayout(root: HTMLElement, options: {
     })
     listen(separator, 'pointermove', event => {
       const pointer = event as PointerEvent
-      if (!active || !drag || drag.side !== side || pointer.pointerId !== drag.pointerId) return
+      if (!active || !fit[`${side}Docked`] || !drag || drag.side !== side || pointer.pointerId !== drag.pointerId) return
       resize(side, drag.width + (pointer.clientX - drag.origin) * (side === 'left' ? 1 : -1))
     })
     listen(separator, 'pointerup', () => stopDrag())

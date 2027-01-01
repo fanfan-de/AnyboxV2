@@ -13,12 +13,19 @@ export const defaultSidebarState: SidebarState = {
   version: 1, leftWidth: 240, rightWidth: 600, leftExpanded: true, rightExpanded: true, collapsedProjects: [], perSession: {},
 }
 export const sidebarSeparatorSize = 1
-export const sidebarBounds = { left: [200, 360], right: [320, 720] } as const
-export type SidebarSide = keyof typeof sidebarBounds
+export const sidebarMinimum = { left: 200, right: 320 } as const
+export type SidebarSide = keyof typeof sidebarMinimum
+const centerMinimum = 320
 
-export function clampSidebarWidth(side: SidebarSide, width: number): number {
-  const [minimum, maximum] = sidebarBounds[side]
-  return Math.max(minimum, Math.min(maximum, Number.isFinite(width) ? width : defaultSidebarState[`${side}Width`]))
+/** A saved preference is independent of the window. Only a live resize uses the current fit. */
+export function sidebarMaximum(side: SidebarSide, fit?: SidebarFit): number {
+  if (side === 'left') return 360
+  return fit ? fit.rightWidth + fit.centerWidth - centerMinimum : Infinity
+}
+
+export function clampSidebarWidth(side: SidebarSide, width: number, fit?: SidebarFit): number {
+  const requested = Number.isFinite(width) ? width : defaultSidebarState[`${side}Width`]
+  return Math.max(sidebarMinimum[side], Math.min(sidebarMaximum(side, fit), requested))
 }
 
 export function restoreSidebarState(value: unknown): SidebarState {
@@ -53,17 +60,14 @@ export function fitSidebars(width: number, state: SidebarState): SidebarFit {
   const narrow = available <= 760
   const leftDocked = !narrow && state.leftExpanded
   // Determine this even while collapsed so opening a drawer does not persist a collapsed preference.
-  const rightDrawer = narrow || available < 320 + 320 + sidebarSeparatorSize + (leftDocked ? 200 + sidebarSeparatorSize : 0)
+  const rightDrawer = narrow || available < centerMinimum + sidebarMinimum.right + sidebarSeparatorSize +
+    (leftDocked ? sidebarMinimum.left + sidebarSeparatorSize : 0)
   const rightDocked = !rightDrawer && state.rightExpanded
-  let leftWidth = leftDocked ? clampSidebarWidth('left', state.leftWidth) : 0
-  let rightWidth = rightDocked ? clampSidebarWidth('right', state.rightWidth) : 0
   const separators = (Number(leftDocked) + Number(rightDocked)) * sidebarSeparatorSize
-  let deficit = Math.max(0, leftWidth + rightWidth + separators + 320 - available)
-  if (rightDocked) {
-    const shrink = Math.min(deficit, rightWidth - sidebarBounds.right[0])
-    rightWidth -= shrink; deficit -= shrink
-  }
-  if (leftDocked) leftWidth -= Math.min(deficit, leftWidth - sidebarBounds.left[0])
+  // Preserve the left preference first, reserving enough room for a docked file panel.
+  const space = available - separators - centerMinimum
+  const leftWidth = leftDocked ? Math.min(clampSidebarWidth('left', state.leftWidth), space - (rightDocked ? sidebarMinimum.right : 0)) : 0
+  const rightWidth = rightDocked ? Math.min(clampSidebarWidth('right', state.rightWidth), space - leftWidth) : 0
   return { leftWidth, rightWidth, leftDocked, rightDocked, leftDrawer: narrow, rightDrawer,
     centerWidth: Math.max(0, available - leftWidth - rightWidth - separators) }
 }

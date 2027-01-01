@@ -7,14 +7,16 @@ test('three-column fitting shrinks right before left and never changes desired w
   assert.deepEqual(fitSidebars(1440, defaultSidebarState), {
     leftWidth: 240, rightWidth: 600, leftDocked: true, rightDocked: true, leftDrawer: false, rightDrawer: false, centerWidth: 598,
   })
-  const desired = { ...defaultSidebarState, leftWidth: 360, rightWidth: 720 }
+  const desired = { ...defaultSidebarState, leftWidth: 360, rightWidth: 1500 }
+  assert.equal(fitSidebars(1920, desired).rightWidth, 1238)
+  assert.equal(fitSidebars(1920, desired).centerWidth, 320)
   assert.equal(fitSidebars(1200, desired).rightWidth, 518)
   assert.equal(fitSidebars(1200, desired).leftWidth, 360)
   assert.equal(fitSidebars(1000, desired).rightWidth, 320)
   assert.equal(fitSidebars(1000, desired).leftWidth, 358)
   assert.equal(fitSidebars(842, desired).centerWidth, 320)
   assert.equal(fitSidebars(841, desired).rightDrawer, true)
-  assert.equal(desired.leftWidth, 360); assert.equal(desired.rightWidth, 720)
+  assert.equal(desired.leftWidth, 360); assert.equal(desired.rightWidth, 1500)
 })
 
 test('collapsed sidebars reserve no space, while narrow containers use drawers', () => {
@@ -36,8 +38,9 @@ test('sidebar recovery and shared writes preserve independent session descriptor
   assert.deepEqual(store.read(), defaultSidebarState)
   const session = { expanded: ['src'], tabs: [{ kind: 'current', path: 'src/a.ts' }] }
   store.update(state => ({ ...state, perSession: { ...state.perSession, 'device:session': session } }))
-  store.update(state => ({ ...state, leftWidth: 300, rightExpanded: false }))
+  store.update(state => ({ ...state, leftWidth: 300, rightWidth: 1100, rightExpanded: false }))
   assert.deepEqual(store.read().perSession['device:session'], session)
+  assert.equal(store.read().rightWidth, 1100)
   assert.deepEqual(createSidebarStateStore('workspace.sidebars.v1', { storage }).read(), store.read())
   assert.equal(records.get('workspace'), '{"version":1,"root":{"kind":"pane"}}')
   assert.deepEqual(restoreSidebarState({ version: 99 }), defaultSidebarState)
@@ -159,6 +162,51 @@ test('keyboard and pointer resizing persist preferences; zero-size and hidden-ap
     assert.equal(f.shell.style.gridTemplateColumns, '0px 0px minmax(0, 1fr) 0px 0px')
     assert.equal(f.store.read().leftWidth, 305); assert.equal(f.store.read().rightWidth, 610)
     f.layout.dispose(); assert.equal(f.observer().disconnected, true)
+  } finally { f.restore() }
+})
+
+test('right drag uses all space above the center minimum and window resizing preserves the chosen width', () => {
+  const f = domFixture(1680)
+  try {
+    const right = f.element('right-sidebar-separator')
+    assert.equal(right.getAttribute('aria-valuemax'), '1118')
+    f.dispatch(right, 'pointerdown', { button: 0, pointerId: 1, clientX: 1079 })
+    f.dispatch(right, 'pointermove', { pointerId: 1, clientX: 700 })
+    assert.equal(f.store.read().rightWidth, 979)
+    f.dispatch(right, 'pointermove', { pointerId: 1, clientX: 100 })
+    f.dispatch(right, 'pointerup', { pointerId: 1 })
+    assert.equal(f.store.read().rightWidth, 1118)
+    assert.equal(f.shell.style.gridTemplateColumns, '240px 1px minmax(0, 1fr) 1px 1118px')
+
+    f.width(1280)
+    assert.equal(right.getAttribute('aria-valuemax'), '718')
+    assert.equal(right.getAttribute('aria-valuenow'), '718')
+    assert.equal(f.store.read().rightWidth, 1118)
+    f.width(1920)
+    assert.equal(right.getAttribute('aria-valuenow'), '1118')
+    assert.equal(f.shell.style.gridTemplateColumns, '240px 1px minmax(0, 1fr) 1px 1118px')
+  } finally { f.restore() }
+})
+
+test('right separator keys follow the effective width and account for the left sidebar and its divider', () => {
+  const f = domFixture(1440)
+  try {
+    const right = f.element('right-sidebar-separator')
+    f.dispatch(f.element('left-sidebar-separator'), 'keydown', { key: 'End' })
+    assert.equal(f.store.read().leftWidth, 360)
+    assert.equal(right.getAttribute('aria-valuemax'), '758')
+    f.dispatch(right, 'keydown', { key: 'End' })
+    assert.equal(f.store.read().rightWidth, 758)
+    f.dispatch(f.element('toggle-sidebar'), 'click')
+    assert.equal(right.getAttribute('aria-valuemax'), '1119')
+    f.dispatch(right, 'keydown', { key: 'End' })
+    assert.equal(f.store.read().rightWidth, 1119)
+    f.dispatch(f.element('toggle-sidebar'), 'click')
+    assert.equal(right.getAttribute('aria-valuenow'), '758')
+    f.dispatch(right, 'keydown', { key: 'ArrowRight' })
+    assert.equal(f.store.read().rightWidth, 748)
+    f.dispatch(right, 'keydown', { key: 'Home' })
+    assert.equal(f.store.read().rightWidth, 320)
   } finally { f.restore() }
 })
 

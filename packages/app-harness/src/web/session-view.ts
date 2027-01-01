@@ -128,7 +128,9 @@ export function createSessionPanel(pane: Pane, projectName: string, controller: 
     <aside class="conversation-tree-panel" aria-label="分支总览" hidden inert></aside>
     <div class="archive-banner" hidden><span>此会话已归档，仅供查看。</span><button type="button" data-restore-session>恢复会话</button></div>
     <div class="pane-notice notice" role="alert" hidden></div>
-    <div class="file-link-notice notice" role="status" hidden><span></span> <button type="button">关闭</button></div>
+    <div class="file-link-notice-anchor">
+      <div class="file-link-notice notice" role="status" hidden><span></span><button type="button">关闭</button></div>
+    </div>
     <div class="transcript" role="log" aria-label="对话内容" aria-live="polite" tabindex="0" hidden></div>
     <div class="transcript-navigation"><button type="button" class="follow-latest" aria-label="回到底部" title="回到底部" hidden>
       <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14m-6-6 6 6 6-6"/></svg>
