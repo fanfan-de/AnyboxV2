@@ -16,6 +16,7 @@ export function setupSidebarLayout(root: HTMLElement, options: {
   const left = required<HTMLElement>('agent--workspace-sidebar')
   const right = required<HTMLElement>('agent--file-sidebar')
   const center = required<HTMLElement>('agent--session-workspace')
+  const notices = required<HTMLElement>('agent--workspace-notices')
   const shell = left.closest<HTMLElement>('.workspace')!
   const backdrop = required<HTMLButtonElement>('agent--sidebar-backdrop')
   const leftToggle = required<HTMLButtonElement>('agent--toggle-sidebar')
@@ -81,6 +82,9 @@ export function setupSidebarLayout(root: HTMLElement, options: {
     }
     backdrop.hidden = !drawer
     backdrop.setAttribute('aria-label', drawer === 'right' ? '收起右侧栏' : '关闭项目与会话')
+    // Keep live messages and the dismiss button inside the drawer's focus boundary.
+    const noticeHost = drawer ? panels[drawer] : center
+    if (notices.parentElement !== noticeHost) noticeHost.append(notices)
     center.inert = !!drawer
     notify()
   }

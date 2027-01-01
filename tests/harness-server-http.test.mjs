@@ -559,7 +559,7 @@ test('Anybox Harness client assets and harness server HTTP complete one idempote
     assert.match(harnessSource, /context\.apiBase.*\/connections/)
     assert.equal((await fetch(`${f.assets.url}/products-manager.js`)).status, 404)
     assert.doesNotMatch(clientSource, /@nya\/core|deepseek-chat-completions/)
-    for (const asset of ['workspace-client', 'workspace-layout', 'session-client', 'session-view', 'tool-trace', 'prompt-client', 'protocols/modules', 'protocols/view']) {
+    for (const asset of ['workspace-client', 'workspace-layout', 'workspace-notices', 'session-client', 'session-view', 'tool-trace', 'prompt-client', 'protocols/modules', 'protocols/view']) {
       const response = await fetch(`${f.assets.url}/applications/harness/web/${asset}.js`)
       assert.equal(response.status, 200)
       assert.match(response.headers.get('content-type'), /javascript/)

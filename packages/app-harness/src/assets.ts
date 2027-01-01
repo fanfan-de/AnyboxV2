@@ -20,6 +20,7 @@ export const harnessAssets: readonly ApplicationAsset[] = [
   { path: '/applications/harness/web/models-directory-client.js', file: fileURLToPath(new URL('./web/models-directory-client.js', import.meta.url)), type: 'text/javascript; charset=utf-8' },
   { path: '/applications/harness/web/archive-client.js', file: fileURLToPath(new URL('./web/archive-client.js', import.meta.url)), type: 'text/javascript; charset=utf-8' },
   { path: '/applications/harness/web/workspace-client.js', file: fileURLToPath(new URL('./web/workspace-client.js', import.meta.url)), type: 'text/javascript; charset=utf-8' },
+  { path: '/applications/harness/web/workspace-notices.js', file: fileURLToPath(new URL('./web/workspace-notices.js', import.meta.url)), type: 'text/javascript; charset=utf-8' },
   { path: '/applications/harness/web/session-menu.js', file: fileURLToPath(new URL('./web/session-menu.js', import.meta.url)), type: 'text/javascript; charset=utf-8' },
   { path: '/applications/harness/web/project-directory-client.js', file: fileURLToPath(new URL('./web/project-directory-client.js', import.meta.url)), type: 'text/javascript; charset=utf-8' },
   { path: '/applications/harness/web/project-directory-view.js', file: fileURLToPath(new URL('./web/project-directory-view.js', import.meta.url)), type: 'text/javascript; charset=utf-8' },

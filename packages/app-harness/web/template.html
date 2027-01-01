@@ -16,6 +16,7 @@
           </section>
         </div>
         <footer class="sidebar-footer">
+          <div class="workspace-toast" role="status"></div>
           <button id="agent--open-settings" class="icon-button sidebar-settings-button" type="button" aria-label="Anybox Harness 设置" title="Anybox Harness 设置" aria-haspopup="dialog" aria-controls="agent--settings-dialog"><svg class="icon" aria-hidden="true"><use href="#agent--icon-settings"/></svg></button>
         </footer>
       </aside>
@@ -28,7 +29,13 @@
           <button id="agent--toggle-sidebar" class="icon-button" type="button" aria-controls="agent--workspace-sidebar" aria-expanded="true" title="收起侧栏"><svg class="icon" aria-hidden="true"><use href="#agent--icon-sidebar"/></svg><span id="agent--sidebar-toggle-label" class="sr-only">收起侧栏</span></button>
           <button id="agent--toggle-files" class="icon-button" type="button" aria-controls="agent--file-sidebar" aria-expanded="true" title="收起右侧栏" aria-label="收起右侧栏"><svg class="icon" aria-hidden="true"><use href="#agent--icon-panels"/></svg></button>
         </div>
-        <div id="agent--workspace-notice" class="notice workspace-notice" role="alert" hidden></div>
+        <div id="agent--workspace-notices" class="workspace-notices">
+          <div class="workspace-warning" hidden>
+            <span role="alert"></span>
+            <button type="button" class="icon-button" aria-label="关闭提示" title="关闭提示"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><use href="#agent--icon-close"/></svg></button>
+          </div>
+          <div class="workspace-toast" role="status"></div>
+        </div>
         <div id="agent--pane-tabs" class="pane-tabs" data-window-drag-region role="group" aria-label="切换会话面板" hidden></div>
         <div id="agent--pane-host" class="pane-host"></div>
       </section>
@@ -45,6 +52,7 @@
     </main>
   </div>
   <dialog id="agent--settings-dialog" class="settings-dialog" aria-label="Anybox Harness 设置">
+    <div class="workspace-toast" role="status"></div>
     <div class="settings-workspace">
       <button type="button" id="agent--settings-menu" aria-expanded="false" aria-controls="agent--environment-settings">
         <svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M3 5h18M3 12h18M3 19h18"/></svg>设置

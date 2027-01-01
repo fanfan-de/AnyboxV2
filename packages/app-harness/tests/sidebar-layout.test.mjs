@@ -69,6 +69,7 @@ function domFixture(initialWidth) {
       this.style = { gridTemplateColumns: '', setProperty() {} }
     }
     querySelector(selector) { return this.elements?.get(selector.slice(1)) ?? null }
+    append(element) { element.parentElement = this }
     querySelectorAll() { return this.targets }
     closest(selector) {
       if (selector === '.workspace') return this.parentElement
@@ -90,7 +91,7 @@ function domFixture(initialWidth) {
   globalThis.HTMLElement = Element; globalThis.Node = Element
   const document = new EventTarget(), root = new Element('root'), shell = new Element('workspace')
   root.ownerDocument = document; root.elements = new Map()
-  for (const id of ['workspace-sidebar', 'file-sidebar', 'session-workspace', 'sidebar-backdrop', 'toggle-sidebar', 'toggle-files',
+  for (const id of ['workspace-sidebar', 'file-sidebar', 'session-workspace', 'workspace-notices', 'sidebar-backdrop', 'toggle-sidebar', 'toggle-files',
     'sidebar-toggle-label', 'left-sidebar-separator', 'right-sidebar-separator', 'close-sidebar', 'close-files']) {
     root.elements.set(`agent--${id}`, new Element(`agent--${id}`, shell))
   }
@@ -120,14 +121,17 @@ test('container drawers are exclusive, release inert and focus, and close on app
     f.element('toggle-sidebar').focus(); f.dispatch(f.element('toggle-sidebar'), 'click')
     assert.equal(f.element('workspace-sidebar').hidden, false)
     assert.equal(f.element('session-workspace').inert, true)
+    assert.equal(f.element('workspace-notices').parentElement, f.element('workspace-sidebar'))
     assert.equal(f.document.activeElement, f.element('close-sidebar'))
     f.layout.openRight()
     assert.equal(f.element('workspace-sidebar').hidden, true)
     assert.equal(f.layout.rightVisible(), true)
     assert.equal(f.element('toggle-files').getAttribute('aria-label'), '收起右侧栏')
     assert.equal(f.element('sidebar-backdrop').getAttribute('aria-label'), '收起右侧栏')
+    assert.equal(f.element('workspace-notices').parentElement, f.element('file-sidebar'))
     f.dispatch(f.document, 'keydown', { key: 'Escape' })
     assert.equal(f.layout.rightVisible(), false); assert.equal(f.element('session-workspace').inert, false)
+    assert.equal(f.element('workspace-notices').parentElement, f.element('session-workspace'))
     f.layout.openRight(); f.layout.setActive(false); f.layout.setActive(true)
     assert.equal(f.layout.rightVisible(), false)
     assert.equal(f.store.read().rightExpanded, true, 'closing a temporary drawer preserves desktop preference')

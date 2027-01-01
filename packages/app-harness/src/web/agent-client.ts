@@ -19,6 +19,7 @@ export interface AgentMountedPage extends MountedPage {
   settingsState(): SettingsViewState
   restoreSettings(): void
   showSettingsBlocked(): void
+  showWarning(message: string): void
 }
 export function mountAgentPage(root: HTMLElement, api: HarnessClient, options: {
   selectedId?: string; layoutKey?: string; isActive(): boolean; connectionBlocked(): boolean; connectionBusy(): boolean;
@@ -130,12 +131,10 @@ export function mountAgentPage(root: HTMLElement, api: HarnessClient, options: {
   }
   const unsubscribeAgents = api.subscribeList('/agents', values => receiveAgents(values as readonly AgentView[]))
   void api<readonly AgentView[]>('/agents').then(receiveAgents).catch(error => {
-    if (closed) return
-    const notice = required<HTMLElement>('agent--workspace-notice')
-    notice.textContent = messageFor(error)
-    notice.hidden = false
+    if (!closed) workspace.showWarning(messageFor(error))
   })
   return {
+    showWarning: workspace.showWarning,
     openSettings, settingsState: () => settings.snapshot(), restoreSettings: () => settings.restore(), showSettingsBlocked: () => settings.showBlocked(),
     setActive(active) {
       if (!active) settingsDialog.close()

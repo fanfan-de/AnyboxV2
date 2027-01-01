@@ -65,10 +65,6 @@ export async function mountHarnessPage(root: HTMLElement, options: { context: Ap
       if (state.state === 'failed') throw Object.assign(new Error(state.error?.code), { status: 503, code: state.error?.code })
       return state.state === 'running'
     }
-    const show = (message = '') => {
-      const notice = content.querySelector<HTMLElement>('#agent--workspace-notice')
-      if (notice) { notice.textContent = message; notice.hidden = !message }
-    }
     const enterLocal = async (status: LocalPairingStatus) => {
       if (status.state !== 'ready') throw Object.assign(new Error(), { status: 503, code: status.error?.code ?? 'connection-unavailable' })
       const current = await requestJSON<readonly HarnessConnection[]>(`${options.context.apiBase}/connections`, undefined, lifetime.signal)
@@ -97,7 +93,7 @@ export async function mountHarnessPage(root: HTMLElement, options: { context: Ap
         const services = settingsServices(connections, states, local)
         const active = connections.filter((_, index) => states[index] === 'running')
         const key = JSON.stringify(states)
-        if (mountedKey === key) { if (activationError) show(activationError); return }
+        if (mountedKey === key) { if (activationError) child?.showWarning(activationError); return }
         if (child && (!child.canLeave() || !connectionUI?.canLeave())) return
         const settingsState = child?.settingsState() ?? options.settingsState
         await disposeWorkspace()
@@ -154,11 +150,12 @@ export async function mountHarnessPage(root: HTMLElement, options: { context: Ap
             : '请选择工作区服务，再添加项目。'
         }
         mountedKey = key
-        show(activationError || (connection && !active.some(item => item.id === connection.id) ? '所选服务尚未启动或暂时无法连接，请在「Agent 服务连接」中检查并启动。' : ''))
+        if (activationError) child.showWarning(activationError)
+        else if (connection && !active.some(item => item.id === connection.id)) child.showWarning('所选服务尚未启动或暂时无法连接，请在「Agent 服务连接」中检查并启动。')
         remember()
       } finally { busy = false }
     }
-    const schedule = (activate: boolean) => { transitions = transitions.then(() => mountWorkspace(activate)).catch(error => { if (!disposed) show(messageFor(error)) }) }
+    const schedule = (activate: boolean) => { transitions = transitions.then(() => mountWorkspace(activate)).catch(error => { if (!disposed) child?.showWarning(messageFor(error)) }) }
     // A saved local identity is a navigation hint only. Starting a new
     // generation and switching to another device are both explicit choices.
     let choosing = !!local.status?.canStart && (!connections.length ||

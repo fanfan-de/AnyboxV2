@@ -48,7 +48,7 @@
 .session-menu>button:hover, .session-menu>button:focus-visible { background: var(--selected); }
 .session-menu>button:disabled { background: transparent; }
 .session-menu>button[data-session-menu-action="archive"] { margin-top: 5px; border-top: 1px solid var(--line); border-top-left-radius: 0; border-top-right-radius: 0; }
-.sidebar-footer { display: flex; justify-content: flex-end; flex-shrink: 0; margin-top: 12px; padding: 12px 16px; border-top: 1px solid var(--line); }
+.sidebar-footer { position: relative; display: flex; justify-content: flex-end; flex-shrink: 0; margin-top: 12px; padding: 12px 16px; border-top: 1px solid var(--line); }
 .local-badge>span { width: 5px; height: 5px; flex-shrink: 0; border-radius: 50%; background: #788b72; }
 /* Sidebars fit the mounted Harness container; they do not reserve a collapsed slot. */
 .workspace>.sidebar { grid-column: 1; grid-row: 1; }
@@ -73,7 +73,7 @@
 .file-sidebar-heading>.icon-button { order: 2; }
 .file-tool-mark { width: 16px; height: 16px; color: var(--secondary); }
 .file-sidebar-content { flex: 1; min-width: 0; min-height: 0; display: flex; overflow: hidden; }
-.session-workspace { min-width: 0; min-height: 0; display: flex; flex-direction: column; background: var(--sidebar); overflow: hidden; }
+.session-workspace { position: relative; isolation: isolate; min-width: 0; min-height: 0; display: flex; flex-direction: column; background: var(--sidebar); overflow: hidden; }
 .window-controls-space, .pane-window-drag { display: none; }
 .workspace:has(>.sidebar[hidden]) .window-controls-space, .workspace[data-left-mode="drawer"] .window-controls-space { display: block; flex: 0 0 var(--anybox-window-controls-height, 0px); }
 .workspace-controls { display: flex; align-items: center; gap: 4px; flex-shrink: 0; }
@@ -172,6 +172,24 @@
 .run-count { font-size: 10px; color: var(--secondary); border-radius: 3px; padding: 1px 4px; background: #00000008; }
 .run-count-compact { display: none; }
 .notice { flex-shrink: 0; max-height: 25%; overflow: auto; margin: 8px 16px; background: #fff7eb; border: 1px solid #e6d2b5; color: #815728; border-radius: 6px; padding: 10px 12px; font-size: 12px; line-height: 1.5; }
+.workspace-notices { position: absolute; z-index: 6; inset: 48px 12px auto; display: flex; flex-direction: column; align-items: center; gap: 8px; pointer-events: none; }
+.sidebar > .workspace-notices, .file-sidebar > .workspace-notices { inset: auto 10px 68px; }
+.workspace-warning, .workspace-toast:not(:empty) {
+  display: flex; align-items: center; gap: 8px; width: fit-content; max-width: min(100%, 460px); padding: 8px 12px;
+  font-size: 12px; line-height: 18px; overflow-wrap: anywhere; border: 1px solid var(--line); border-radius: 9px;
+  box-shadow: 0 3px 12px #00000012, 0 1px 3px #0000000a;
+}
+.workspace-toast { pointer-events: none; background: var(--panel); color: var(--text); text-wrap: balance; }
+.workspace-toast:not(:empty)::before { content: ""; flex: none; width: 5px; height: 10px; margin: -3px 3px 0 2px; transform: rotate(45deg); border: solid var(--status-ready); border-width: 0 2px 2px 0; }
+.sidebar-footer > .workspace-toast {
+  position: absolute; top: 50%; left: 16px; transform: translateY(-50%); max-width: calc(100% - 68px); padding: 0;
+  background: transparent; box-shadow: none; border: 0; line-height: 17px; word-break: keep-all;
+}
+.settings-dialog > .workspace-toast { position: absolute; z-index: 3; inset: auto 12px 16px; margin-inline: auto; max-width: calc(100% - 24px); }
+.workspace-warning { pointer-events: auto; padding: 5px 5px 5px 12px; background: var(--status-warning-surface); color: var(--status-warning); }
+.workspace-warning > span { max-height: 25dvh; overflow: auto; overscroll-behavior: contain; }
+.workspace-warning > button { width: 26px; height: 26px; color: inherit; }
+.workspace-warning .icon { width: 15px; height: 15px; }
 .pane-notice button, .file-link-notice button { margin-left: 8px; padding: 2px 0; border: 0; background: transparent; color: inherit; font: inherit; text-decoration: underline; text-underline-offset: 3px; }
 /* Anchor below the pane controls without resizing the dialogue or run history. */
 .file-link-notice-anchor { position: relative; flex: 0 0 0; z-index: 2; }

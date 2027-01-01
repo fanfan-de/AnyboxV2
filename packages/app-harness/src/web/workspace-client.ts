@@ -22,6 +22,7 @@ import { setupSidebarLayout } from './sidebar-client.js'
 import { createFileSidebar, restoreFileSidebarSessionState } from './file-sidebar.js'
 import type { FilePreviewRequest } from './file-sidebar.js'
 import { createSessionMenu } from './session-menu.js'
+import { setupWorkspaceNotices } from './workspace-notices.js'
 
 export const workspaceKey = 'anybox.web.workspace.v2'
 const storage: BrowserStorage = {
@@ -48,7 +49,7 @@ export function setupWorkspace(api: Api, messageFor: (error: unknown) => string,
   const positionsKey = environment.storageKey ? `${environment.storageKey}.positions` : 'anybox.web.positions.v2'
   const routeHash = () => environment.route.read()
   const get = <T extends HTMLElement>(id: string) => root.querySelector(`#${id}`)! as T
-  const host = get<HTMLElement>('agent--pane-host'), tabs = get<HTMLElement>('agent--pane-tabs'), notice = get<HTMLElement>('agent--workspace-notice')
+  const host = get<HTMLElement>('agent--pane-host'), tabs = get<HTMLElement>('agent--pane-tabs')
   const workspaceControls = get<HTMLElement>('agent--workspace-controls')
   const projectList = get<HTMLElement>('agent--project-list')
   const addProject = get<HTMLButtonElement>('agent--add-project')
@@ -128,16 +129,16 @@ export function setupWorkspace(api: Api, messageFor: (error: unknown) => string,
   })
   const splitElements = new Map<string, { node: Split; element: HTMLElement; separator: HTMLElement }>()
   const listeners = new AbortController(), options = { signal: listeners.signal }
-  const showNotice = (message = '') => { notice.textContent = message; notice.hidden = !message }
+  const { showWarning, showStatus, clearStatus } = setupWorkspaceNotices(root, listeners.signal)
   const imageLeases = createImageLeaseKeeper({ api, drafts, pending,
     schedule: (callback, ms) => window.setTimeout(callback, ms), clear: timer => window.clearTimeout(timer as number),
     changed: () => { for (const bundle of bundles.values()) bundle.controller.imagesChanged() },
-    error: error => showNotice(messageFor(error)),
+    error: error => showWarning(messageFor(error)),
   })
   const fileLeases = createFileLeaseKeeper({ api, drafts, pending,
     schedule: (callback, ms) => window.setTimeout(callback, ms), clear: timer => window.clearTimeout(timer as number),
     changed: () => { for (const bundle of bundles.values()) bundle.controller.imagesChanged() },
-    error: error => showNotice(messageFor(error)),
+    error: error => showWarning(messageFor(error)),
   })
   const archiveWrites = new Set<string>()
   const archivePanel = setupArchivePanel(api, messageFor, {
@@ -158,10 +159,10 @@ export function setupWorkspace(api: Api, messageFor: (error: unknown) => string,
       if (archive) {
         const pane = panes(state.root).find(item => item.sessionId === id)
         if (pane) close(pane.id)
-        showNotice('会话已归档，可从“设置 → 已归档会话”查看或恢复。')
+        showStatus('已归档，可在设置中恢复', 'sidebar')
       } else {
         await bundles.get(id)?.controller.refresh()
-        showNotice('会话已恢复。')
+        showStatus('会话已恢复')
       }
       await sessionIndex.load(projectId)
       archivePanel.refresh()
@@ -177,17 +178,17 @@ export function setupWorkspace(api: Api, messageFor: (error: unknown) => string,
     return value as ImageRef
   }
   try { state = restoreWorkspace(JSON.parse(storage.getItem(layoutKey) ?? 'null')) }
-  catch { showNotice('无法读取工作区布局，将打开当前链接中的会话。') }
+  catch { showWarning('无法读取工作区布局，将打开当前链接中的会话。') }
   const persist = () => {
     try { storage.setItem(layoutKey, JSON.stringify(state)) }
-    catch { showNotice('浏览器无法保存布局，本次仍可使用分屏；刷新后可能无法恢复。') }
+    catch { showWarning('浏览器无法保存布局，本次仍可使用分屏；刷新后可能无法恢复。') }
   }
   const size = (): Size => ({ width: host.clientWidth, height: host.clientHeight })
   const activePane = () => panes(state.root).find(pane => pane.id === state.activePaneId)
   const titleFor = (ref: SessionRef) => bundles.get(ref.sessionId)?.controller.snapshot().session?.title ||
     sessionIndex.get(ref.projectId)?.sessions.find(session => session.id === ref.sessionId)?.title
   const sidebarState = createSidebarStateStore(`${layoutKey}.sidebars.v1`, { storage,
-    onStorageError: () => showNotice('浏览器无法保存边栏与文件视图位置，当前工作区仍可使用。'),
+    onStorageError: () => showWarning('浏览器无法保存边栏与文件视图位置，当前工作区仍可使用。'),
   })
   // Manual choices in the toolbar or content supersede pending filename lookups in chat.
   get('agent--file-sidebar').addEventListener('click', () => {
@@ -200,7 +201,7 @@ export function setupWorkspace(api: Api, messageFor: (error: unknown) => string,
     changed(sessionId, value) {
       if (disposed) return
       try { sidebarState.update(current => ({ ...current, perSession: { ...current.perSession, [sessionId]: value } })) }
-      catch { showNotice('浏览器无法保存文件视图位置，当前工作区仍可使用。') }
+      catch { showWarning('浏览器无法保存文件视图位置，当前工作区仍可使用。') }
     },
   })
   const sidebarLayout = setupSidebarLayout(root, {
@@ -242,7 +243,7 @@ export function setupWorkspace(api: Api, messageFor: (error: unknown) => string,
     },
     select(ref, action) {
       if (action === 'archive') {
-        void changeArchive(ref.sessionId, ref.projectId, true).catch(error => { if (!disposed) showNotice(messageFor(error)) })
+        void changeArchive(ref.sessionId, ref.projectId, true).catch(error => { if (!disposed) showWarning(messageFor(error)) })
       } else if (state.activePaneId) {
         selectProject(ref.projectId)
         performSplit(ref, state.activePaneId, action)
@@ -269,7 +270,7 @@ export function setupWorkspace(api: Api, messageFor: (error: unknown) => string,
       if (workspaceControls.parentElement !== heading) heading.insertBefore(workspaceControls, heading.querySelector('.pane-close'))
     } else {
       const center = get<HTMLElement>('agent--session-workspace')
-      if (workspaceControls.parentElement !== center) center.insertBefore(workspaceControls, notice)
+      if (workspaceControls.parentElement !== center) center.insertBefore(workspaceControls, tabs)
     }
     for (const button of host.querySelectorAll<HTMLButtonElement>('[data-create-session]')) button.disabled = !canCreateSession
     for (const button of host.querySelectorAll<HTMLButtonElement>('[data-add-project]')) button.disabled = addProject.disabled
@@ -339,19 +340,19 @@ export function setupWorkspace(api: Api, messageFor: (error: unknown) => string,
         savePosition(position) {
           positions.set(pane.sessionId, position)
           try { storage.setItem(positionsKey, JSON.stringify(Object.fromEntries(positions))) }
-          catch { showNotice('浏览器无法保存查看位置，刷新后需要重新选择分支。') }
+          catch { showWarning('浏览器无法保存查看位置，刷新后需要重新选择分支。') }
         },
         schedule: (callback, ms) => window.setTimeout(callback, ms), clear: timer => window.clearTimeout(timer as number),
         archived(ref) {
           const pane = panes(state.root).find(item => item.sessionId === ref.sessionId)
           if (pane) close(pane.id)
-          showNotice('会话已在其他页面归档，已关闭对应面板。')
+          showStatus('会话已在其他页面归档，已关闭对应面板')
           void sessionIndex.load(ref.projectId)
           archivePanel.refresh()
         },
         missing(ref) {
           const item = panes(state.root).find(value => value.sessionId === ref.sessionId)
-          if (item) { showNotice('会话不存在或不属于该项目，已从工作区移除。'); setWorkspace(closePane(state, item.id)) }
+          if (item) { showWarning('会话不存在或不属于该项目，已从工作区移除。'); setWorkspace(closePane(state, item.id)) }
         },
       })
       bundle = { controller, scroll: { dialogue: 0 } }
@@ -372,7 +373,7 @@ export function setupWorkspace(api: Api, messageFor: (error: unknown) => string,
             const element = bundles.get(pane.sessionId)?.view?.element
             if (applicationActive) (element?.querySelector<HTMLElement>('.composer:not([hidden]) .message-input:not(:disabled)') ?? element)?.focus({ preventScroll: true })
           }
-          catch (error) { if (!disposed) showNotice(messageFor(error)) }
+          catch (error) { if (!disposed) showWarning(messageFor(error)) }
         }, openFile, skillsApi)
     }
     bundle.view.setProjectName(projectLabel(projects.find(item => item.id === pane.projectId)) ?? pane.projectId)
@@ -633,7 +634,7 @@ export function setupWorkspace(api: Api, messageFor: (error: unknown) => string,
     const parsed = parseRoute(routeHash())
     if (!parsed) return
     if (waitForProjectSnapshot(parsed.projectId, receivedProjects, initialProjectsSettled)) return
-    if (!projects.some(item => item.id === parsed.projectId)) { showNotice('项目不存在。'); updateURL(); return }
+    if (!projects.some(item => item.id === parsed.projectId)) { showWarning('项目不存在。'); updateURL(); return }
     if (parsed.sessionId) open({ projectId: parsed.projectId, sessionId: parsed.sessionId }, false)
     else selectProject(parsed.projectId, { expand: false })
   }
@@ -788,7 +789,7 @@ export function setupWorkspace(api: Api, messageFor: (error: unknown) => string,
       if (disposed) return
       open({ projectId: created.projectId, sessionId: created.id })
       void sessionIndex.load(created.projectId)
-    })().catch(error => { if (!disposed) showNotice(messageFor(error)) }).finally(() => { creating = false; if (!disposed) refreshControls() })
+    })().catch(error => { if (!disposed) showWarning(messageFor(error)) }).finally(() => { creating = false; if (!disposed) refreshControls() })
   }
   const projectPicker = setupProjectDirectoryPicker(messageFor, opened => {
     if (disposed) return
@@ -800,7 +801,7 @@ export function setupWorkspace(api: Api, messageFor: (error: unknown) => string,
       if (disposed) return
       projects = value; renderNavigation(); refreshControls()
       for (const item of projects) if (!sessionIndex.get(item.id)) void sessionIndex.load(item.id)
-    }).catch(error => { if (!disposed) showNotice(messageFor(error)) })
+    }).catch(error => { if (!disposed) showWarning(messageFor(error)) })
   }, root)
   addProject.addEventListener('click', () => {
     const target = multi.directoryTarget?.()
@@ -868,7 +869,7 @@ export function setupWorkspace(api: Api, messageFor: (error: unknown) => string,
     if (!waiting) { persist(); updateURL() }
   }
   const unsubscribeProjects = multi.subscribeList?.('/projects', values => receiveProjects(values as readonly ProjectView[]))
-  void api<readonly ProjectView[]>('/projects').then(values => { initialProjectsSettled = true; receiveProjects(values) }).catch(error => showNotice(messageFor(error)))
+  void api<readonly ProjectView[]>('/projects').then(values => { initialProjectsSettled = true; receiveProjects(values) }).catch(error => showWarning(messageFor(error)))
   return {
     openSidebar: () => sidebarLayout.openLeft(),
     closeSidebar: () => { sessionMenu.close(); sidebarLayout.closeDrawers() },
@@ -877,12 +878,12 @@ export function setupWorkspace(api: Api, messageFor: (error: unknown) => string,
       applicationActive = active
       sidebarLayout.setActive(active)
       fileSidebar.setVisible(active && !document.hidden && sidebarLayout.rightVisible())
-      if (!active) { workspaceDialogs.close(); sessionMenu.close(); void projectPicker.close(); dragCleanup?.(); resizeCleanup?.(); for (const bundle of bundles.values()) bundle.view?.deactivate(); return }
+      if (!active) { clearStatus(); workspaceDialogs.close(); sessionMenu.close(); void projectPicker.close(); dragCleanup?.(); resizeCleanup?.(); for (const bundle of bundles.values()) bundle.view?.deactivate(); return }
       if (disposed) return
       renderLayout()
       for (const bundle of bundles.values()) void bundle.controller.refresh()
     },
-    refreshControls,
+    refreshControls, showWarning,
     dispose() {
       unsubscribeRoute?.()
       disposed = true
