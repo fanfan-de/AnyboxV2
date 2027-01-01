@@ -1,3 +1,4 @@
+import { homedir } from 'node:os'
 import { productActivityServiceKey } from '@anybox/application-api/contracts'
 import type { ProductActivityPort } from '@anybox/application-api/contracts'
 import { hostAccessServiceKey } from '@anybox/application-api/node'
@@ -18,7 +19,8 @@ export const harnessServerHttp = Object.freeze({ service: harnessServerHttpServi
   selfAuthenticated: Object.freeze(['/units/unit']) })
 export function harnessServerApplication(config: HarnessServerConfig, options: HarnessServerRuntimeOptions = {}): ApplicationRegistration {
   return { legacyTarget: { fromCombinationV1: true, enabledIfMigrated: 'run-state' },
-    capabilityRequirements: { required: { 'storage.sqlite': '^1.2.0' }, optional: { 'system.directory-picker': '^1.0.0' } }, definition: harnessDefinition, createRuntime: (root, context) => createHarnessServerRuntime(root, config, options, {
+    capabilityRequirements: { required: { 'storage.sqlite': '^1.2.0' }, optional: { 'system.directory-picker': '^1.0.0' } }, definition: harnessDefinition,
+    createRuntime: (root, context) => createHarnessServerRuntime(root, config, { ...options, projectDirectoryHome: options.projectDirectoryHome ?? homedir() }, {
     serviceBindings: context?.serviceBindings,
     registerStopGuard: guard => root.get<ProductActivityPort>(context?.serviceBindings?.[productActivityServiceKey] ?? productActivityServiceKey)!.registerGuard('agent', guard),
     http: { inject: [productActivityServiceKey, ...(options.authenticated === false ? [] : [hostAccessServiceKey]),

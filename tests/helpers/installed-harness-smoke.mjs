@@ -7,7 +7,7 @@ import { generateKeyPairSync, randomUUID } from 'node:crypto'
 import { createServer } from 'node:http'
 import { setTimeout as delay } from 'node:timers/promises'
 import { once } from 'node:events'
-import { mkdtemp, writeFile, rm, mkdir, symlink, stat, readFile } from 'node:fs/promises'
+import { mkdtemp, writeFile, rm, mkdir, symlink, stat, readFile, realpath } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -86,7 +86,9 @@ async function exerciseDesktop(archive) {
     args = [script]
   }
   const { stdout, stderr } = await run(executable, args, { cwd: dir, timeout: 180_000, env })
-  assert.ok(stdout.includes('archive-installed') && stdout.includes('remote-form-ready') && stdout.includes('local-workspace-ready') && stdout.includes('independent-worker-ready'), stderr.slice(-1200))
+  for (const stage of ['archive-installed', 'remote-form-ready', 'local-workspace-ready', 'directory-chooser-ready', 'independent-worker-ready']) {
+    assert.ok(stdout.includes(stage), stage + ' failed. ' + stderr.slice(-1200))
+  }
   assert.equal((await worker.status()).state, 'running')
   console.log('Verified the remote form, local workspace and independent Computer surviving Electron shutdown' + (bundled ? ' with bundled Node and no executable search path' : ''))
 }
@@ -219,6 +221,8 @@ try {
   } else if (desktop) await exerciseDesktop(archives['app-harness'])
   else if (migration) await exerciseMigration(archives)
   else {
+    // The installed service must browse a disposable home, never the operator's files.
+    if (!remote) process.env[process.platform === 'win32' ? 'USERPROFILE' : 'HOME'] = dir
     host = await startManagedApplicationHost(options)
     const { call, install, activate } = managedInstaller(host)
     for (const bytes of Object.values(archives)) await install(bytes)
@@ -248,10 +252,23 @@ async function exerciseApplications(call) {
   const personal = await local('personal-agent')
   assert.equal(host.state.roles.length, 3)
   assert.notEqual(harness.connection.instanceId, personal.connection.instanceId)
-  assert.deepEqual(await harness.api('/projects'), [])
   console.log('Separate local services ready')
   const project = join(dir, 'workspace')
   await mkdir(project)
+  const { capabilities } = await harness.api('/instance')
+  assert.ok(capabilities.includes('projects.browse'))
+  const browse = '/projects/directories/browse'
+  const { browseId, homePath } = await harness.api(browse, { action: 'open' })
+  try {
+    assert.equal(homePath, dir)
+    const page = await harness.api(browse, { action: 'page', browseId, page: 0 })
+    assert.equal(page.path, await realpath(dir))
+    assert.ok(page.entries.some(entry => entry.kind === 'directory' && entry.name === 'workspace'))
+  } finally {
+    assert.deepEqual(await harness.api('/projects/directories/close', { browseId }), { ok: true })
+  }
+  assert.deepEqual(await harness.api('/projects'), [])
+  console.log('Verified installed Harness can browse its home without registering a project')
   const created = await harness.api('/projects', { path: project })
   assert.ok(created.id)
   await writeFile(join(project, 'proof.txt'), nonce)

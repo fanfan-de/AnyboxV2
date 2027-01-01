@@ -15,7 +15,7 @@ umask 077
 root="$HOME/.local/share/Anybox/primary"
 trust="$PWD/host/application-trust.json"
 anybox() { "$PWD/host/anybox" "$@"; }
-anybox install agent-0.1.18-linux-x64.anybox-app --directory "$root" --trust "$trust" --request-id first-install
+anybox install agent-0.1.22-linux-x64.anybox-app --directory "$root" --trust "$trust" --request-id first-install
 anybox server setup --directory "$root" --app agent --trust "$trust" --port 3001
 ```
 

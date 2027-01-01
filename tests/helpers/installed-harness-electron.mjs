@@ -1,7 +1,8 @@
 // Imported before the real desktop entry in an isolated smoke process.
 import assert from 'node:assert/strict'
 import { once } from 'node:events'
-import { join } from 'node:path'
+import { mkdir, realpath } from 'node:fs/promises'
+import { basename, join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { app, dialog } from 'electron'
 
@@ -77,6 +78,46 @@ async function exercise(page) {
   assert.doesNotMatch(JSON.stringify([connections, status]), /[a-f0-9-]{36}\.[a-zA-Z0-9_-]{43}/)
   assert.equal(await page.executeJavaScript('!!document.querySelector("#agent--settings-dialog[open]")'), false)
   process.stdout.write('local-workspace-ready\n')
+
+  const home = await realpath(process.cwd())
+  assert.equal(await realpath(process.env.HOME), home)
+  assert.match(basename(home), /^anybox-installed-/)
+  const child = join(home, 'picker-test')
+  await mkdir(child)
+  const picker = 'dialog.project-directory-dialog[open]'
+  const row = `${picker} [data-list] .project-directory-entry[data-directory-path=${JSON.stringify(child)}]`
+  const location = path => visible(`${picker} [data-breadcrumbs] [aria-current="location"][data-directory-path=${JSON.stringify(path)}]`)
+  await visible('#agent--add-project', true)
+  await visible(row, true)
+  await visible(row + '[aria-pressed="true"]')
+  await location(home)
+  await page.executeJavaScript(`document.querySelector(${JSON.stringify(row)}).dispatchEvent(new MouseEvent('dblclick', { bubbles: true }))`)
+  await location(child)
+  // Match a mouse click. The history button loses focus when it disables itself.
+  await page.executeJavaScript(`(() => {
+    const back = document.querySelector(${JSON.stringify(picker + ' [data-back]')})
+    back.focus()
+    back.click()
+  })()`)
+  await location(home)
+  await page.executeJavaScript(`document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { key: 'l', ctrlKey: true, bubbles: true }))`)
+  assert.equal(await page.executeJavaScript('document.activeElement.matches("[data-path]")'), true)
+  await page.executeJavaScript(`document.querySelector(${JSON.stringify(picker)}).dispatchEvent(new Event('cancel', { cancelable: true }))`)
+  await page.executeJavaScript(`(() => {
+    const button = document.querySelector(${JSON.stringify(row)})
+    button.focus()
+    button.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+  })()`)
+  await location(child)
+  await visible(picker + ' [data-back]', true)
+  await location(home)
+  await visible(picker + ' [data-forward]', true)
+  await location(child)
+  await visible(picker + ' [data-cancel]', true)
+  assert.equal(await page.executeJavaScript(`!!document.querySelector(${JSON.stringify(picker)})`), false)
+  assert.deepEqual(await read('connections/' + status.connectionId + '/v1/projects'), [])
+  process.stdout.write('directory-chooser-ready\n')
+
   assert.equal((await read('computer/status')).state, 'stopped')
   const start = await page.executeJavaScript(`fetch('/api/client/v1/apps/agent/computer/start', {
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}'

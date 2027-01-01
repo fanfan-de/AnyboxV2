@@ -8,7 +8,7 @@ Projects 为执行设备目录建立稳定项目身份，查询目录当前是�
 
 - 源码：[Projects 组件](../../../packages/app-harness/src/core/project/component.ts)、[RuntimeInputs](../../../packages/app-harness/src/core/contracts.ts)。
 - 工厂：`createProjectComponent(inputs, options?)`；组件名：`harness-projects`；配置类型：`void`。
-- `options.directoryHome` 由宿主通过 `HarnessServerCoreOptions.projectDirectoryHome` 传入，生产默认是执行端系统用户主目录；未配置只禁用浏览，不影响旧接口。
+- `options.directoryHome` 来自 `HarnessServerCoreOptions.projectDirectoryHome`。[已安装应用和静态组合](../../../packages/app-harness/src/registration.ts)在创建执行端运行时才读取系统用户主目录，安装准备阶段不读取。[独立服务](../../../packages/app-harness/src/server.ts)沿用相同默认值。显式传入的主目录优先。直接嵌入底层运行时且未配置主目录时，仍可登记绝对路径。
 - `options.initialProjects` 接收受信宿主预登记路径；每次依赖就绪后的激活先幂等登记，再提供服务，因此首次启用 Agent 或从 PENDING 恢复均会处理宿主配置。路径无效会使该次组件启动失败，先前成功登记的项目仍保留，显式重试继续幂等登记。
 - `inputs.now()` 和 `inputs.newId()` 由组合根注入，默认时间与 ID 生成不写死在领域动作里。
 - 注入 [本地存储](../infrastructure/local-sqlite.md) 的 `local-storage`；提供 `harness.projects: ProjectPort`。远端查询经组合根传入的 `computerQuery` 按调用解析当前 [Worker 路由](../computers/worker-router.md)，避免与 worker 根工具的 Projects 依赖形成循环。
@@ -61,6 +61,8 @@ openProject 首先 realpath 解析目录别名，并确认目标是目录；文�
 可用性是检查时的状态，不保证未来文件操作一定成功。工具使用固定 workspacePath 时继续负责实际进程启动、文件打开及补丁预检；省略时保留原目录查询。项目路径不是访问控制或路径沙箱，不能把选择项目当作权限限制。服务没有遗留项目格式导入逻辑，迁移由通用存储按已登记版本执行。
 
 ## 验证
+
+[可选能力测试](../../../tests/application-optional-capabilities.test.mjs)验证没有可用的系统目录选择器时仍可浏览执行端主目录。[安装包验收](../../../tests/helpers/installed-harness-smoke.mjs)使用临时主目录验证能力声明、首页读取、关闭与浏览不登记项目。
 
 `tests/remote-project-directory-selection.test.mjs` 验证统一环境下本机目录能力与显式远端登记可以并存；前端控制器测试保证远端选择不调用本机浏览、创建或系统目录窗口。`tests/project-directories.test.mjs` 覆盖本机默认、多环境同路径、跨平台远端路径与失败不回退。
 

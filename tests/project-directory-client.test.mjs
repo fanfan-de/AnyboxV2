@@ -65,6 +65,138 @@ test('first browse uses remote home; browse, page and cancel do not register a p
   assert.equal(f.calls.filter(call => call.url === '/projects').length, 0)
 })
 
+const child = { name: 'project', path: '/remote/home/project', kind: 'directory' }
+function listedPage(body) {
+  if (body?.action !== 'page') return
+  return {
+    ...page(body.browseId, '/remote/home', body.page, body.page ? null : 1),
+    entries: body.page ? [] : [child, { name: 'private', path: '/remote/home/private', kind: 'symlink', reason: 'directory-permission-denied' }],
+  }
+}
+
+test('selecting an available child only registers it on confirmation and never navigates', async () => {
+  const f = fixture({ api: (_, body) => listedPage(body) }), c = f.controller
+  c.selectEntry(child.path); await c.submit()
+  assert.equal(f.calls.length, 0)
+  await c.initialize()
+  const count = f.calls.length
+  for (const path of ['/other', '/remote/home/private']) {
+    c.selectEntry(path)
+    assert.equal(c.snapshot().selectedPath, undefined)
+  }
+  c.selectEntry(child.path)
+  assert.equal(c.snapshot().selectedPath, child.path)
+  assert.equal(c.snapshot().pathInput, '/remote/home')
+  assert.equal(f.calls.length, count)
+  assert.equal(f.positions.get(instance), '/remote/home')
+  c.selectEntry()
+  assert.equal(c.snapshot().selectedPath, undefined)
+  c.selectEntry(child.path); await c.submit()
+  assert.equal(f.selected[0].path, child.path)
+  assert.equal(f.positions.get(instance), child.path)
+  await c.close()
+})
+
+test('entry selection is scoped to the active listing and never overrides a draft or a new folder form', async () => {
+  const f = fixture({ api: (_, body) => listedPage(body) }), c = f.controller
+  await c.initialize()
+  c.selectEntry(child.path); c.filter('pro', true); await tick()
+  assert.equal(c.snapshot().selectedPath, undefined)
+  c.selectEntry(child.path); await c.next()
+  c.selectEntry(child.path)
+  assert.equal(c.snapshot().selectedPath, undefined)
+  assert.equal(c.snapshot().canBack, false)
+  await c.restart()
+  c.selectEntry(child.path); c.beginCreate()
+  c.selectEntry(child.path); await c.submit()
+  assert.equal(c.snapshot().selectedPath, undefined)
+  c.cancelCreate()
+  c.selectEntry(child.path); c.setPath('/draft')
+  c.selectEntry(child.path); await c.submit()
+  assert.equal(c.snapshot().selectedPath, undefined)
+  await c.next(); await c.restart()
+  assert.equal(c.snapshot().pathInput, '/draft')
+  assert.equal(c.snapshot().canSelect, false)
+  assert.equal(f.selected.length, 0)
+  c.setPath('/remote/home'); c.selectEntry(child.path); await c.restart()
+  assert.equal(c.snapshot().selectedPath, undefined)
+  await c.submit()
+  assert.equal(f.selected[0].path, '/remote/home')
+  await c.close()
+})
+
+test('pending and failed navigation cannot register a stale child from the previous page', async () => {
+  const response = deferred()
+  const f = fixture({ api(_, body) {
+    if (body?.action === 'open' && body.path === child.path) return response.promise
+    return listedPage(body)
+  } }), c = f.controller
+  await c.initialize()
+  c.selectEntry(child.path)
+  const pending = c.navigate(child.path)
+  c.selectEntry(child.path); await c.submit()
+  assert.equal(c.snapshot().selectedPath, undefined)
+  response.reject(failure('directory-missing')); await pending
+  c.setPath('/remote/home'); c.selectEntry(child.path); await c.submit()
+  assert.equal(c.snapshot().selectedPath, undefined)
+  assert.equal(c.snapshot().canBack, false)
+  assert.equal(f.calls.some(call => call.url === '/projects'), false)
+  await c.close()
+})
+
+test('history uses canonical directories, keeps forward on a refresh and drops it on a new branch', async () => {
+  const f = fixture({ api(_, body) {
+    if (body?.action === 'page' && body.browseId === '2') return page('2', '/canonical')
+  } }), c = f.controller
+  await c.initialize()
+  assert.equal(c.snapshot().canBack, false)
+  await c.navigate('/alias'); await c.navigate('/last')
+  await c.back()
+  assert.equal(c.snapshot().page.path, '/canonical')
+  c.filter('project', true); await tick()
+  await c.restart(); await c.navigate('/canonical')
+  assert.equal(c.snapshot().query, 'project')
+  assert.equal(c.snapshot().canForward, true)
+  await c.forward()
+  assert.equal(c.snapshot().page.path, '/last')
+  assert.equal(c.snapshot().canForward, false)
+  assert.deepEqual(f.calls.findLast(call => call.body?.action === 'open').body, { action: 'open', path: '/last', query: '', showHidden: true })
+  await c.back(); await c.back()
+  assert.equal(c.snapshot().page.path, '/remote/home')
+  assert.equal(c.snapshot().canBack, false)
+  await c.navigate('/branch'); await c.forward()
+  assert.equal(c.snapshot().page.path, '/branch')
+  assert.equal(c.snapshot().canForward, false)
+  await c.close()
+})
+
+test('a failed or superseded history request never moves the cursor and retry preserves direction', async () => {
+  const response = deferred()
+  let fail = false, hold = false
+  const f = fixture({ api(_, body) {
+    if (body?.action !== 'page') return
+    if (fail) return Promise.reject(failure('directory-unavailable'))
+    if (hold) return response.promise
+  } }), c = f.controller
+  await c.initialize(); await c.navigate('/second')
+  fail = true; await c.back()
+  assert.equal(c.snapshot().page.path, '/second')
+  assert.equal(c.snapshot().canForward, false)
+  fail = false; await c.retry()
+  assert.equal(c.snapshot().page.path, '/remote/home')
+  assert.equal(c.snapshot().canBack, false)
+  assert.equal(c.snapshot().canForward, true)
+  hold = true
+  const pending = c.forward(); await tick()
+  hold = false; await c.navigate('/new')
+  response.resolve(page('late', '/second')); await pending
+  assert.equal(c.snapshot().page.path, '/new')
+  await c.back()
+  assert.equal(c.snapshot().page.path, '/remote/home')
+  assert.equal(c.snapshot().canBack, false)
+  await c.close()
+})
+
 test('path memory is scoped by instance and inaccessible storage retains a memory fallback', async () => {
   const positions = createDirectoryPositions({ getItem() { throw new Error('denied') }, setItem() { throw new Error('denied') } })
   const a = fixture({ positions }), b = fixture({ positions, instance: '22222222-2222-4222-8222-222222222222' })
@@ -483,6 +615,8 @@ test('a remote environment uses manual absolute paths and never touches harness-
   await f.controller.navigate('/server/local'); await f.controller.createDirectory()
   assert.deepEqual(f.calls, [])
   f.controller.setPath('C:\\remote\\project')
+  f.controller.selectEntry('/server/local'); await f.controller.back(); await f.controller.forward()
+  assert.equal(f.controller.snapshot().selectedPath, undefined)
   await f.controller.submit()
   assert.deepEqual(f.calls.map(call => call.url), ['/projects'])
   assert.equal(f.selected[0].path, 'C:\\remote\\project')

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { createServer } from 'node:http'
 import { mkdtemp, rm } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
+import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createClientHost as createDefaultClientHost } from '../packages/distribution/dist/entrypoints/client-main.js'
 import { createClientHost } from '../packages/host/dist/client.js'
@@ -132,7 +132,7 @@ for (const mode of ['missing', 'unsupported', 'incompatible']) test(`${mode} opt
   assert.equal(created, mode === 'incompatible' ? 1 : 0)
 })
 
-test('Harness server does not capture another application\'s incompatible picker from the shared root', async t => {
+test('Harness can browse the server home without capturing another application\'s incompatible picker', async t => {
   const directory = await mkdtemp(join(tmpdir(), 'anybox-server-optional-picker-'))
   let host, picks = 0
   t.after(async () => { await host?.close(); await rm(directory, { recursive: true, force: true }) })
@@ -156,6 +156,13 @@ test('Harness server does not capture another application\'s incompatible picker
   }
   assert.deepEqual(await call('/projects/picker'), { status: 200, data: { supported: false } })
   assert.deepEqual(await call('/projects/pick', {}), { status: 503, data: { error: { code: 'picker-unavailable' } } })
+  const opened = await call('/projects/directories/browse', { action: 'open' })
+  assert.equal(opened.status, 200)
+  try {
+    assert.equal(opened.data.homePath, homedir())
+  } finally {
+    assert.equal((await call('/projects/directories/close', { browseId: opened.data.browseId })).status, 200)
+  }
   assert.equal((await call('/projects')).status, 200)
   assert.equal(picks, 0)
 })

@@ -1,5 +1,9 @@
 # Anybox Harness application package
 
+Version 0.1.21 adds folder selection, navigation history and keyboard shortcuts to the [project directory picker](../../docs/project-directory-picker.md).
+
+Version 0.1.19 restores [project directory browsing](../../docs/modules/sessions/projects.md#实现与装配) in installed applications, including hosts without a native folder picker.
+
 Version 0.1.18 lets users of an installed application [start locally or connect to another device](../../docs/modules/web/web-frontend.md#首次使用-anybox-harness). The local option starts this package's `agent` service, pairs in memory and opens the Agent. Computer can also run independently for a remote Agent. Use the local Computer controls to stop an idle worker before updating or removing the package.
 
 In the [Settings sidebar](../../docs/modules/web/web-frontend.md#anybox-harness-设置), click a section heading to expand its settings. Use the selectors under **Agent service** and **Work computer** to choose a service and inspect a computer it has approved. Choose **Set as default** to save the [default computer for new projects](../../docs/modules/computers/environments.md#默认工作电脑) for the current service in this browser. The client’s [local Computer worker controls](../../docs/computer-worker-management.md) remain available without a selected service.

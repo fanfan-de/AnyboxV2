@@ -1,5 +1,4 @@
 import type { Context } from '@nya/core'
-import { homedir } from 'node:os'
 import { createExecutionHost } from '@anybox/host/execution'
 import type { ApplicationRegistration } from '@anybox/application-api/nya'
 import { createHarnessServerApi } from '@anybox/app-harness/core/index'
@@ -22,7 +21,7 @@ export interface HarnessServerOptions {
 
 /** Composes harness server with the generic Anybox execution host. */
 export async function createHarnessServer(config: HarnessServerConfig, options: HarnessServerOptions = {}) {
-  const serverRuntimeOptions = { projectDirectoryHome: options.projectDirectoryHome ?? homedir(), models: options.models, projects: options.projects }
+  const serverRuntimeOptions = { projectDirectoryHome: options.projectDirectoryHome, models: options.models, projects: options.projects }
   const host = await createExecutionHost({ root: options.root, serviceBindings: options.serviceBindings, databasePath: config.harnessDatabasePath, port: config.port,
     applications: options.applications ?? [harnessServerApplication(config, serverRuntimeOptions), ...(options.additionalApplications ?? [])], name: options.name ?? 'harness server', host: options.host })
   const api = createHarnessServerApi(host.root, { serviceBindings: options.serviceBindings, agents: [{ id: 'assistant', instructions: 'You are a helpful assistant.' }] },

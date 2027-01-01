@@ -137,6 +137,9 @@ export interface DirectorySnapshot {
   readonly showHidden: boolean
   readonly homePath?: string
   readonly page?: DirectoryPage
+  readonly selectedPath?: string
+  readonly canBack: boolean
+  readonly canForward: boolean
   readonly error?: unknown
   readonly blocked: boolean
   readonly canSelect: boolean
@@ -163,7 +166,9 @@ export function createProjectDirectoryController(inputTarget: ProjectDirectoryTa
   let pathInput = env.positions.get(target.connection.instanceId, target.environment?.environmentId) ?? '', query = '', showHidden = false
   let homePath: string | undefined, page: DirectoryPage | undefined, error: unknown, blocked = false, closed = false
   let read: AbortController | undefined, generation = 0, inputRevision = 0, browseId: string | undefined
-  let attemptedPath: string | undefined = pathInput || undefined
+  const history: string[] = []
+  let historyIndex = -1, attemptedIndex: number | undefined
+  let attemptedPath: string | undefined = pathInput || undefined, selectedPath: string | undefined
   let retry: (() => Promise<void>) | undefined
   const notify = () => { if (!closed) env.changed() }
   const release = (id: string | undefined) => { if (id) void target.api('/projects/directories/close', { browseId: id }).catch(() => {}) }
@@ -174,47 +179,64 @@ export function createProjectDirectoryController(inputTarget: ProjectDirectoryTa
     error = failure; blocked ||= bindingFailure(failure); retry = again
   }
   const clearCreateForm = () => { createFormOpen = false; directoryName = ''; createPath = undefined; createError = undefined; createNeedsRead = false }
-  const canSelect = () => !closed && !loading && !submitting && !creating && !blocked && !error && !createError &&
+  const available = () => !closed && !blocked && !submitting && !creating
+  const canBrowse = () => mode === 'browse' && available()
+  const canMove = (index: number) => canBrowse() && !loading && index >= 0 && index < history.length
+  const ready = () => available() && !loading && !error && !createError &&
     (mode === 'manual' ? !!pathInput.trim() : mode === 'browse' && !!page && pathInput === page.path)
-  const canStartCreate = () => creationSupported === true && mode === 'browse' && !!browseId && canSelect() && !createError && !createNeedsRead
+  const canSelect = () => !createFormOpen && ready()
+  const canStartCreate = () => creationSupported === true && mode === 'browse' && !!browseId && ready() && !createNeedsRead
   const canCreate = () => createFormOpen && canStartCreate() && createPath === page?.path && !!directoryName.trim() && !createError
-  async function readPage(id: string, number: number, token: number, signal: AbortSignal, input: number): Promise<void> {
+  async function readPage(id: string, number: number, token: number, signal: AbortSignal, input: number | undefined): Promise<void> {
     const value = await target.api<DirectoryPage>(browsePath, { action: 'page', browseId: id, page: number }, signal)
     if (!current(token)) return
+    // Commit only the server's canonical path, once the new listing actually arrives.
+    if (number === 0 && history[historyIndex] !== value.path) {
+      if (attemptedIndex !== undefined && history[attemptedIndex] === value.path) historyIndex = attemptedIndex
+      else {
+        historyIndex++
+        history.splice(historyIndex, history.length - historyIndex, value.path)
+      }
+    }
+    attemptedIndex = undefined
     page = value; homePath = value.homePath
     if (inputRevision === input) pathInput = value.path
     attemptedPath = value.path
     env.positions.set(target.connection.instanceId, value.path, target.environment?.environmentId)
   }
-  async function navigate(path?: string): Promise<void> {
-    if (closed || blocked || submitting || creating || mode !== 'browse') return
-    clearCreateForm()
+  async function navigate(path?: string, index?: number, preserveDraft = false): Promise<void> {
+    if (!canBrowse()) return
+    clearCreateForm(); selectedPath = undefined
     const { controller, token } = startRead()
     release(browseId); browseId = undefined
-    attemptedPath = path
-    pathInput = path ?? ''; const input = ++inputRevision
+    if ((path ?? homePath) !== (attemptedPath ?? homePath)) query = ''
+    attemptedPath = path; attemptedIndex = index
+    const input = preserveDraft ? undefined : ++inputRevision
+    if (!preserveDraft) pathInput = path ?? ''
     loading = true; error = undefined; retry = undefined; notify()
     try {
       const reservation = await target.api<{ browseId: string; homePath: string }>(browsePath, { action: 'open', ...(path === undefined ? {} : { path }), query, showHidden }, controller.signal)
       if (!current(token)) { release(reservation.browseId); return }
       browseId = reservation.browseId; homePath = reservation.homePath
       await readPage(reservation.browseId, 0, token, controller.signal, input)
-    } catch (failure) { if (current(token)) fail(failure, () => navigate(path)) }
+    } catch (failure) { if (current(token)) fail(failure, restart) }
     finally { if (current(token)) { loading = false; notify() } }
   }
+  function restart() { return navigate(attemptedPath, attemptedIndex, pathInput !== (attemptedPath ?? '')) }
+  function move(index: number) { return canMove(index) ? navigate(history[index], index) : Promise.resolve() }
   async function loadPage(number: number): Promise<void> {
-    if (closed || blocked || loading || submitting || creating || !browseId) return
-    clearCreateForm()
-    const id = browseId, { controller, token } = startRead(), input = inputRevision
+    if (!canBrowse() || loading || error || !browseId || page?.browseId !== browseId) return
+    clearCreateForm(); selectedPath = undefined
+    const id = browseId, { controller, token } = startRead(), input = pathInput === page?.path ? inputRevision : undefined
     loading = true; error = undefined; retry = undefined; notify()
     try { await readPage(id, number, token, controller.signal, input) }
     // A disconnected page can already have retired its remote cursor. Start a fresh
     // bounded listing at the same location instead of repeatedly using a dead cursor.
-    catch (failure) { if (current(token)) fail(failure, () => navigate(attemptedPath)) }
+    catch (failure) { if (current(token)) fail(failure, restart) }
     finally { if (current(token)) { loading = false; notify() } }
   }
   async function initialize(): Promise<void> {
-    if (closed || blocked || submitting || creating) return
+    if (!available()) return
     if (target.environment?.origin === 'remote') { mode = 'manual'; creationSupported = false; loading = false; notify(); return }
     const { controller, token } = startRead()
     loading = true; error = undefined; retry = undefined; notify()
@@ -226,13 +248,14 @@ export function createProjectDirectoryController(inputTarget: ProjectDirectoryTa
       mode = info.capabilities.includes('projects.browse') ? 'browse' : 'manual'
       creationSupported = info.capabilities.includes('projects.create-directory')
       loading = false
-      if (mode === 'browse') await navigate(attemptedPath)
+      if (mode === 'browse') await restart()
       else notify()
     } catch (failure) { if (current(token)) { fail(failure, initialize); loading = false; notify() } }
   }
   async function submit(): Promise<void> {
     if (!canSelect()) return
-    const { controller, token } = startRead(), path = mode === 'browse' ? page!.path : pathInput
+    const path = mode === 'browse' ? selectedPath ?? page!.path : pathInput
+    const { controller, token } = startRead()
     submitting = true; notify()
     try {
       const project = await target.register(path, controller.signal)
@@ -266,22 +289,32 @@ export function createProjectDirectoryController(inputTarget: ProjectDirectoryTa
     if (createdPath !== undefined && current(token)) await navigate(createdPath)
   }
   return {
-    snapshot: (): DirectorySnapshot => ({ mode, loading, submitting, creating, creationSupported, createFormOpen, directoryName, createPath, createError, createNeedsRead, pathInput, query, showHidden, homePath, page, error, blocked, closed, canSelect: canSelect(), canStartCreate: canStartCreate(), canCreate: canCreate(), hasRetry: !!retry }),
-    initialize, navigate, submit, createDirectory,
-    beginCreate() { if (!canStartCreate() || createFormOpen) return; createFormOpen = true; createPath = page!.path; directoryName = ''; createError = undefined; notify() },
+    snapshot: (): DirectorySnapshot => ({
+      mode, loading, submitting, creating, creationSupported, createFormOpen, directoryName, createPath, createError, createNeedsRead,
+      pathInput, query, showHidden, homePath, page, selectedPath, error, blocked, closed,
+      canBack: canMove(historyIndex - 1), canForward: canMove(historyIndex + 1),
+      canSelect: canSelect(), canStartCreate: canStartCreate(), canCreate: canCreate(), hasRetry: !!retry,
+    }),
+    initialize, submit, createDirectory, restart,
+    navigate(path?: string) { return navigate(path) },
+    back() { return move(historyIndex - 1) },
+    forward() { return move(historyIndex + 1) },
+    selectEntry(path?: string) {
+      if (mode !== 'browse' || !canSelect()) return
+      const next = page!.entries.find(entry => entry.path === path && !entry.reason)?.path
+      if (selectedPath !== next) { selectedPath = next; notify() }
+    },
+    beginCreate() { if (!canStartCreate() || createFormOpen) return; selectedPath = undefined; createFormOpen = true; createPath = page!.path; directoryName = ''; createError = undefined; notify() },
     cancelCreate() { if (closed || creating) return; const needsRead = createNeedsRead; clearCreateForm(); createNeedsRead = needsRead; notify() },
     setDirectoryName(value: string) { if (closed || creating || blocked || !createFormOpen) return; directoryName = value; if (!createNeedsRead) createError = undefined; notify() },
-    setPath(value: string) { if (closed || submitting || creating) return; pathInput = value; inputRevision++; if (mode === 'manual' && !blocked) error = undefined; notify() },
+    setPath(value: string) { if (closed || submitting || creating) return; selectedPath = undefined; pathInput = value; inputRevision++; if (mode === 'manual' && !blocked) error = undefined; notify() },
     filter(value: string, hidden: boolean) {
-      if (closed || blocked || submitting || creating) return
+      if (!canBrowse()) return
       query = value; showHidden = hidden
-      const draft = pathInput, preserveDraft = !!page && pathInput !== page.path
-      void navigate(attemptedPath)
-      if (preserveDraft) { pathInput = draft; inputRevision++; notify() }
+      void restart()
     },
     next() { if (page?.nextPage !== null && page?.nextPage !== undefined) return loadPage(page.nextPage); return Promise.resolve() },
-    restart() { return navigate(attemptedPath) },
-    retry() { return !closed && !blocked && !loading && !submitting && !creating ? retry?.() ?? Promise.resolve() : Promise.resolve() },
+    retry() { return available() && !loading ? retry?.() ?? Promise.resolve() : Promise.resolve() },
     async close() { if (!closed) { closed = true; cancelRead(); release(browseId); browseId = undefined }; while (pending.size) await Promise.allSettled([...pending]) },
   }
 }
